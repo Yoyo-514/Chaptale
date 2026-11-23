@@ -140,6 +140,7 @@ pnpm dev
 | `packages/agent-host` | pi SDK 接入：模型运行时、会话、工具授权、Skills、MCP 与检索   |
 | `packages/creation`   | 作品业务、审阅规则与仓储接口                                  |
 | `packages/storage`    | SQLite 结构与迁移、事务、仓储实现、全文索引与作品包           |
+| `packages/app-host`   | 应用宿主：装配作品与 Agent，分发界面请求                      |
 | `packages/contracts`  | 跨平台传输信封                                                |
 | `packages/ui`         | 应用客户端                                                    |
 | `docs`                | VitePress 使用手册，正在按新界面重写                          |

@@ -27,7 +27,12 @@
   ],
   "overrides": [
     {
-      "files": ["packages/creation/src/**/*.ts", "packages/agent-host/src/**/*.ts", "packages/storage/src/**/*.ts"],
+      "files": [
+        "packages/creation/src/**/*.ts",
+        "packages/agent-host/src/**/*.ts",
+        "packages/storage/src/**/*.ts",
+        "packages/app-host/src/**/*.ts"
+      ],
       "rules": {
         "import/no-cycle": ["error", { "ignoreExternal": true, "ignoreTypes": false }],
         "no-restricted-imports": [
@@ -97,6 +102,33 @@
               "../service*",
               "../errors*",
               "../repository*"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/app-host/src/protocol.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              "node:*",
+              "node:*/**",
+              "electron",
+              "vue",
+              "@chaptale/desktop*",
+              "**/apps/**",
+              "better-sqlite3",
+              "@chaptale/storage",
+              "@chaptale/storage/**",
+              "@chaptale/creation",
+              "@chaptale/creation/application",
+              "@chaptale/agent-host",
+              "@chaptale/agent-host/application",
+              "@earendil-works/**",
+              "./*"
             ]
           }
         ]

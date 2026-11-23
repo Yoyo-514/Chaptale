@@ -19,9 +19,10 @@ Chaptale 是面向小说与剧本的跨平台创作 IDE，由 pi SDK（`@earendi
 | `packages/agent-host` | `@chaptale/agent-host` | Node 宿主内的 pi SDK 接入：模型运行时、原生会话池、工具授权、应用会话入口与传输协议。 |
 | `packages/creation`   | `@chaptale/creation`   | 作品业务、作者应用入口与仓储接口；纯契约从 `/contracts` 导出。                        |
 | `packages/storage`    | `@chaptale/storage`    | SQLite 连接、schema、事务、仓储实现与真实存储集成测试。                               |
+| `packages/app-host`   | `@chaptale/app-host`   | 应用宿主：装配作品应用与 Agent，按来源分发请求；`/protocol` 是界面可用的传输包类型。  |
 | `packages/contracts`  | `@chaptale/contracts`  | 跨平台公共传输信封与客户端接口类型。                                                  |
 | `packages/ui`         | `@chaptale/ui`         | 应用客户端；`/client` 提供请求关联与事件转发。                                        |
-| `apps/desktop`        | `@chaptale/desktop`    | Electron 平台；`src/main/application-host/` 共用进程运行 Agent 与作品服务。           |
+| `apps/desktop`        | `@chaptale/desktop`    | Electron 平台；`src/main/application-host/` 在业务进程里运行 `@chaptale/app-host`。   |
 | `apps/desktop-ui`     | `@chaptale/desktop-ui` | Vue 界面（Renderer），不得导入 agent-host 的 Node 运行时代码，只能使用 `/protocol`。  |
 | `docs/`               | —                      | VitePress 用户手册，按实际界面与实现编写。                                            |
 | `e2e/`、`scripts/`    | —                      | Electron Playwright 测试与发布脚本。                                                  |
@@ -52,6 +53,7 @@ pnpm lint
 pnpm typecheck                     # 怀疑缓存时改用 pnpm exec turbo run typecheck --force
 pnpm --filter @chaptale/agent-host test
 pnpm --filter @chaptale/storage test
+pnpm --filter @chaptale/app-host test
 pnpm --filter @chaptale/ui test
 pnpm test:unit                     # 全仓单测，较慢
 ```

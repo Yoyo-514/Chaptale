@@ -382,6 +382,9 @@ importers:
       '@chaptale/agent-host':
         specifier: workspace:*
         version: link:../../packages/agent-host
+      '@chaptale/app-host':
+        specifier: workspace:*
+        version: link:../../packages/app-host
       '@chaptale/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -580,6 +583,37 @@ importers:
       typebox:
         specifier: 'catalog:'
         version: 1.4.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.0-dev.20261120.1
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@26.6.6)(@vitest/coverage-v8@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(sass@1.108.2)(yaml@2.9.1))
+
+  packages/app-host:
+    dependencies:
+      '@chaptale/agent-host':
+        specifier: workspace:*
+        version: link:../agent-host
+      '@chaptale/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@chaptale/creation':
+        specifier: workspace:*
+        version: link:../creation
+      '@chaptale/storage':
+        specifier: workspace:*
+        version: link:../storage
+    devDependencies:
+      '@types/better-sqlite3':
+        specifier: 'catalog:'
+        version: 9.6.0
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      better-sqlite3:
+        specifier: 'catalog:'
+        version: 13.2.0
       typescript:
         specifier: 'catalog:'
         version: 7.1.0-dev.20261120.1

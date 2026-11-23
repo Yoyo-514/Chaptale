@@ -28,6 +28,14 @@ export const vitestProjects = [
     }
   }),
   defineProject({
+    test: {
+      name: 'app-host',
+      root: './packages/app-host',
+      environment: 'node',
+      include: ['src/**/*.test.ts']
+    }
+  }),
+  defineProject({
     plugins: [vue()],
     resolve: {
       alias: {

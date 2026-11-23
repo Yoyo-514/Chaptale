@@ -1,0 +1,35 @@
+{
+  "name": "@chaptale/app-host",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "default": "./src/protocol.ts"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b tsconfig.json",
+    "typecheck": "tsc -b tsconfig.json",
+    "test": "cd ../.. && vitest run --config vitest.config.ts --project app-host"
+  },
+  "dependencies": {
+    "@chaptale/agent-host": "workspace:*",
+    "@chaptale/contracts": "workspace:*",
+    "@chaptale/creation": "workspace:*",
+    "@chaptale/storage": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "catalog:",
+    "@types/node": "catalog:",
+    "better-sqlite3": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

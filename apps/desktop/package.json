@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@chaptale/agent-host": "workspace:*",
+    "@chaptale/app-host": "workspace:*",
     "@chaptale/contracts": "workspace:*",
     "@chaptale/creation": "workspace:*",
     "@chaptale/storage": "workspace:*",

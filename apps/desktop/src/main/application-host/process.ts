@@ -3,10 +3,10 @@ import { rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import type { AgentClient, HostCommands, HostEvent } from '@chaptale/agent-host/protocol';
+import type { ApplicationBootstrapOptions } from '@chaptale/app-host';
+import type { ApplicationPacket, ApplicationRequest } from '@chaptale/app-host/protocol';
 import type { CreationClient, CreationCommands, CreationEvent } from '@chaptale/creation/contracts';
 import { RpcConnection } from '@chaptale/ui/client';
-
-import type { ApplicationBootstrapOptions, ApplicationPacket, ApplicationRequest } from './protocol.ts';
 
 interface Connections {
   agent: RpcConnection<HostCommands, HostEvent>;
