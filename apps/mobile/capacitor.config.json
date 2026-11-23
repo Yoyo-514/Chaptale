@@ -1,0 +1,5 @@
+{
+  "appId": "com.chaptale.mobile",
+  "appName": "Chaptale",
+  "webDir": "../mobile-ui/dist"
+}

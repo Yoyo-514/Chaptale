@@ -1,0 +1,25 @@
+{
+  "name": "@chaptale/mobile-ui",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "golar tsc -b tsconfig.json && vite build",
+    "typecheck": "golar tsc -b tsconfig.json"
+  },
+  "dependencies": {
+    "@capacitor/core": "catalog:",
+    "@chaptale/agent-host": "workspace:*",
+    "@chaptale/app-host": "workspace:*",
+    "@chaptale/creation": "workspace:*",
+    "@chaptale/ui": "workspace:*",
+    "vue": "catalog:"
+  },
+  "devDependencies": {
+    "@golar/vue": "catalog:",
+    "@vitejs/plugin-vue": "catalog:",
+    "golar": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:"
+  }
+}

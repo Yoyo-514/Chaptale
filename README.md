@@ -137,6 +137,8 @@ pnpm dev
 | --------------------- | ------------------------------------------------------------- |
 | `apps/desktop`        | Electron 主进程、preload，以及运行 Agent 与作品服务的业务进程 |
 | `apps/desktop-ui`     | Vue 3 + Pinia 界面，CodeMirror 编辑器                         |
+| `apps/mobile`         | Capacitor 壳与 Android 工程（开发中）                         |
+| `apps/mobile-ui`      | 手机界面（开发中）                                            |
 | `packages/agent-host` | pi SDK 接入：模型运行时、会话、工具授权、Skills、MCP 与检索   |
 | `packages/creation`   | 作品业务、审阅规则与仓储接口                                  |
 | `packages/storage`    | SQLite 结构与迁移、事务、仓储实现、全文索引与作品包           |

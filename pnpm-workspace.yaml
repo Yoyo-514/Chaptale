@@ -16,6 +16,9 @@ allowBuilds:
   tesseract.js: false
 
 catalog:
+  '@capacitor/android': ^8.6.2
+  '@capacitor/cli': ^8.6.2
+  '@capacitor/core': ^8.6.2
   '@earendil-works/pi-agent-core': ^1.6.0
   '@earendil-works/pi-ai': ^1.6.0
   '@earendil-works/pi-coding-agent': ^1.6.0

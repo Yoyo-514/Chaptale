@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/gmaclennan/nodejs-mobile",
+  "tag": "v24.18.0-0",
+  "url": "https://github.com/gmaclennan/nodejs-mobile/releases/download/v24.18.0-0/nodejs-mobile-android-24.18.0-0.zip",
+  "sha256": "ceb86b0b8130006195a60cd37393ebe0fd665b644ce8d5674dfba1da65d3be28",
+  "ndk": "27.3.13750724",
+  "minSdk": 24
+}
