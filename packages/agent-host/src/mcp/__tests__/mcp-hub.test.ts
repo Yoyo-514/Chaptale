@@ -29,7 +29,8 @@ rl.on('line', (line) => {
       result: {
         protocolVersion: '2025-03-26',
         capabilities: { tools: { listChanged: true }, resources: {} },
-        serverInfo: { name: 'stdio-fixture', version: '1.0.0' }
+        serverInfo: { name: 'stdio-fixture', version: '1.0.0' },
+        ...(process.env.FIXTURE_INSTRUCTIONS ? { instructions: process.env.FIXTURE_INSTRUCTIONS } : {})
       }
     });
     return;
@@ -535,4 +536,41 @@ describe('HostMcpService 进程级连接共享、即时断连与 OAuth 2.1 登�
     expect(afterPurge).toMatchObject({ state: 'needs-auth', hasStoredAuth: false });
     expect(await remote(null)).toMatchObject({ state: 'connected', hasStoredAuth: true });
   }, 20_000);
+
+  it('未填写 description 时使用服务握手 instructions 首行，填写了 description 则以配置为准', async () => {
+    const fx = await setupFixture();
+    await saveValidatedMcpConfig(
+      globalMcpConfigFile(fx.agentDir),
+      'global',
+      JSON.stringify({
+        mcpServers: {
+          from_server: {
+            command: process.execPath,
+            args: [fx.scriptPath],
+            env: { FIXTURE_INSTRUCTIONS: '提供世界观词条查询\n第二行详细说明' }
+          },
+          from_config: {
+            command: process.execPath,
+            args: [fx.scriptPath],
+            description: '作者自定说明\n补充细节',
+            env: { FIXTURE_INSTRUCTIONS: '服务端默认说明' }
+          }
+        }
+      })
+    );
+
+    const service = new HostMcpService({
+      agentDir: fx.agentDir,
+      defaultGlobalCwd: fx.globalCwd,
+      resolveWorkFilesDir: () => null
+    });
+    cleanups.push(() => service.close());
+
+    const snapshot = await waitFor(
+      () => service.getSnapshot(null),
+      snap => snap.servers.every(server => server.state === 'connected')
+    );
+    expect(snapshot.servers.find(server => server.name === 'from_server')?.description).toBe('提供世界观词条查询');
+    expect(snapshot.servers.find(server => server.name === 'from_config')?.description).toBe('作者自定说明');
+  });
 });

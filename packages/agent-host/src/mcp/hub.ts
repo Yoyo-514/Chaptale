@@ -253,6 +253,10 @@ export class SharedMcpNode {
     return this.hasResourcesValue;
   }
 
+  get instructions(): string | undefined {
+    return this.initResult?.instructions;
+  }
+
   get lastChallenge(): OAuthChallenge | undefined {
     return this.lastChallengeValue;
   }

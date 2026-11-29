@@ -4,7 +4,7 @@ import {
   type ExtensionFactory,
   type McpServerConfig
 } from '@earendil-works/pi-coding-agent';
-import { McpConnectionClosedError, mcpNamespace, type McpTransport } from '@earendil-works/pi-mcp';
+import { McpConnectionClosedError, mcpNamespace, mcpServerSummary, type McpTransport } from '@earendil-works/pi-mcp';
 import { join } from 'node:path';
 
 import type {
@@ -215,13 +215,14 @@ export class HostMcpService {
         const oauth = usesOAuth(config);
         const node = entry.enabled ? this.ensureNode(entry) : undefined;
         const signingIn = this.oauth.getPendingSignIn(entry.nodeKey);
+        const description = mcpServerSummary(config.description, node?.instructions);
         return {
           name: entry.name,
           definedIn: entry.definedIn,
           ...(entry.overriddenInWork && { overriddenInWork: true }),
           transport: 'command' in config ? 'stdio' : 'http',
           endpoint: 'command' in config ? [config.command, ...(config.args ?? [])].join(' ') : config.url,
-          ...(config.description && { description: config.description }),
+          ...(description && { description }),
           enabled: entry.enabled,
           exposure: entry.exposure,
           state: node?.state ?? 'disabled',
