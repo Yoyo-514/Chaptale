@@ -590,7 +590,8 @@ test('拉取大量模型后在搜索多选下拉中确认添加，收起保留�
     await expect(search).toBeHidden();
     await settings.getByRole('button', { name: '选择要添加的模型', exact: true }).click();
     await search.fill('model-449');
-    await expect(page.getByRole('option')).toHaveCount(0);
+    // reka-ui 2.12 起空状态也是 option（aria-disabled），只数可选的项。
+    await expect(page.getByRole('option', { disabled: false })).toHaveCount(0);
     await expect(page.getByText('没有匹配项', { exact: true })).toBeVisible();
     await search.fill('推荐模型');
     await expect(page.getByRole('option')).toHaveCount(448);
