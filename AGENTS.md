@@ -248,7 +248,7 @@ pnpm test:unit                     # 全仓单测，较慢
 - **实施要求**：
   - 只在键盘聚焦时因焦点弹出（`ignoreNonKeyboardFocus`），鼠标点击带来的焦点不弹。原因：给菜单触发按钮加提示后，用鼠标关菜单时焦点回到按钮，提示会跟着冒出来。Electron 里实测过，改前会弹、改后不弹，键盘关闭仍然弹。
   - 可以直接包在 `AppDropdownMenu` 的 `#trigger` 槽、`AppAlertDialog` 的 `#trigger` 槽里的按钮外面。
-  - 单测里让它弹出：给触发按钮派发 `focus`，并让 `matches` 返回 `true`（测试环境里派发的焦点不会命中 `:focus-visible`），见 `components/AppTooltip/__tests__/AppTooltip.test.ts`。
+  - 单测里让它弹出：给触发按钮派发 `focus`，并让 `matches` 返回 `true`（测试环境里派发的焦点不会命中 `:focus-visible`），见 `components/AppTooltip/__tests__/AppTooltip.test.ts`。reka-ui 2.12 起 `TooltipContent`、`PopoverContent`、`HoverCardContent` 改用 `defineAsyncComponent` 懒加载，断言弹出内容需用 `flushPromises()` / `vi.waitFor(...)` 等待异步组件解析，并在 `afterEach` 中先 `unmount()` 再清空 `document.body`。
   - 界面测试里的几个写法：`AppDropdownMenu` 的菜单内容挂在 `body` 下，用 `trigger('keydown', { key: 'Enter' })` 打开，再到 `document.body` 里找 `[role="menuitem"]`（见 `skill-settings.test.ts` 的 `chooseAddAction`）；`AppSwitch` 的状态断言 `aria-checked`；悬停才显示的图标按钮按 `aria-label` 找。
   - 同一个按钮只留一种提示：用了 `AppTooltip` 就去掉原生 `title`，否则两个提示同时出现。
 - **核查重点**：鼠标关闭菜单后提示是否冒出、禁用按钮的提示、键盘聚焦时的提示。
