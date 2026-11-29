@@ -32,3 +32,5 @@ cd apps/mobile/android && ./gradlew assembleDebug
 一次只准备一个 ABI。换 ABI 后构建要加 `:app:clean`（`./gradlew :app:clean assembleDebug`），否则增量打包会把上一个 ABI 的 `libnode.so` 留在安装包里占 85 MB。下载和编译结果缓存在 `build/`，改了宿主代码后重跑只需几秒。脚本用系统自带的 bsdtar 读写 zip，目前只在 Windows 上跑过。
 
 应用首次启动（或依赖变化后）把 `node_modules.zip` 解压到私有目录，之后直接启动。Node 的输出在私有目录的 `host.log`，上一次的在 `host.log.previous`。
+
+Capacitor 的日志关掉了（`capacitor.config.json` 的 `"loggingBehavior": "none"`）：调试包默认把每次插件调用的参数写进 logcat，而桥接的包里有模型密钥和作者写的文字。看界面的 console 和页面状态，用 Chrome 的 `chrome://inspect` 连调试包的 WebView。
