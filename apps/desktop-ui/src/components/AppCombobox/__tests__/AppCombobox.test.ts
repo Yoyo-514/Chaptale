@@ -1,4 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { ConfigProvider } from 'reka-ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, ref } from 'vue';
 
@@ -121,10 +122,11 @@ describe('AppCombobox', () => {
     expect(document.querySelector('[role="option"]')).toBeNull();
     await wrapper.get('button').trigger('click');
     await vi.waitFor(() => expect(document.querySelectorAll('[role="option"]')).toHaveLength(2));
+    const search = document.querySelector<HTMLInputElement>('input[placeholder="搜索选项…"]')!;
+    expect(document.activeElement).toBe(search);
     (document.querySelector('[role="option"]') as HTMLElement).click();
     await vi.waitFor(() => expect(selected.value).toEqual(['[[角色/林晚.md]]']));
     expect(open.value).toBe(true);
-    const search = document.querySelector<HTMLInputElement>('input[placeholder="搜索选项…"]')!;
     search.value = '角色/沈';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     await vi.waitFor(() => expect(document.querySelectorAll('[role="option"]')).toHaveLength(1));
@@ -158,5 +160,13 @@ describe('AppCombobox', () => {
     expect(wrapper.get('input').attributes('aria-invalid')).toBe('true');
     expect(wrapper.get('input').attributes('id')).toBe('source');
     expect(wrapper.get('[data-slot="app-combobox"]').classes()).toContain('custom-source');
+  });
+
+  it('未传 aria-label 时采用 ConfigProvider 的中文触发按钮标签', () => {
+    wrapper = mount(ConfigProvider, {
+      props: { locale: 'zh-CN', translations: { comboboxTrigger: '显示选项' } },
+      slots: { default: () => h(AppCombobox, { selectedValues: [], options }) }
+    });
+    expect(wrapper.get('button').attributes('aria-label')).toBe('显示选项');
   });
 });

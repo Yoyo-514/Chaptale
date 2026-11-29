@@ -11,7 +11,7 @@ import {
   ComboboxTrigger,
   ComboboxViewport
 } from 'reka-ui';
-import { computed, inject, nextTick, ref, useAttrs, watch } from 'vue';
+import { computed, inject, ref, useAttrs } from 'vue';
 
 import { AppButton } from '@/components/AppButton';
 import { AppTooltip } from '@/components/AppTooltip';
@@ -42,13 +42,6 @@ const emit = defineEmits<{
 }>();
 const multiple = computed(() => props.selectedValues !== undefined);
 const search = ref('');
-const searchInput = ref<InstanceType<typeof ComboboxInput>>();
-watch(open, async value => {
-  if (value && multiple.value) {
-    await nextTick();
-    searchInput.value?.$el.focus();
-  }
-});
 const attrs = useAttrs();
 const form = inject(appFormContextKey, undefined);
 const disabled = computed(() => props.disabled || form?.disabled.value === true);
@@ -151,7 +144,6 @@ function choose(value: unknown) {
       >
         <ComboboxInput
           v-if="multiple"
-          ref="searchInput"
           v-model="search"
           class="app-combobox-input app-combobox-search"
           :placeholder="searchPlaceholder"
