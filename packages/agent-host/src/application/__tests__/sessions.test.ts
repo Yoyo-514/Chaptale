@@ -128,6 +128,22 @@ it('订阅游标与快照对应，取消订阅不取消会话', async () => {
   expect(view(id).instructions).toEqual(next);
 });
 
+it('运行中的消息事件不含原生 system 消息，下标与结束后的记录一致', async () => {
+  const id = await create(undefined, capture);
+  const events: HostEvent[] = [];
+  const unsubscribe = app.subscribe(event => events.push(event));
+  const done = settled();
+  await app.execute({ method: 'prompt', input: { id, text: '先列提纲' } });
+  await done;
+  unsubscribe();
+  const persisted = view(id).messages;
+  const live = events.flatMap(event =>
+    event.kind === 'message' && event.id === id ? [{ index: event.index, role: event.message.role }] : []
+  );
+  expect(live).not.toHaveLength(0);
+  expect(live).toEqual(live.map(({ index }) => ({ index, role: persisted[index]?.role })));
+});
+
 it('凭据缺失在写入会话历史前直接拒绝，不产生空白助手消息且不影响其他会话', async () => {
   const first = await create();
   const second = await create();

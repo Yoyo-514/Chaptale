@@ -444,6 +444,8 @@ export class LiveSession {
 
   private onEvent(event: AgentSessionEvent): void {
     const { view } = this;
+    // 原生 system 消息记录提示词分段与工具清单，transcriptView 不显示它们；运行中同样跳过，下标才与落盘记录一致。
+    if ((event.type === 'message_start' || event.type === 'message_end') && event.message.role === 'system') return;
     if (event.type === 'message_start') {
       if (event.message.role === 'assistant') {
         if (view.retrying) {
