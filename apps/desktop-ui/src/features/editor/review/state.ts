@@ -15,7 +15,7 @@ import {
 
 import type { EntryReviewView } from '@chaptale/creation/contracts';
 
-import { DIFF_SCAN_LIMIT, diffTheme, theme, writingHighlight } from '../codemirror/theme';
+import { diffOptions, diffPhrases, diffTheme, theme, writingHighlight } from '../codemirror/theme';
 
 /** 逐处决定按钮条，记住所属修改块在候选稿中的起点。 */
 class ChunkActions extends WidgetType {
@@ -103,8 +103,7 @@ export function createReviewState(review: EntryReviewView): EditorState {
         original: review.current?.content ?? '',
         mergeControls: false,
         gutter: true,
-        collapseUnchanged: { margin: 3, minSize: 8 },
-        diffConfig: { scanLimit: DIFF_SCAN_LIMIT }
+        ...diffOptions
       }),
       editable && review.current !== null ? chunkActionsField : [],
       EditorState.readOnly.of(!editable),
@@ -115,7 +114,7 @@ export function createReviewState(review: EntryReviewView): EditorState {
       drawSelection(),
       lineNumbers(),
       EditorView.lineWrapping,
-      EditorState.phrases.of({ '$ unchanged lines': '$ 行未改动' }),
+      diffPhrases,
       theme,
       diffTheme,
       reviewTheme,

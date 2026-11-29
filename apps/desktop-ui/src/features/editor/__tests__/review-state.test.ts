@@ -77,3 +77,10 @@ it('千字长自然段改动少量字词时保留段内字级增删定位', () =
   expect(deletedWords.join('')).toBe('旧字词');
   expect(changedWords.join('')).toBe('新润色');
 });
+
+it('超大删除块截断显示并使用中文展开提示', () => {
+  const removed = Array.from({ length: 2025 }, (_, i) => `旧行 ${i + 1}`).join('\n');
+  const target = mount(`开头\n${removed}\n结尾`, '开头\n结尾');
+  const expandButton = target.contentDOM.querySelector<HTMLElement>('.cm-deletedChunk .cm-collapsedLines');
+  expect(expandButton?.textContent).toMatch(/^展开其余 \d+ 行$/);
+});

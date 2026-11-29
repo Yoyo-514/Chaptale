@@ -11,7 +11,7 @@ import { AppListItem } from '@/components/AppListItem';
 import { AppNotice } from '@/components/AppNotice';
 import { AppScrollArea } from '@/components/AppScrollArea';
 
-import { DIFF_SCAN_LIMIT, diffTheme, theme, writingHighlight } from '../codemirror/theme';
+import { diffOptions, diffPhrases, diffTheme, theme, writingHighlight } from '../codemirror/theme';
 import { type HistoryTab, useHistoryStore } from './store';
 
 const props = defineProps<{ tab: HistoryTab }>();
@@ -37,8 +37,7 @@ function render() {
           original: props.tab.current!.content,
           mergeControls: false,
           gutter: true,
-          collapseUnchanged: { margin: 3, minSize: 8 },
-          diffConfig: { scanLimit: DIFF_SCAN_LIMIT }
+          ...diffOptions
         }),
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
@@ -46,7 +45,7 @@ function render() {
         drawSelection(),
         lineNumbers(),
         EditorView.lineWrapping,
-        EditorState.phrases.of({ '$ unchanged lines': '$ 行未改动' }),
+        diffPhrases,
         theme,
         diffTheme,
         props.tab.current!.format === 'markdown' ? [markdown(), syntaxHighlighting(writingHighlight)] : []

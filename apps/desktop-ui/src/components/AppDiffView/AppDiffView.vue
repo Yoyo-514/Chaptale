@@ -4,7 +4,7 @@ import { EditorState } from '@codemirror/state';
 import { drawSelection, EditorView, lineNumbers } from '@codemirror/view';
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
-import { DIFF_SCAN_LIMIT, diffTheme } from '@/utils/codemirror-diff';
+import { diffOptions, diffPhrases, diffTheme } from '@/utils/codemirror-diff';
 import { selectionBackgroundTheme } from '@/utils/codemirror-selection';
 
 const props = withDefaults(
@@ -28,7 +28,7 @@ function render() {
     EditorView.lineWrapping,
     lineNumbers(),
     drawSelection(),
-    EditorState.phrases.of({ '$ unchanged lines': '$ 行未改动' }),
+    diffPhrases,
     EditorView.theme({
       '&': { fontSize: '14px', background: 'var(--background)', color: 'var(--foreground)' },
       '.cm-scroller': { fontFamily: 'inherit', lineHeight: '1.7' },
@@ -57,8 +57,7 @@ function render() {
       doc: props.modified,
       extensions: [...extensions, EditorView.contentAttributes.of({ 'aria-label': props.modifiedLabel })]
     },
-    collapseUnchanged: { margin: 3, minSize: 8 },
-    diffConfig: { scanLimit: DIFF_SCAN_LIMIT }
+    ...diffOptions
   });
 }
 onMounted(render);

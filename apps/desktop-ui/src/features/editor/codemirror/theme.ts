@@ -172,4 +172,4 @@ export const writingHighlight = HighlightStyle.define([
   { tag: [tags.string, tags.monospace, tags.quote], color: 'var(--foreground)' }
 ]);
 
-export { DIFF_SCAN_LIMIT, diffTheme } from '@/utils/codemirror-diff';
+export { DIFF_SCAN_LIMIT, diffOptions, diffPhrases, diffTheme } from '@/utils/codemirror-diff';
