@@ -37,18 +37,12 @@ const redirectUrl = ref('');
 
 const status = computed(() => {
   const { state, tools, error } = props.server;
-  switch (state) {
-    case 'disabled':
-      return { tone: 'idle', text: '已停用' };
-    case 'connecting':
-      return { tone: 'idle', text: '连接中' };
-    case 'connected':
-      return { tone: 'ok', text: `已连接，${tools.length} 个工具` };
-    case 'needs-auth':
-      return { tone: 'warn', text: '需要登录' };
-    case 'failed':
-      return { tone: 'error', text: error ? `连接失败：${error}` : '连接失败' };
-  }
+  if (state === 'disabled') return { tone: 'idle', text: '已停用' };
+  if (state === 'connecting') return { tone: 'idle', text: '连接中' };
+  if (state === 'connected') return { tone: 'ok', text: `已连接，${tools.length} 个工具` };
+  if (state === 'needs-auth') return { tone: 'warn', text: '需要登录' };
+  state satisfies 'failed';
+  return { tone: 'error', text: error ? `连接失败：${error}` : '连接失败' };
 });
 
 const canSignIn = computed(

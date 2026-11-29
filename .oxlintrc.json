@@ -8,7 +8,7 @@
     "restriction": "off",
     "nursery": "off"
   },
-  "plugins": ["typescript", "unicorn", "oxc", "import"],
+  "plugins": ["typescript", "unicorn", "oxc", "import", "vue"],
   "env": {
     "browser": true,
     "node": true,

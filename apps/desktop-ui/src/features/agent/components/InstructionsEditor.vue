@@ -17,31 +17,31 @@ const props = withDefaults(
   { disabled: false, layout: 'split' }
 );
 const emit = defineEmits<{ save: [entries: AgentInstructions] }>();
-const entries = ref<AgentInstructions>([]);
+const drafts = ref<AgentInstructions>([]);
 const selected = ref(0);
 const prefix = useId();
-const current = computed(() => entries.value[selected.value]);
-const incomplete = computed(() => entries.value.findIndex(entry => !entry.name.trim() || !entry.text.trim()));
+const current = computed(() => drafts.value[selected.value]);
+const incomplete = computed(() => drafts.value.findIndex(entry => !entry.name.trim() || !entry.text.trim()));
 watch(
   () => JSON.stringify(props.entries),
   value => {
-    entries.value = JSON.parse(value);
-    selected.value = Math.max(0, Math.min(selected.value, entries.value.length - 1));
+    drafts.value = JSON.parse(value);
+    selected.value = Math.max(0, Math.min(selected.value, drafts.value.length - 1));
   },
   { immediate: true }
 );
 function add() {
-  entries.value.push({ name: '', role: 'system', enabled: true, text: '' });
-  selected.value = entries.value.length - 1;
+  drafts.value.push({ name: '', role: 'system', enabled: true, text: '' });
+  selected.value = drafts.value.length - 1;
 }
 function move(offset: number) {
-  const [entry] = entries.value.splice(selected.value, 1);
+  const [entry] = drafts.value.splice(selected.value, 1);
   selected.value += offset;
-  entries.value.splice(selected.value, 0, entry);
+  drafts.value.splice(selected.value, 0, entry);
 }
 function remove() {
-  entries.value.splice(selected.value, 1);
-  selected.value = Math.max(0, Math.min(selected.value, entries.value.length - 1));
+  drafts.value.splice(selected.value, 1);
+  selected.value = Math.max(0, Math.min(selected.value, drafts.value.length - 1));
 }
 </script>
 
@@ -51,7 +51,7 @@ function remove() {
     @submit="
       emit(
         'save',
-        entries.map(entry => ({ ...entry }))
+        drafts.map(entry => ({ ...entry }))
       )
     "
   >
@@ -61,7 +61,7 @@ function remove() {
       <AppScrollArea class="instruction-list"
         ><nav aria-label="指令条目">
           <div
-            v-for="(entry, index) in entries"
+            v-for="(entry, index) in drafts"
             :key="index"
             class="instruction-list-row"
             :class="{ 'is-selected': selected === index, 'is-off': !entry.enabled }"
@@ -109,7 +109,7 @@ function remove() {
               size="sm"
               variant="ghost"
               aria-label="下移指令"
-              :disabled="selected === entries.length - 1"
+              :disabled="selected === drafts.length - 1"
               @click="move(1)"
               ><span class="i-mingcute-arrow-down-line size-4" aria-hidden="true"
             /></AppButton>

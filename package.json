@@ -72,7 +72,7 @@
     "**/*.{js,jsx,ts,tsx,json,jsonc,vue}": [
       "oxfmt"
     ],
-    "**/*.{js,jsx,ts,tsx}": [
+    "**/*.{js,jsx,ts,tsx,vue}": [
       "oxlint --fix --no-error-on-unmatched-pattern"
     ]
   },
