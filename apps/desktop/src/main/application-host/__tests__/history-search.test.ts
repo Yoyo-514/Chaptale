@@ -199,6 +199,38 @@ it('命中在另一分支时按历史文件只读查看那条分支，不改动�
   expect(await readFile(file, 'utf8')).toBe(before);
 });
 
+it('编辑后的命中继承最近的作者消息版本；共同历史只列一次，切换后更新当前版本', async () => {
+  const manager = host.liveSession(id)!.sessionManager;
+  const [, common] = exchange('序章', '灯火');
+  await search('灯火');
+  const [original, reply] = exchange('留在桥上', '灯火');
+  manager.branch(common);
+  manager.appendCustomEntry('test-note', {});
+  const [edited, second] = exchange('去渡口', '灯火');
+  const [nested, third] = exchange('等船', '灯火');
+  manager.branch(second);
+  const [revised, fourth] = exchange('雇船', '灯火');
+
+  const [result] = await search('灯火');
+  expect(result!.hits.map(hit => [hit.entryId, hit.versionId])).toEqual([
+    [common, undefined],
+    [reply, original],
+    [second, edited],
+    [third, nested],
+    [fourth, revised]
+  ]);
+  expect(result!.versions).toEqual([
+    { entryId: original, index: 1, total: 2, text: '留在桥上', current: false },
+    { entryId: edited, index: 2, total: 2, text: '去渡口', current: true },
+    { entryId: nested, index: 1, total: 2, text: '等船', current: false },
+    { entryId: revised, index: 2, total: 2, text: '雇船', current: true }
+  ]);
+  manager.branch(reply);
+  manager.appendCustomEntry('chaptale-branch-cursor', {});
+  const [switched] = await search('灯火');
+  expect(switched!.versions!.filter(version => version.current).map(version => version.entryId)).toEqual([original]);
+});
+
 it('出错后撤出上下文、又有后续消息的回复仍能搜到，查看时说明它已不在对话中显示', async () => {
   const manager = host.liveSession(id)!.sessionManager;
   const [, failed] = exchange('林婉的信写到哪了', '林婉的信写到一半');

@@ -40,6 +40,11 @@ function hasConversationMessage(node: SessionTreeNode): boolean {
   return node.children.some(hasConversationMessage);
 }
 
+/** 指令、游标等纯记录不占消息版本号；顺序沿用 pi 的原生会话树。 */
+export function messageSiblings(nodes: SessionTreeNode[]): SessionTreeNode[] {
+  return nodes.filter(hasConversationMessage);
+}
+
 function latestLeafId(node: SessionTreeNode): string {
   let current = node;
   while (current.children.length > 0) {
@@ -66,7 +71,7 @@ export function branchMap(manager: SessionManager, branchIds: ReadonlySet<string
   while (siblings.length > 0) {
     const active = siblings.find(node => branchIds.has(node.entry.id));
     if (!active) break;
-    const visible = siblings.filter(hasConversationMessage);
+    const visible = messageSiblings(siblings);
     const index = visible.indexOf(active);
     if (visible.length > 1 && index !== -1) {
       let cursor: SessionTreeNode | undefined = active;

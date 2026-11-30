@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 
 import { Workbench } from './fixtures/workbench';
 
-const title = '雨夜来信';
+const title = '雨夜来信：人物动机、旧案线索和渡口重逢的第三版讨论记录';
 const sideTitle = '林婉番外';
 
 async function menu(page: Page, group: string, item: string) {
@@ -73,10 +73,10 @@ async function seed(workbench: Workbench) {
         reply(session, ({ 5: '林婉推开木门', 18: '林婉没有回头', 27: '林婉把信藏进袖口' }[i] ?? '助手回复 ' + i) + filler);
       }
       const fork = session.getLeafId();
-      ask(session, '作者消息 30');
+      ask(session, '让她在桥上等');
       reply(session, '旧分支：林婉在雨里等' + filler);
       session.branch(fork);
-      ask(session, '作者消息 30');
+      ask(session, '让她去渡口');
       reply(session, '助手回复 30' + filler);
       const side = start(sideTitle);
       ask(side, '作者消息 1');
@@ -140,9 +140,14 @@ test('搜索历史消息：定位命中并逐处查看，选区命中展开引�
     await expect(summary).toHaveText('6 条消息命中');
     await expect(page.locator('.session-history-link').filter({ hasText: sideTitle })).toBeVisible();
     await expect(hits).toHaveCount(3);
-    await expect(hit('站在桥上')).toContainText('作者 · 选区');
+    await expect(hit('站在桥上')).toHaveAccessibleName(/作者\s+选区/);
     await page.getByRole('button', { name: '还有 3 条' }).click();
     await expect(hits).toHaveCount(6);
+    const results = page.getByRole('list', { name: `${title}中的命中消息` });
+    await expect(results.getByText('共同历史')).toBeVisible();
+    const oldVersion = results.getByRole('listitem').filter({ hasText: '消息版本 1/2' });
+    await expect(oldVersion).toContainText('让她在桥上等');
+    await expect(oldVersion.getByRole('button')).toHaveCount(1);
 
     // 打开会话，命中的关键词滚到视口中间；会话顶部的搜索栏按显示的分支计数，上一处、下一处首尾相接。
     await hit('让林婉回头').click();
@@ -192,10 +197,14 @@ test('搜索历史消息：定位命中并逐处查看，选区命中展开引�
       )
       .toBe(true);
 
-    // 命中在另一分支：只读查看那条分支，会话显示的分支不变；切过去后回到会话并定位。
+    // 命中在另一分支：标题写明所属会话，只读查看那条分支，会话显示的分支不变；切过去后回到会话并定位。
     await bar.getByRole('button', { name: '返回结果' }).click();
     await hit('在雨里等').click();
-    await expect(page.getByRole('heading', { name: '另一分支，只读' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    const caption = page.locator('.agent-branch-caption');
+    await expect(caption).toContainText('只读分支');
+    await expect(caption).toContainText('消息版本 1/2');
+    await expect(caption.getByTitle('让她在桥上等')).toBeVisible();
     await expect(viewport.getByText('旧分支：林婉在雨里等', { exact: true })).toBeInViewport();
     await expect(viewport.getByRole('button', { name: '编辑消息' })).toHaveCount(0);
     await expect.poll(() => highlighted('search-hit-current')).toEqual(['林婉']);
@@ -221,6 +230,20 @@ test('搜索历史消息：定位命中并逐处查看，选区命中展开引�
     await expect(page.locator('.agent-title-text')).toHaveText(sideTitle);
     await expect(bar).toHaveCount(0);
     expect(await highlightsCleared()).toBe(true);
+
+    // 从消息下方切换版本后，返回同一份搜索结果，「当前」应移到新版本。
+    await menu(page, '会话', '历史会话');
+    await query.fill('让她');
+    await expect(oldVersion.getByText('当前', { exact: true })).toBeVisible();
+    await oldVersion.getByRole('button', { name: /让她在桥上等/ }).click();
+    await viewport.getByText('让她在桥上等', { exact: true }).hover();
+    await page.getByRole('button', { name: '下一分支' }).click();
+    await expect(viewport.getByText('让她去渡口', { exact: true })).toBeVisible();
+    await bar.getByRole('button', { name: '返回结果' }).click();
+    await expect(query).toHaveValue('让她');
+    const newVersion = results.getByRole('listitem').filter({ hasText: '消息版本 2/2' });
+    await expect(newVersion.getByText('当前', { exact: true })).toBeVisible();
+    await expect(oldVersion.getByText('当前', { exact: true })).toHaveCount(0);
   } finally {
     await workbench.dispose(false);
   }

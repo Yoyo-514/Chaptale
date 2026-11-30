@@ -256,6 +256,8 @@ export interface IndexedSessionFile {
   tailOffset: number;
   tailHash: string;
   modified: number;
+  lastEntryId: string | null;
+  hasBranches: boolean;
 }
 
 /** 历史文件里一条可搜索的消息：作者消息或 Agent 回复的正文，作者消息附带的选区原文另存。offset、length 是这一行的字节位置。 */

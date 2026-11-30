@@ -159,9 +159,12 @@ function requestSwitchBranch(leafId: string, locate?: string) {
 }
 async function switchBranch(leafId: string, discardPending: boolean, locate?: string) {
   const id = agent.activeId!;
-  if (!(await agent.switchBranch(leafId, discardPending)) || locate === undefined || agent.activeId !== id) return;
-  search.locate(id, locate);
-  navigation.agentView = 'chat';
+  if (!(await agent.switchBranch(leafId, discardPending))) return;
+  if (locate !== undefined && agent.activeId === id) {
+    search.locate(id, locate);
+    navigation.agentView = 'chat';
+  }
+  if (search.terms.length) void search.run();
 }
 function confirmBranchAction() {
   const action = pendingBranchAction.value;
@@ -189,6 +192,14 @@ function step(delta: 1 | -1) {
 }
 /** 命中在另一分支时的只读子页。 */
 const branch = computed(() => (navigation.agentView === 'branch' ? search.located?.branch : undefined));
+const branchMessage = computed(() => {
+  let version;
+  for (const message of branch.value?.messages ?? []) {
+    if (message.role === 'user' && message.branch) version = { ...message.branch, text: message.text };
+    if (message.entryId === search.located?.entryId) return version;
+  }
+  return undefined;
+});
 function switchToBranch() {
   requestSwitchBranch(branch.value!.leafId, search.located!.entryId);
 }
@@ -201,7 +212,7 @@ watch(
     if (navigation.agentView === 'branch') navigation.agentView = 'chat';
   }
 );
-const subtitles = { history: '全部历史', settings: '会话设置', branch: '另一分支，只读' } as const;
+const subtitles = { history: '全部历史', settings: '会话设置' } as const;
 /** 另一分支的子页从搜索结果进入，返回时回到结果。 */
 function back() {
   navigation.agentView = navigation.agentView === 'branch' ? 'history' : 'chat';
@@ -221,7 +232,8 @@ function back() {
         >
           <span class="i-mingcute-left-line size-4" aria-hidden="true" />
         </AppButton>
-        <h2 class="agent-header-subtitle">{{ subtitles[navigation.agentView] }}</h2>
+        <h2 v-if="navigation.agentView === 'branch'" class="agent-header-subtitle" :title="title">{{ title }}</h2>
+        <h2 v-else class="agent-header-subtitle">{{ subtitles[navigation.agentView] }}</h2>
         <AppTooltip
           v-if="branch && !agent.active?.readonly"
           :text="agent.active?.running ? '生成结束后才能切换分支' : undefined"
@@ -329,6 +341,13 @@ function back() {
         </AppDropdownMenuItem>
       </AppDropdownMenu>
     </header>
+    <div v-if="branch" class="agent-branch-caption">
+      <span>只读分支</span>
+      <template v-if="branchMessage">
+        <span>消息版本 {{ branchMessage.index }}/{{ branchMessage.total }}</span>
+        <span class="agent-title-text" :title="branchMessage.text">{{ branchMessage.text }}</span>
+      </template>
+    </div>
     <div v-if="!agent.connected" class="agent-body agent-start">
       <p>{{ agent.connecting ? '正在连接会话服务…' : '会话服务已断开' }}</p>
       <AppButton v-if="!agent.connecting" variant="ghost" @click="agent.connect">重新连接</AppButton>
@@ -526,6 +545,16 @@ function back() {
   font-size: var(--ui-font-size);
   font-weight: 600;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-branch-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--muted-foreground);
+  font-size: var(--ui-caption-size);
   white-space: nowrap;
 }
 .agent-menu-heading {

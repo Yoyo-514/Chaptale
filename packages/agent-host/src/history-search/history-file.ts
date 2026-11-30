@@ -67,6 +67,8 @@ export async function readAppended(
     const bytes = await readRange(handle, start, size);
     const messages: IndexedSessionMessage[] = [];
     let modified = previous?.modified ?? 0;
+    let lastEntryId = previous?.lastEntryId ?? null;
+    let hasBranches = previous?.hasBranches ?? false;
     let tail = previous ? { offset: previous.tailOffset, end: previous.size } : { offset: 0, end: 0 };
     for (let from = 0; ;) {
       const newline = bytes.indexOf(0x0a, from);
@@ -82,6 +84,11 @@ export async function readAppended(
         // 损坏的行跳过，其余消息照常可搜。
         continue;
       }
+      // 线性历史始终接在上一条记录后。只在出现过回退的文件里查版本，无分支会话仍然只读命中行。
+      if (value && typeof value === 'object' && 'parentId' in value && 'id' in value && typeof value.id === 'string') {
+        if (value.parentId !== lastEntryId) hasBranches = true;
+        lastEntryId = value.id;
+      }
       const message = historyMessage(value);
       if (!message) continue;
       const { time, ...searchable } = message;
@@ -92,7 +99,7 @@ export async function readAppended(
     // 走到这里时 tail 是这次读到的行（或整份重读时还没有完整的行），都在 bytes 范围内。
     const tailHash = sha256(bytes.subarray(tail.offset - start, tail.end - start));
     return {
-      file: { path, size: tail.end, tailOffset: tail.offset, tailHash, modified },
+      file: { path, size: tail.end, tailOffset: tail.offset, tailHash, modified, lastEntryId, hasBranches },
       messages,
       reset: indexed !== undefined && !previous
     };

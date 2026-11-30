@@ -10,7 +10,7 @@ import type {
 } from '@chaptale/creation';
 
 /** 结构变了直接删掉重建：索引只是会话历史的派生数据。 */
-const indexVersion = 1;
+const indexVersion = 2;
 
 /**
  * 不存文字：命中后按 offset、length 回历史文件读出那一行。
@@ -23,7 +23,9 @@ const schema = `
     size INTEGER NOT NULL,
     tailOffset INTEGER NOT NULL,
     tailHash TEXT NOT NULL,
-    modified INTEGER NOT NULL
+    modified INTEGER NOT NULL,
+    lastEntryId TEXT,
+    hasBranches INTEGER NOT NULL
   ) STRICT;
   CREATE TABLE messages (
     id INTEGER PRIMARY KEY,
@@ -75,9 +77,10 @@ export class SqliteSessionIndex implements SessionIndexRepository {
   }
 
   files(): IndexedSessionFile[] {
-    return this.database
-      .prepare('SELECT path, size, tailOffset, tailHash, modified FROM files')
-      .all() as IndexedSessionFile[];
+    const rows = this.database
+      .prepare('SELECT path, size, tailOffset, tailHash, modified, lastEntryId, hasBranches FROM files')
+      .all() as (Omit<IndexedSessionFile, 'hasBranches'> & { hasBranches: number })[];
+    return rows.map(row => ({ ...row, hasBranches: Boolean(row.hasBranches) }));
   }
 
   append(file: IndexedSessionFile, messages: readonly IndexedSessionMessage[], reset: boolean): void {
@@ -85,13 +88,14 @@ export class SqliteSessionIndex implements SessionIndexRepository {
     database.transaction(() => {
       const { id } = database
         .prepare(
-          `INSERT INTO files (path, size, tailOffset, tailHash, modified)
-           VALUES (@path, @size, @tailOffset, @tailHash, @modified)
+          `INSERT INTO files (path, size, tailOffset, tailHash, modified, lastEntryId, hasBranches)
+           VALUES (@path, @size, @tailOffset, @tailHash, @modified, @lastEntryId, @hasBranches)
            ON CONFLICT (path) DO UPDATE SET size = excluded.size, tailOffset = excluded.tailOffset,
-             tailHash = excluded.tailHash, modified = excluded.modified
+             tailHash = excluded.tailHash, modified = excluded.modified,
+             lastEntryId = excluded.lastEntryId, hasBranches = excluded.hasBranches
            RETURNING id`
         )
-        .get(file) as { id: number };
+        .get({ ...file, hasBranches: Number(file.hasBranches) }) as { id: number };
       if (reset) this.removeMessages(id);
       const insert = database.prepare(
         'INSERT INTO messages (fileId, entryId, role, offset, length) VALUES (?, ?, ?, ?, ?)'

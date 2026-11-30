@@ -29,6 +29,8 @@ const file = (path: string, size = 100): IndexedSessionFile => ({
   size,
   tailOffset: 0,
   tailHash: 'h',
+  lastEntryId: null,
+  hasBranches: false,
   modified: size
 });
 let offset = 0;

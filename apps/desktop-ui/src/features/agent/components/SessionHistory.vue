@@ -3,7 +3,7 @@ import { storeToRefs } from 'pinia';
 import { PopoverArrow, PopoverClose, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
-import type { HistorySearchHit } from '@chaptale/agent-host/protocol';
+import type { HistoryMessageVersion, HistorySearchHit } from '@chaptale/agent-host/protocol';
 import { containsAllTerms } from '@chaptale/creation/text';
 
 import { AppButton } from '@/components/AppButton';
@@ -67,14 +67,23 @@ function hitsOf(entry: SessionEntry): HistorySearchHit[] {
   if (!found) return [];
   return search.expanded.has(found.file) ? found.hits : found.hits.slice(0, collapsedHits);
 }
+function hitGroups(entry: SessionEntry) {
+  const versions = matched(entry)?.versions;
+  const groups = new Map<string | undefined, { version?: HistoryMessageVersion; hits: HistorySearchHit[] }>();
+  for (const hit of hitsOf(entry)) {
+    let group = groups.get(hit.versionId);
+    if (!group) {
+      group = { version: versions?.find(version => version.entryId === hit.versionId), hits: [] };
+      groups.set(hit.versionId, group);
+    }
+    group.hits.push(hit);
+  }
+  return [...groups.values()];
+}
 /** 还没列出的命中：收起时可展开；超出总数上限的只说明条数。 */
 function hiddenHits(entry: SessionEntry) {
   const found = matched(entry);
   return found ? found.count - hitsOf(entry).length : 0;
-}
-function hitLabel(hit: HistorySearchHit) {
-  if (hit.role === 'assistant') return 'Agent';
-  return hit.inSelection ? '作者 · 选区' : '作者';
 }
 const summary = computed(() => {
   if (!terms.value.length) return '';
@@ -297,9 +306,22 @@ async function assign(entry: SessionEntry) {
             /></AppButton>
           </AppTooltip>
           <ul v-if="matched(entry)" class="session-hits" :aria-label="`${entry.title}中的命中消息`">
-            <li v-for="hit in hitsOf(entry)" :key="hit.entryId">
-              <button type="button" class="session-hit" @click="locate(entry, hit)">
-                <span class="session-hit-role">{{ hitLabel(hit) }}</span>
+            <li v-for="group in hitGroups(entry)" :key="group.version?.entryId ?? ''">
+              <div v-if="group.version" class="session-hit-group">
+                <span v-if="group.version.current" class="session-hit-current">当前</span>
+                <span>消息版本 {{ group.version.index }}/{{ group.version.total }}</span>
+                <span class="truncate" :title="group.version.text">{{ group.version.text }}</span>
+              </div>
+              <div v-else-if="matched(entry)?.versions" class="session-hit-group">共同历史</div>
+              <button
+                v-for="hit in group.hits"
+                :key="hit.entryId"
+                type="button"
+                class="session-hit"
+                @click="locate(entry, hit)"
+              >
+                <span class="session-hit-role">{{ hit.role === 'assistant' ? 'Agent' : '作者' }}</span>
+                <span v-if="hit.inSelection" class="session-hit-role">选区</span>
                 <HighlightedText class="session-hit-text" :text="hit.snippet" :terms="terms" />
               </button>
             </li>
@@ -362,6 +384,17 @@ async function assign(entry: SessionEntry) {
   margin: 0 0 4px;
   padding: 0 0 0 24px;
   list-style: none;
+}
+.session-hit-group {
+  display: flex;
+  gap: 6px;
+  padding: 5px 8px 1px 0;
+  font-size: var(--ui-caption-size);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.session-hit-current {
+  color: var(--primary);
 }
 .session-hit,
 .session-hit-more {

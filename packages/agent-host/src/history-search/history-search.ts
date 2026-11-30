@@ -1,8 +1,15 @@
 import type { IndexedSessionFile, SessionIndexRepository } from '@chaptale/creation';
 import { searchTerms, termPattern } from '@chaptale/creation/text';
 
-import type { HistorySearchHit, HistorySearchScope, HistorySearchSession, HostChange } from '../protocol/index.ts';
+import type {
+  HistoryMessageVersion,
+  HistorySearchHit,
+  HistorySearchScope,
+  HistorySearchSession,
+  HostChange
+} from '../protocol/index.ts';
 import { historyMessage, readAppended, readLine } from './history-file.ts';
+import { readMessageVersions } from './message-versions.ts';
 
 /** 结果最多列出的命中消息数，和全作品搜索一致。 */
 const hitLimit = 200;
@@ -50,6 +57,7 @@ function snippet(text: string, index: number): string {
 export class HistorySearch {
   private readonly options: HistorySearchOptions;
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly versions = new Map<string, Map<string, HistoryMessageVersion>>();
 
   constructor(options: HistorySearchOptions) {
     this.options = options;
@@ -83,9 +91,26 @@ export class HistorySearch {
       list.push({ entryId: hit.entryId, role: hit.role, snippet: snippet(source, index), inSelection });
       listed.set(hit.path, list);
     }
-    return paths
-      .filter(file => counts.has(file))
-      .map(file => ({ file, count: counts.get(file)!, hits: listed.get(file) ?? [] }));
+    const results: HistorySearchSession[] = [];
+    for (const file of paths) {
+      const count = counts.get(file);
+      if (!count) continue;
+      const result: HistorySearchSession = { file, count, hits: listed.get(file) ?? [] };
+      if (result.hits.length && indexed.get(file)!.hasBranches) {
+        let versions = this.versions.get(file);
+        if (!versions) this.versions.set(file, (versions = await readMessageVersions(file)));
+        const groups = new Set<HistoryMessageVersion>();
+        for (const hit of result.hits) {
+          const version = versions.get(hit.entryId);
+          if (!version) continue;
+          hit.versionId = version.entryId;
+          groups.add(version);
+        }
+        if (groups.size) result.versions = [...groups];
+      }
+      results.push(result);
+    }
+    return results;
   }
 
   /** 补进范围内文件的新内容，忘掉已不存在（删除、归入作品后改了位置）的文件；返回补完后的全部索引记录。 */
@@ -95,7 +120,10 @@ export class HistorySearch {
     const existing = new Set(files.map(item => item.file));
     const gone = [...indexed.keys()].filter(path => !existing.has(path));
     index.forget(gone);
-    for (const path of gone) indexed.delete(path);
+    for (const path of gone) {
+      indexed.delete(path);
+      this.versions.delete(path);
+    }
     // 范围内有还没进索引的文件时告诉界面，第一次搜索要从头读全部历史。
     const building = scoped.some(item => !indexed.has(item.file));
     if (building) emit({ kind: 'history-index', building: true });
@@ -103,6 +131,7 @@ export class HistorySearch {
       for (const item of scoped) {
         const appended = await readAppended(item.file, indexed.get(item.file));
         if (!appended) continue;
+        this.versions.delete(item.file);
         index.append(appended.file, appended.messages, appended.reset);
         indexed.set(item.file, appended.file);
       }
