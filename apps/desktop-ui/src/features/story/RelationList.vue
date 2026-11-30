@@ -11,6 +11,7 @@ import {
 import { AppButton } from '@/components/AppButton';
 import { AppTooltip } from '@/components/AppTooltip';
 import { requestCreation, useCreationStore } from '@/features/creation';
+import { revealCentered } from '@/utils/reveal';
 
 import DraftSourceHint from './DraftSourceHint.vue';
 import {
@@ -111,11 +112,12 @@ function newInput(): RelationInput {
   };
 }
 
-/** 事件列表点击“关系变化”时展开对应关系并滚动到可见位置。 */
+/** 事件列表点击“关系变化”、搜索结果打开关系时展开对应关系；它在屏幕外时滚到中间。 */
 async function locate(relationId: string) {
   expandedId.value = relationId;
   await nextTick();
-  list.value?.querySelector(`[data-relation-id="${relationId}"]`)?.scrollIntoView({ block: 'nearest' });
+  const row = list.value?.querySelector(`[data-relation-id="${relationId}"]`);
+  if (row) revealCentered(row);
 }
 defineExpose({ locate });
 

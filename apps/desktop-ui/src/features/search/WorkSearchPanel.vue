@@ -635,7 +635,7 @@ small {
   font-variant-numeric: tabular-nums;
 }
 mark {
-  background: var(--accent);
-  color: var(--accent-foreground);
+  background: var(--search-match);
+  color: var(--search-match-foreground);
 }
 </style>

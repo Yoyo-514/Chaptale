@@ -14,6 +14,7 @@ import { AppCollapsible } from '@/components/AppCollapsible';
 import { AppScrollArea } from '@/components/AppScrollArea';
 import { AppSelect, AppSelectItem } from '@/components/AppSelect';
 import { useCreationStore } from '@/features/creation';
+import { revealCentered } from '@/utils/reveal';
 
 import RecordList from './RecordList.vue';
 import RelationList from './RelationList.vue';
@@ -97,8 +98,9 @@ watch(
     if (request.kind === 'relation') await relationRows.locate(request.id);
     else {
       const row = panel.value?.querySelector<HTMLElement>(`[data-record-id="${CSS.escape(request.id)}"]`);
-      row?.focus({ preventScroll: true });
-      row?.scrollIntoView({ block: 'nearest' });
+      if (!row) return;
+      row.focus({ preventScroll: true });
+      revealCentered(row);
     }
   },
   { flush: 'post' }

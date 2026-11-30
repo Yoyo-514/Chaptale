@@ -158,8 +158,10 @@ export const theme = EditorView.theme({
   '.cm-search .cm-textfield[aria-invalid=true]': { outline: '1px solid var(--destructive)' },
   '.cm-replace-row': { display: 'grid', gridColumn: '2 / -1', gridTemplateColumns: 'minmax(0, 1fr) 72px', gap: '4px' },
   '.cm-replace-row[hidden]': { display: 'none' },
-  '.cm-searchMatch': { backgroundColor: 'var(--accent)' },
-  '.cm-searchMatch-selected': { outline: '1px solid var(--primary-solid)' }
+  // 与全作品搜索、会话搜索同色；当前匹配里的语法着色一并换成深色文字，保证对比度。
+  '.cm-searchMatch': { backgroundColor: 'var(--search-match)' },
+  '.cm-searchMatch-selected': { backgroundColor: 'var(--search-match-current)' },
+  '.cm-searchMatch-selected, .cm-searchMatch-selected *': { color: 'var(--search-match-current-foreground)' }
 });
 
 export const writingHighlight = HighlightStyle.define([

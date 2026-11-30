@@ -9,7 +9,13 @@ import {
   unfoldEffect
 } from '@codemirror/language';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
-import { Compartment, EditorSelection, EditorState, type TransactionSpec } from '@codemirror/state';
+import {
+  Compartment,
+  EditorSelection,
+  EditorState,
+  type SelectionRange,
+  type TransactionSpec
+} from '@codemirror/state';
 import {
   drawSelection,
   EditorView,
@@ -18,6 +24,8 @@ import {
   keymap,
   lineNumbers
 } from '@codemirror/view';
+
+import { isFullyVisible } from '@/utils/reveal';
 
 import type { DocumentViewState } from '../types';
 import { type BufferPeer, DocumentBuffer, lockExtensions } from './document-buffer';
@@ -33,6 +41,18 @@ function position(view: EditorView): DocumentViewState {
     scrollTop: Math.max(0, view.scrollDOM.scrollTop),
     scrollLeft: Math.max(0, view.scrollDOM.scrollLeft)
   };
+}
+
+/** 查找与定位的滚动：目标已完整显示时就近滚动（通常不动），否则滚到编辑区中间。 */
+function revealRange(range: SelectionRange, view: EditorView) {
+  // 不在已渲染范围里的位置没有坐标，肯定在屏幕外。
+  const start = view.coordsAtPos(range.from, 1);
+  const end = view.coordsAtPos(range.to, -1);
+  const shown =
+    start !== null &&
+    end !== null &&
+    isFullyVisible({ top: start.top, bottom: end.bottom }, view.scrollDOM.getBoundingClientRect());
+  return EditorView.scrollIntoView(range, { y: shown ? 'nearest' : 'center' });
 }
 
 /** 视图可卸载或同文档双开挂载多个实例，正文、原始换行与撤销历史由共享 DocumentBuffer 持有。 */
@@ -93,7 +113,7 @@ export function createDocumentView(
       ...searchKeymap,
       ...defaultKeymap
     ]),
-    search({ top: true, literal: true, createPanel: createSearchPanel }),
+    search({ top: true, literal: true, createPanel: createSearchPanel, scrollToMatch: revealRange }),
     drawSelection(),
     lineNumbers(),
     highlightActiveLine(),
@@ -164,10 +184,8 @@ export function createDocumentView(
   }
 
   function goTo(from: number, to = from) {
-    view.dispatch({
-      selection: { anchor: Math.min(from, view.state.doc.length), head: Math.min(to, view.state.doc.length) },
-      scrollIntoView: true
-    });
+    const range = EditorSelection.range(Math.min(from, view.state.doc.length), Math.min(to, view.state.doc.length));
+    view.dispatch({ selection: EditorSelection.create([range]), effects: revealRange(range, view) });
     view.focus();
   }
 

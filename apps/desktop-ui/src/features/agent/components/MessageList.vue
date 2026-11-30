@@ -93,12 +93,12 @@ const hitKeys = computed(() => new Set(props.search?.hits.map(entryKey)));
 const currentKey = computed(() => props.search?.target && entryKey(props.search.target.entryId));
 const quoteKey = (key: string) => `quote:${key}`;
 
-useSearchHighlight(
+const { firstMatch } = useSearchHighlight(
   content,
   '.agent-user-text, .agent-assistant-text, .agent-editor-context-detail',
   () => props.search?.terms ?? []
 );
-// 命中只在选区原文里时展开引用块，再把这条消息滚到顶端。
+// 命中只在选区原文里时展开引用块，再定位这条消息里第一处关键词。
 watch(
   () => props.search?.target,
   target => {
@@ -106,7 +106,7 @@ watch(
     const key = entryKey(target.entryId);
     const message = props.session.messages.find(item => item.entryId === target.entryId);
     if (message && hitInSelection(message, props.search!.terms)) expanded.value.add(quoteKey(key));
-    reveal(key);
+    reveal(key, firstMatch);
   },
   { immediate: true }
 );
