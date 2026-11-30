@@ -252,6 +252,11 @@ function nestedActivities(parent: ToolActivity, calls: NestedToolView[]): ToolAc
   });
 }
 
+/** 已落盘消息的行键；带正文的助手消息总是自成一行，按条目 ID 能找到它所在的行。 */
+export function entryKey(entryId: string): string {
+  return `entry:${entryId}`;
+}
+
 /**
  * 把宿主消息整理成阅读顺序：作者消息、助手回复，工具结果并回发起它的工具行。
  * 同一段工具活动跨原生回合合并，新的助手正文、作者消息和通知划分边界。
@@ -279,7 +284,7 @@ export function buildTranscript(messages: ChatMessage[]): TranscriptItem[] {
     }
   }
   messages.forEach((message, index) => {
-    const key = message.entryId ? `entry:${message.entryId}` : String(index);
+    const key = message.entryId ? entryKey(message.entryId) : String(index);
     if (message.role === 'user') {
       currentTurnUser = message.entryId
         ? {

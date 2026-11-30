@@ -38,6 +38,10 @@ export function useTranscriptViewport(
   const viewport = computed(() => (props.visible ? props.viewport : undefined));
   let layoutTop: number | undefined;
   let lastTop = 0;
+  /** 视口已挂好，可以滚动到指定的行。 */
+  let ready = false;
+  /** 等待定位的行：行还没出现或视口还没就绪时先记下。 */
+  let revealing: string | undefined;
 
   function writeScroll(element: HTMLElement, write: () => void) {
     const before = element.scrollTop;
@@ -118,6 +122,17 @@ export function useTranscriptViewport(
     followBottom();
   }
 
+  /** 把等待定位的行滚到视口顶端，阅读锚点随之移到这一行；定位了返回 true。 */
+  function tryReveal(): boolean {
+    const index = ready && revealing !== undefined ? keys.value.indexOf(revealing) : -1;
+    if (index === -1) return false;
+    props.memory.following = false;
+    props.memory.anchor = { key: revealing!, offset: 0 };
+    revealing = undefined;
+    virtualizer.value.scrollToIndex(index, { align: 'start' });
+    return true;
+  }
+
   watch(
     [viewport, content],
     async ([element, root], _, onCleanup) => {
@@ -146,11 +161,13 @@ export function useTranscriptViewport(
         if (frame !== undefined) cancelAnimationFrame(frame);
         element.removeEventListener('scroll', trackPosition, true);
         layoutTop = undefined;
+        ready = false;
       });
       updateMargin();
       await nextTick();
       if (viewport.value !== element || content.value !== root) return;
-      restorePosition();
+      ready = true;
+      if (!tryReveal()) restorePosition();
       lastTop = element.scrollTop;
       // 在虚拟器的滚动监听器执行位置补偿前记录原始滚动。
       element.addEventListener('scroll', trackPosition, { passive: true, capture: true });
@@ -163,7 +180,7 @@ export function useTranscriptViewport(
   watch(
     keys,
     (next, previous) => {
-      if (!viewport.value) return;
+      if (!viewport.value || tryReveal()) return;
       const anchor = props.memory.anchor;
       if (props.memory.following) followBottom();
       else if (anchor) {
@@ -204,6 +221,11 @@ export function useTranscriptViewport(
     margin,
     measure: (element: HTMLElement | null) => {
       if (element) virtualizer.value.measureElement(element);
+    },
+    /** 定位到某一行：行首对齐视口顶端，不再跟随底部；行还没出现时等它出现。 */
+    reveal: (key: string) => {
+      revealing = key;
+      tryReveal();
     }
   };
 }

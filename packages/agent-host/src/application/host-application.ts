@@ -7,6 +7,7 @@ import type { ImportWorkPackageInput } from '@chaptale/creation/contracts';
 
 import { HostSessions } from '../conversation/host-sessions.ts';
 import type { LiveSession } from '../conversation/live-session.ts';
+import { HistorySearch } from '../history-search/history-search.ts';
 import { normalizeInstructions, normalizeMode } from '../instructions/instructions.ts';
 import { HostMcpService } from '../mcp/index.ts';
 import { ToolAuthorizer } from '../permissions/tool-authorizer.ts';
@@ -62,6 +63,7 @@ export class HostApplication {
   private readonly authorizer: ToolAuthorizer;
   private readonly retrieval: HostRetrievalService;
   private readonly sessions: HostSessions;
+  private readonly historySearch?: HistorySearch;
 
   private constructor(options: HostApplicationOptions, pool: HostSessionPool, settings: AppSettingsStore) {
     this.options = options;
@@ -116,6 +118,14 @@ export class HostApplication {
       rememberModel: model => this.rememberModel(model),
       onSettingsChanged: () => this.emitSettings()
     });
+    if (options.creation)
+      this.historySearch = new HistorySearch({
+        index: options.creation.sessionIndex,
+        files: () => this.sessions.historyFiles(),
+        emit: change => {
+          if (!this.stopping) this.emit(change);
+        }
+      });
   }
 
   static async create(options: HostApplicationOptions): Promise<HostApplication> {
@@ -159,6 +169,11 @@ export class HostApplication {
         return this.sessions.openFile(command.input.file);
       case 'history':
         return this.sessions.history();
+      case 'searchHistory':
+        // SAFETY: 正式宿主总是装配作品应用；没有作品应用的只有不涉及会话历史的测试。
+        return this.historySearch!.search(command.input.query, command.input.scope);
+      case 'viewBranch':
+        return this.sessions.viewBranch(command.input.file, command.input.entryId);
       case 'assignSession':
         return this.sessions.assign(command.input.sessionId, command.input.workId);
       case 'prompt':

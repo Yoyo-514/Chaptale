@@ -8,6 +8,7 @@ import type { CreationApplication } from '@chaptale/creation/application';
 import type { HostMcpService, SessionMcpBridge } from '../mcp/index.ts';
 import type { ToolAuthorizer } from '../permissions/tool-authorizer.ts';
 import {
+  type BranchView,
   type HistoryItem,
   type HostChange,
   instructionsEntryType,
@@ -26,6 +27,8 @@ import type { SessionWork, SessionWorks } from '../work/session-work.ts';
 import { createWorkTools, deferredWorkToolsPrompt, workToolNames, workWriteToolNames } from '../work/tools/index.ts';
 import { damagedHistory, sessionHistory, type SessionHistory } from './history.ts';
 import { type AppliedInstructions, instructionCallbacks, LiveSession } from './live-session.ts';
+import { transcriptView } from './message-view.ts';
+import { latestLeafThrough } from './session-tree.ts';
 
 /** 未归属会话所在的子目录；作品 ID 不会与它重名。 */
 const unassignedFolder = 'unassigned';
@@ -162,34 +165,62 @@ export class HostSessions {
     return join(dirname(this.options.creation!.workFilesDir(workId)), 'history');
   }
 
+  /** 存放历史的目录：会话目录下按作品分的子目录，以及各作品备份里恢复出来的历史目录。 */
+  private async historyDirs(): Promise<
+    ({ dir: string; archive: false; workId: string | null } | { dir: string; archive: true; workId: string })[]
+  > {
+    const { sessionDir, works } = this.options;
+    const folders = (await readdir(sessionDir, { withFileTypes: true })).filter(item => item.isDirectory());
+    return [
+      ...folders.map(folder => ({
+        dir: join(sessionDir, folder.name),
+        archive: false as const,
+        workId: folder.name === unassignedFolder ? null : folder.name
+      })),
+      ...works.all().map(work => ({ dir: this.archiveDir(work.id), archive: true as const, workId: work.id }))
+    ];
+  }
+
   /** 按子目录汇总全部历史；排列顺序由界面决定。 */
   async history(): Promise<HistoryItem[]> {
-    const { sessionDir } = this.options;
-    const folders = (await readdir(sessionDir, { withFileTypes: true })).filter(item => item.isDirectory());
     const lists = await Promise.all(
-      folders.map(async folder =>
-        (await SessionManager.listAll(join(sessionDir, folder.name))).map(item => ({
-          id: item.id,
+      (await this.historyDirs()).map(async location =>
+        (await SessionManager.listAll(location.dir)).map(item => ({
+          id: location.archive ? archiveId(location.workId, item.path) : item.id,
           file: item.path,
-          workId: folder.name === unassignedFolder ? null : folder.name,
+          workId: location.workId,
           title: item.name || item.firstMessage || '未命名会话',
           modified: item.modified.toISOString()
         }))
       )
     );
-    const archives = await Promise.all(
-      this.options.works.all().map(async work => {
-        const dir = this.archiveDir(work.id);
-        return (await SessionManager.listAll(dir)).map(item => ({
-          id: archiveId(work.id, item.path),
-          file: item.path,
-          workId: work.id,
-          title: item.name || item.firstMessage || '未命名会话',
-          modified: item.modified.toISOString()
-        }));
+    return lists.flat();
+  }
+
+  /** 全部历史文件及其归属：只列目录不读内容，供会话搜索补索引。 */
+  async historyFiles(): Promise<{ file: string; workId: string | null }[]> {
+    const lists = await Promise.all(
+      (await this.historyDirs()).map(async ({ dir, workId }) => {
+        // 没有恢复过备份的作品没有历史目录。
+        const names = await readdir(dir).catch((cause: NodeJS.ErrnoException) => {
+          if (cause.code === 'ENOENT') return [];
+          throw cause;
+        });
+        return names.filter(name => name.endsWith('.jsonl')).map(name => ({ file: join(dir, name), workId }));
       })
     );
-    return [...lists.flat(), ...archives.flat()];
+    return lists.flat();
+  }
+
+  /** 另一分支的只读查看：从历史文件现读，只在这份副本里移动叶子，不写文件，也不动已打开会话的分支。 */
+  async viewBranch(file: string, entryId: string): Promise<BranchView> {
+    const manager = await openHostSessionManager({ file, cwd: async () => dirname(dirname(file)) });
+    const leafId = latestLeafThrough(manager, entryId);
+    manager.branch(leafId);
+    const messages = transcriptView(manager);
+    // 出错后被撤出上下文、又有后续消息的回复不再显示，索引里仍有它的原文。
+    if (!messages.some(message => message.entryId === entryId)) throw new Error('这条消息已不在对话中显示');
+    return { leafId, messages };
   }
 
   /** 未归属会话的历史文件移入作品目录；已打开的先关闭，移动后重新打开。 */

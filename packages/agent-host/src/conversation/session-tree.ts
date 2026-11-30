@@ -49,6 +49,16 @@ function latestLeafId(node: SessionTreeNode): string {
   return current.entry.id;
 }
 
+/** 经过 entryId 的分支最新的叶子，取法与分叉点的切换目标一致。 */
+export function latestLeafThrough(manager: SessionManager, entryId: string): string {
+  const pending = manager.getTree();
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (node.entry.id === entryId) return latestLeafId(node);
+    pending.push(...node.children);
+  }
+  throw new Error('这份历史里没有要查看的消息');
+}
+
 /** 计算当前活动分支上各分叉点对应的兄弟分支序号与前后切换目标。 */
 export function branchMap(manager: SessionManager, branchIds: ReadonlySet<string>): Map<string, MessageBranch> {
   const map = new Map<string, MessageBranch>();

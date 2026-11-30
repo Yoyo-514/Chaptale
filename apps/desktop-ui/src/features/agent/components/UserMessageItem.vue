@@ -29,6 +29,8 @@ const emit = defineEmits<{
 }>();
 
 const draft = defineModel<string | null>('draft', { default: null });
+/** 选区引用块是否展开；由列表保存，滚出视口再回来时不变。 */
+const quoteOpen = defineModel<boolean>('quoteOpen', { default: false });
 const editing = computed(() => draft.value !== null);
 const editor = ref<InstanceType<typeof AppTextarea>>();
 const rawPrompt = computed(() => formatSkillPrompt(props.text, props.skill));
@@ -68,7 +70,7 @@ function retry() {
 <template>
   <article class="agent-user" :class="{ 'is-compacted': compacted, 'is-editing': editing }" aria-label="作者">
     <div v-if="editing" class="agent-user-edit">
-      <EditorContextBadge v-if="editorContext" :context="editorContext" />
+      <EditorContextBadge v-if="editorContext" v-model:open="quoteOpen" :context="editorContext" />
       <AppTextarea
         ref="editor"
         :model-value="draft!"
@@ -88,7 +90,7 @@ function retry() {
       </div>
     </div>
     <div v-else class="agent-user-body">
-      <EditorContextBadge v-if="editorContext" :context="editorContext" />
+      <EditorContextBadge v-if="editorContext" v-model:open="quoteOpen" :context="editorContext" />
       <SkillBadge v-if="skill" :name="skill.name" />
       <div v-if="text || !skill" class="agent-user-text">{{ text }}</div>
       <MessageActions

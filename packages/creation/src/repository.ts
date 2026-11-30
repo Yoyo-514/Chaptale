@@ -247,11 +247,53 @@ export interface WorkRepository {
 }
 
 /**
+ * 会话索引记下的一份历史文件：读到的字节数，以及最后一行的位置和 SHA-256，用来确认文件只是追加了内容；
+ * modified 是最近一条作者消息或 Agent 回复的时间（毫秒），与“全部历史”的最近修改一致。
+ */
+export interface IndexedSessionFile {
+  path: string;
+  size: number;
+  tailOffset: number;
+  tailHash: string;
+  modified: number;
+}
+
+/** 历史文件里一条可搜索的消息：作者消息或 Agent 回复的正文，作者消息附带的选区原文另存。offset、length 是这一行的字节位置。 */
+export interface IndexedSessionMessage {
+  entryId: string;
+  role: 'user' | 'assistant';
+  offset: number;
+  length: number;
+  text: string;
+  selection: string;
+}
+
+export type SessionMessageHit = Omit<IndexedSessionMessage, 'text' | 'selection'> & { path: string };
+
+/** 本机会话索引 session-index.sqlite：不存文字，可以删掉重建，不进作品包和备份。 */
+export interface SessionIndexRepository {
+  files(): IndexedSessionFile[];
+  /** 记下文件新读到的消息；reset 时先清掉这份文件原有的消息。 */
+  append(file: IndexedSessionFile, messages: readonly IndexedSessionMessage[], reset: boolean): void;
+  forget(paths: readonly string[]): void;
+  /**
+   * 每个关键词都出现在正文或选区里的消息，按 paths 的顺序、文件内按位置排列，最多 limit 条；
+   * counts 是每份文件的命中总数，没有命中的文件不列。
+   */
+  search(
+    terms: readonly string[],
+    paths: readonly string[],
+    limit: number
+  ): { counts: Map<string, number>; hits: SessionMessageHit[] };
+}
+
+/**
  * 业务所需的持久化操作，按数据库分为本机库与作品库；两库各自提交，跨库顺序由应用服务凭回执协调。
  * command 的回调同步执行，修改与回执共用对应数据库事务。
  */
 export interface CreationRepository {
   readonly library: LibraryRepository;
+  readonly sessionIndex: SessionIndexRepository;
   work(workId: string): WorkRepository;
   command<T extends CommitResult>(
     workId: string | null,

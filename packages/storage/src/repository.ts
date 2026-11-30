@@ -14,6 +14,7 @@ import type {
 import { commitCommand, readChanges, readCursor } from './commands.ts';
 import { openLibrary } from './library/database.ts';
 import { SqliteLibraryRepository } from './library/repository.ts';
+import { openSessionIndex, type SqliteSessionIndex } from './session-index.ts';
 import { openWorkDatabase, workDatabaseFile, workDir } from './work/database.ts';
 import { exportWorkPackage, workPackageModifiedAt } from './work/package/export.ts';
 import { readWorkPackage } from './work/package/format.ts';
@@ -35,6 +36,7 @@ export async function openCreationStorage(options: { rootDir: string }): Promise
 /** 组装本机库与作品库；同一时间只保持当前作品的一个作品库连接。 */
 class SqliteCreationRepository implements CreationRepository {
   readonly library: SqliteLibraryRepository;
+  readonly sessionIndex: SqliteSessionIndex;
   private readonly rootDir: string;
   private readonly libraryDatabase: Database.Database;
   private current?: { id: string; database: Database.Database };
@@ -43,6 +45,7 @@ class SqliteCreationRepository implements CreationRepository {
     this.rootDir = rootDir;
     this.libraryDatabase = libraryDatabase;
     this.library = new SqliteLibraryRepository(libraryDatabase, workId => this.latestEntryUpdate(workId));
+    this.sessionIndex = openSessionIndex(rootDir);
   }
 
   work(workId: string): SqliteWorkRepository {
@@ -139,6 +142,7 @@ class SqliteCreationRepository implements CreationRepository {
 
   close(): void {
     this.current?.database.close();
+    this.sessionIndex.close();
     this.libraryDatabase.close();
   }
 

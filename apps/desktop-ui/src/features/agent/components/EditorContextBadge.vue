@@ -4,11 +4,18 @@ import { computed } from 'vue';
 import type { EditorContext } from '@chaptale/agent-host/protocol';
 
 const props = defineProps<{ context: EditorContext }>();
+const open = defineModel<boolean>('open', { default: false });
 const label = computed(() => `${props.context.section === 'resource' ? '资料' : '文稿'}《${props.context.title}》选区`);
 </script>
 
 <template>
-  <details v-if="context.selection" class="agent-editor-context" aria-label="编辑上下文">
+  <details
+    v-if="context.selection"
+    class="agent-editor-context"
+    aria-label="编辑上下文"
+    :open="open"
+    @toggle="open = ($event.currentTarget as HTMLDetailsElement).open"
+  >
     <summary :title="label">
       <span class="i-mingcute-quote-left-line size-3.5 shrink-0" aria-hidden="true" />
       <span class="agent-editor-context-title">{{ label }}</span>

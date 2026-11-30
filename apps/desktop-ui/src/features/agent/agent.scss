@@ -228,3 +228,17 @@
   flex-direction: column;
   overflow: hidden;
 }
+// 搜索命中的字：结果列表用 <mark>，会话里用 CSS 自定义高亮（见 search-highlight.ts），两处同色。
+.search-hit {
+  border-radius: 2px;
+  background: var(--search-match);
+  color: var(--search-match-foreground);
+}
+::highlight(search-hit) {
+  background-color: var(--search-match);
+  color: var(--search-match-foreground);
+}
+::highlight(search-hit-current) {
+  background-color: var(--search-match-current);
+  color: var(--search-match-current-foreground);
+}

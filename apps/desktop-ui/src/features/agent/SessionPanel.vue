@@ -13,12 +13,15 @@ import { useSettingsStore } from '@/features/settings';
 import { useWorkbenchStore } from '@/features/workbench';
 import { getDesktopApi } from '@/utils/desktop-api';
 
+import BranchPreview from './components/BranchPreview.vue';
 import MessageComposer from './components/MessageComposer.vue';
 import MessageList from './components/MessageList.vue';
 import PendingReviewCard from './components/PendingReviewCard.vue';
 import SessionHistory from './components/SessionHistory.vue';
+import SessionSearchBar from './components/SessionSearchBar.vue';
 import SessionSettings from './components/SessionSettings.vue';
 import { formatAgentError } from './error-format';
+import { messageHits, useHistorySearchStore } from './history-search';
 import { type SessionEntry, useAgentStore } from './store';
 import { createTranscriptMemory, type TranscriptMemory } from './transcript-viewport';
 
@@ -27,6 +30,7 @@ const agent = useAgentStore();
 const navigation = useWorkbenchStore();
 const settings = useSettingsStore();
 const review = useReviewStore();
+const search = useHistorySearchStore();
 const body = ref<HTMLElement>();
 const transcripts = new Map<string, TranscriptMemory>();
 
@@ -128,7 +132,7 @@ function approve(id: string, allow: boolean, scope?: ApprovalScope, mcpTarget?: 
 
 type PendingBranchAction =
   | { kind: 'edit'; entryId: string; text: string; editorContext?: EditorContext }
-  | { kind: 'switch'; leafId: string };
+  | { kind: 'switch'; leafId: string; locate?: string };
 const branchConfirmOpen = ref(false);
 const pendingBranchAction = shallowRef<PendingBranchAction>();
 const pendingReviewCount = computed(() => {
@@ -144,19 +148,63 @@ function requestEditMessage(payload: { entryId: string; text: string; editorCont
   }
   void agent.editMessage(payload.entryId, payload.text, payload.editorContext);
 }
-function requestSwitchBranch(leafId: string) {
+/** locate 是切完后要定位的消息，从另一分支的只读子页切过来时使用。 */
+function requestSwitchBranch(leafId: string, locate?: string) {
   if (pendingReviewCount.value > 0) {
-    pendingBranchAction.value = { kind: 'switch', leafId };
+    pendingBranchAction.value = { kind: 'switch', leafId, locate };
     branchConfirmOpen.value = true;
     return;
   }
-  void agent.switchBranch(leafId);
+  void switchBranch(leafId, false, locate);
+}
+async function switchBranch(leafId: string, discardPending: boolean, locate?: string) {
+  const id = agent.activeId!;
+  if (!(await agent.switchBranch(leafId, discardPending)) || locate === undefined || agent.activeId !== id) return;
+  search.locate(id, locate);
+  navigation.agentView = 'chat';
 }
 function confirmBranchAction() {
   const action = pendingBranchAction.value;
   if (!action) return;
   if (action.kind === 'edit') void agent.editMessage(action.entryId, action.text, action.editorContext, true);
-  else void agent.switchBranch(action.leafId, true);
+  else void switchBranch(action.leafId, true, action.locate);
+}
+
+/** 从搜索结果点开、定位在当前会话里的命中；这时会话顶部显示搜索栏。 */
+const located = computed(() => {
+  const location = search.located;
+  return location && !location.branch && location.id === agent.activeId && search.terms.length ? location : undefined;
+});
+/** 当前显示的分支里命中的消息，按显示顺序。 */
+const hits = computed(() => (located.value && agent.active ? messageHits(agent.active.messages, search.terms) : []));
+const position = computed(() => (located.value ? hits.value.indexOf(located.value.entryId) : -1));
+const transcriptSearch = computed(
+  () => located.value && { terms: search.terms, hits: hits.value, target: located.value }
+);
+/** 上一处、下一处首尾相接；定位的消息已不在显示的分支上时，从头或从尾开始。 */
+function step(delta: 1 | -1) {
+  const list = hits.value;
+  const from = position.value === -1 ? (delta === 1 ? -1 : 0) : position.value;
+  search.locate(agent.activeId!, list[(from + delta + list.length) % list.length]!);
+}
+/** 命中在另一分支时的只读子页。 */
+const branch = computed(() => (navigation.agentView === 'branch' ? search.located?.branch : undefined));
+function switchToBranch() {
+  requestSwitchBranch(branch.value!.leafId, search.located!.entryId);
+}
+// 切换会话后搜索高亮消失；正在查看的另一分支属于原来的会话，回到会话视图。
+watch(
+  () => agent.activeId,
+  id => {
+    if (!search.located || search.located.id === id) return;
+    search.close();
+    if (navigation.agentView === 'branch') navigation.agentView = 'chat';
+  }
+);
+const subtitles = { history: '全部历史', settings: '会话设置', branch: '另一分支，只读' } as const;
+/** 另一分支的子页从搜索结果进入，返回时回到结果。 */
+function back() {
+  navigation.agentView = navigation.agentView === 'branch' ? 'history' : 'chat';
 }
 </script>
 
@@ -168,12 +216,24 @@ function confirmBranchAction() {
           size="xs"
           variant="ghost"
           class="agent-back"
-          aria-label="返回会话"
-          @click="navigation.agentView = 'chat'"
+          :aria-label="navigation.agentView === 'branch' ? '返回结果' : '返回会话'"
+          @click="back"
         >
           <span class="i-mingcute-left-line size-4" aria-hidden="true" />
         </AppButton>
-        <h2 class="agent-header-subtitle">{{ navigation.agentView === 'history' ? '全部历史' : '会话设置' }}</h2>
+        <h2 class="agent-header-subtitle">{{ subtitles[navigation.agentView] }}</h2>
+        <AppTooltip
+          v-if="branch && !agent.active?.readonly"
+          :text="agent.active?.running ? '生成结束后才能切换分支' : undefined"
+        >
+          <AppButton
+            size="xs"
+            variant="ghost"
+            :disabled="!agent.connected || agent.active?.running"
+            @click="switchToBranch"
+            >切到这个分支</AppButton
+          >
+        </AppTooltip>
       </template>
       <template v-else>
         <AppInput
@@ -273,9 +333,30 @@ function confirmBranchAction() {
       <p>{{ agent.connecting ? '正在连接会话服务…' : '会话服务已断开' }}</p>
       <AppButton v-if="!agent.connecting" variant="ghost" @click="agent.connect">重新连接</AppButton>
     </div>
-    <SessionHistory v-else-if="navigation.agentView === 'history'" @select="navigation.agentView = 'chat'" />
+    <SessionHistory
+      v-else-if="navigation.agentView === 'history'"
+      @select="navigation.agentView = 'chat'"
+      @branch="navigation.agentView = 'branch'"
+    />
     <SessionSettings v-else-if="navigation.agentView === 'settings'" />
+    <BranchPreview
+      v-else-if="branch && agent.active"
+      :session="agent.active"
+      :branch="branch"
+      :entry-id="search.located!.entryId"
+      :terms="search.terms"
+      :visible="props.visible"
+    />
     <template v-else>
+      <SessionSearchBar
+        v-if="located"
+        :query="search.query.trim()"
+        :position="position"
+        :total="hits.length"
+        @step="step"
+        @back="navigation.agentView = 'history'"
+        @close="search.close"
+      />
       <div ref="body" class="agent-body agent-message-scroll">
         <div class="agent-column">
           <p v-if="agent.active?.readonly" role="status" class="agent-readonly">
@@ -305,6 +386,7 @@ function confirmBranchAction() {
             :memory="transcriptMemory(agent.active.id)"
             :approvals="approvals"
             :outgoing="agent.activeOutgoing"
+            :search="transcriptSearch"
             @approve="approve"
             @retry="agent.retryOutgoing"
             @discard="agent.discardOutgoing"
@@ -344,14 +426,14 @@ function confirmBranchAction() {
         </div>
       </div>
       <MessageComposer />
-      <AppAlertDialog
-        v-model:open="branchConfirmOpen"
-        title="撤回待审修改并继续？"
-        :description="`当前分支还有 ${pendingReviewCount} 处待接受修改尚未处理，继续将一并拒绝这 ${pendingReviewCount} 处修改。`"
-        confirm-label="拒绝并继续"
-        @confirm="confirmBranchAction"
-      />
     </template>
+    <AppAlertDialog
+      v-model:open="branchConfirmOpen"
+      title="撤回待审修改并继续？"
+      :description="`当前分支还有 ${pendingReviewCount} 处待接受修改尚未处理，继续将一并拒绝这 ${pendingReviewCount} 处修改。`"
+      confirm-label="拒绝并继续"
+      @confirm="confirmBranchAction"
+    />
     <div v-if="banner && (!agent.connected || navigation.agentView !== 'chat')" class="agent-banner-dock is-subpage">
       <div
         class="agent-banner agent-column"

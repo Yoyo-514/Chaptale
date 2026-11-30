@@ -1,6 +1,10 @@
 <script setup lang="ts">
+import { storeToRefs } from 'pinia';
 import { PopoverArrow, PopoverClose, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+
+import type { HistorySearchHit } from '@chaptale/agent-host/protocol';
+import { containsAllTerms } from '@chaptale/creation/text';
 
 import { AppButton } from '@/components/AppButton';
 import { AppCheckbox } from '@/components/AppCheckbox';
@@ -11,15 +15,20 @@ import { AppScrollArea } from '@/components/AppScrollArea';
 import { AppSelect, AppSelectItem } from '@/components/AppSelect';
 import { AppTooltip } from '@/components/AppTooltip';
 import { requestCreation, useCreationStore } from '@/features/creation';
+import { getDesktopApi } from '@/utils/desktop-api';
 
+import { useHistorySearchStore } from '../history-search';
 import { type SessionEntry, useAgentStore } from '../store';
+import HighlightedText from './HighlightedText.vue';
 
-const emit = defineEmits<{ select: [] }>();
+/** select 在会话里查看；branch 是命中在另一分支，只读查看那条分支。 */
+const emit = defineEmits<{ select: []; branch: [] }>();
 const agent = useAgentStore();
 const creation = useCreationStore();
-const query = ref('');
-/** all、independent 或 work:<作品 ID>；默认看当前作品。 */
-const filter = ref(creation.workId ? `work:${creation.workId}` : 'all');
+const search = useHistorySearchStore();
+search.enter();
+const { query, filter, terms } = storeToRefs(search);
+watch([query, filter], () => search.schedule());
 const confirming = ref<string>();
 const assigning = ref(false);
 /** 多选按 VS Code 习惯：Ctrl/⌘ 单击切换，Shift 单击按可见顺序连选，普通单击打开会话。 */
@@ -40,13 +49,43 @@ const filters = computed(() => [
     hint: work.id === creation.workId ? '当前作品' : ''
   }))
 ]);
-const visible = computed(() => {
-  const text = query.value.trim().toLowerCase();
-  return agent.entries.filter(entry => {
+/** 范围内的会话；有搜索词时只留标题命中或有消息命中的。 */
+const visible = computed(() =>
+  agent.entries.filter(entry => {
     if (filter.value === 'independent' && entry.workId !== null) return false;
     if (filter.value.startsWith('work:') && entry.workId !== filter.value.slice(5)) return false;
-    return !text || entry.title.toLowerCase().includes(text);
-  });
+    return !terms.value.length || containsAllTerms(entry.title, terms.value) || Boolean(matched(entry));
+  })
+);
+/** 每个会话先列出的命中条数，其余点“还有 N 条”展开。 */
+const collapsedHits = 3;
+function matched(entry: SessionEntry) {
+  return entry.item && search.sessions.get(entry.item.file);
+}
+function hitsOf(entry: SessionEntry): HistorySearchHit[] {
+  const found = matched(entry);
+  if (!found) return [];
+  return search.expanded.has(found.file) ? found.hits : found.hits.slice(0, collapsedHits);
+}
+/** 还没列出的命中：收起时可展开；超出总数上限的只说明条数。 */
+function hiddenHits(entry: SessionEntry) {
+  const found = matched(entry);
+  return found ? found.count - hitsOf(entry).length : 0;
+}
+function hitLabel(hit: HistorySearchHit) {
+  if (hit.role === 'assistant') return 'Agent';
+  return hit.inSelection ? '作者 · 选区' : '作者';
+}
+const summary = computed(() => {
+  if (!terms.value.length) return '';
+  if (search.building) return '正在建立会话索引…';
+  if (search.error) return search.error;
+  const found = search.result;
+  if (!found) return '';
+  const total = found.reduce((sum, session) => sum + session.count, 0);
+  const listed = found.reduce((sum, session) => sum + session.hits.length, 0);
+  if (!total) return '没有消息命中';
+  return listed < total ? `${total} 条消息命中，列出前 ${listed} 条` : `${total} 条消息命中`;
 });
 function owner(entry: SessionEntry) {
   return entry.workId === null ? '独立会话' : (workTitles.value.get(entry.workId) ?? '已删除的作品');
@@ -91,6 +130,27 @@ function click(entry: SessionEntry, event: MouseEvent) {
 }
 async function view(entry: SessionEntry) {
   if (await agent.view(entry)) emit('select');
+}
+let locating = 0;
+// 离开历史页后才返回的定位不再切换视图。
+onUnmounted(() => locating++);
+/** 打开会话并定位到命中的消息；消息不在会话当前显示的分支上时，只读查看那条分支，会话本身不变。 */
+async function locate(entry: SessionEntry, hit: HistorySearchHit) {
+  const version = ++locating;
+  if (!(await agent.view(entry)) || version !== locating) return;
+  const session = agent.active;
+  // 等待打开期间作者又点开了别的会话。
+  if (session?.file !== entry.item!.file) return;
+  if (session.messages.some(message => message.entryId === hit.entryId)) {
+    search.locate(session.id, hit.entryId);
+    emit('select');
+    return;
+  }
+  const opened = await agent.perform(async () => {
+    const branch = await getDesktopApi().agentHost.request('viewBranch', { file: session.file, entryId: hit.entryId });
+    if (version === locating) search.locate(session.id, hit.entryId, branch);
+  });
+  if (opened && version === locating) emit('branch');
 }
 /** 操作对象：目标在多选内时作用于全部已选，否则只作用于目标。 */
 function targetsOf(entry: SessionEntry) {
@@ -144,7 +204,7 @@ async function assign(entry: SessionEntry) {
 <template>
   <div class="agent-subpage">
     <div class="agent-subpage-toolbar session-history-toolbar">
-      <AppInput v-model="query" type="search" placeholder="搜索会话标题" aria-label="搜索会话" />
+      <AppInput v-model="query" type="search" placeholder="搜索会话标题和消息" aria-label="搜索会话" />
       <AppSelect v-model="filter" aria-label="会话范围" content-size="md">
         <AppSelectItem v-for="item in filters" :key="item.value" :value="item.value">
           {{ item.label }}
@@ -152,6 +212,7 @@ async function assign(entry: SessionEntry) {
         </AppSelectItem>
       </AppSelect>
     </div>
+    <p v-if="summary" class="session-search-summary" :role="search.error ? 'alert' : 'status'">{{ summary }}</p>
     <div v-if="selected.size" class="session-selection-bar" role="toolbar" aria-label="已选会话">
       <span class="flex-1">已选 {{ selected.size }} 个</span>
       <AppButton size="xs" variant="ghost" @click="selected = new Set()">取消选择</AppButton>
@@ -188,7 +249,7 @@ async function assign(entry: SessionEntry) {
             :aria-selected="selected.size ? selected.has(entry.key) : undefined"
             @click="click(entry, $event)"
           >
-            <span class="session-history-title">{{ entry.title }}</span>
+            <HighlightedText class="session-history-title" :text="entry.title" :terms="terms" />
             <span class="session-history-meta">
               <span class="truncate">{{ owner(entry) }}</span>
               <span v-if="entry.live?.running">· 生成中</span>
@@ -235,9 +296,28 @@ async function assign(entry: SessionEntry) {
               ><span class="i-mingcute-delete-2-line size-3.5" aria-hidden="true"
             /></AppButton>
           </AppTooltip>
+          <ul v-if="matched(entry)" class="session-hits" :aria-label="`${entry.title}中的命中消息`">
+            <li v-for="hit in hitsOf(entry)" :key="hit.entryId">
+              <button type="button" class="session-hit" @click="locate(entry, hit)">
+                <span class="session-hit-role">{{ hitLabel(hit) }}</span>
+                <HighlightedText class="session-hit-text" :text="hit.snippet" :terms="terms" />
+              </button>
+            </li>
+            <li v-if="hiddenHits(entry)">
+              <button
+                v-if="!search.expanded.has(matched(entry)!.file)"
+                type="button"
+                class="session-hit-more"
+                @click="search.expand(matched(entry)!.file)"
+              >
+                还有 {{ hiddenHits(entry) }} 条
+              </button>
+              <span v-else class="session-hit-more">另有 {{ hiddenHits(entry) }} 条未列出</span>
+            </li>
+          </ul>
         </div>
         <p v-if="!visible.length" class="agent-empty-small">
-          {{ query.trim() ? '没有匹配的会话。' : '这里还没有会话。' }}
+          {{ terms.length ? '没有匹配的会话。' : '这里还没有会话。' }}
         </p>
       </AppScrollArea>
     </AppContextMenu>
@@ -264,9 +344,63 @@ async function assign(entry: SessionEntry) {
 }
 .session-history-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   border-radius: var(--radius-control);
+}
+.session-search-summary {
+  margin: 0;
+  padding: 2px 16px;
+  color: var(--muted-foreground);
+  font-size: var(--ui-caption-size);
+}
+.session-hits {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  margin: 0 0 4px;
+  padding: 0 0 0 24px;
+  list-style: none;
+}
+.session-hit,
+.session-hit-more {
+  display: flex;
+  width: 100%;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--radius-control-sm);
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--ui-caption-size);
+  line-height: 18px;
+  text-align: left;
+}
+.session-hit {
+  cursor: pointer;
+}
+.session-hit:hover,
+.session-hit-more:is(button):hover {
+  background: var(--surface-hover);
+}
+.session-hit-role {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.session-hit-text {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.session-hit-more {
+  color: var(--muted-foreground);
+}
+.session-hit-more:is(button) {
+  cursor: pointer;
 }
 .session-history-row.is-selected {
   background: var(--accent);

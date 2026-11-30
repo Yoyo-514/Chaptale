@@ -170,3 +170,27 @@ export interface HistoryItem {
   title: string;
   modified: string;
 }
+
+/** 搜索会话的范围，与“全部历史”的范围筛选一致。 */
+export type HistorySearchScope = 'all' | 'independent' | { workId: string };
+
+/** 一条命中的消息：摘录取自命中处前后；正文里没有、只在作者消息的选区原文里命中时 inSelection 为 true，摘录取自选区。 */
+export interface HistorySearchHit {
+  entryId: string;
+  role: 'user' | 'assistant';
+  snippet: string;
+  inSelection: boolean;
+}
+
+/** 有消息命中的一个会话，用历史文件标识；count 是这个会话的命中总数，hits 按在文件里的先后列出，可能只是一部分。 */
+export interface HistorySearchSession {
+  file: string;
+  count: number;
+  hits: HistorySearchHit[];
+}
+
+/** 另一分支的只读查看：leafId 是这条分支最新的叶子，切换分支时使用。 */
+export interface BranchView {
+  leafId: string;
+  messages: ChatMessage[];
+}

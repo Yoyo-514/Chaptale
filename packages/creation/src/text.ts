@@ -37,3 +37,32 @@ export function fromIllustrationPlaceholders(text: string): string {
     formatIllustration({ caption, entryId: id })
   );
 }
+
+/** 关键词之间的分隔：空白、标点和符号。 */
+const termSeparators = /[^\p{L}\p{N}\p{M}]+/gu;
+
+/** 按空白和标点把查询分成关键词，去重；只含标点的部分不算关键词。 */
+export function searchTerms(query: string): string[] {
+  return [...new Set(query.split(termSeparators).filter(word => /[\p{L}\p{N}]/u.test(word)))];
+}
+
+/**
+ * 原文里一处关键词：不分大小写的字面包含；关键词以汉字以外的字母数字开头时，须在词首出现，“Lin”能找到“Linda”，找不到“Berlin”。
+ * 关键词只由字母、数字和附加符号组成，不含正则的特殊字符。
+ */
+function termSource(term: string): string {
+  return /^(?!\p{Script=Han})[\p{L}\p{N}]/u.test(term)
+    ? String.raw`(?<!(?!\p{Script=Han})[\p{L}\p{N}\p{M}])${term}`
+    : term;
+}
+
+/** 匹配任一关键词的全局正则，供高亮和截取摘录；较长的关键词优先。 */
+export function termPattern(terms: readonly string[]): RegExp {
+  const sources = [...terms].sort((a, b) => b.length - a.length).map(termSource);
+  return new RegExp(sources.join('|'), 'giu');
+}
+
+/** 每个关键词都在原文中出现。 */
+export function containsAllTerms(text: string, terms: readonly string[]): boolean {
+  return terms.every(term => new RegExp(termSource(term), 'iu').test(text));
+}

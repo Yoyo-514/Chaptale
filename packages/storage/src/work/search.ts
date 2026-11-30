@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 
 import type { WorkSearchMatches, WorkSearchQuery } from '@chaptale/creation';
 import type { Revision } from '@chaptale/creation/contracts';
+import { searchTerms } from '@chaptale/creation/text';
 
 /**
  * 正式索引不保存文字副本：检索只取条目和相关度，段落从正文里切。
@@ -59,7 +60,7 @@ export function indexDocument(database: Database.Database, document: Revision['s
  * 事件和关系数量有限且随进度截取，每次按调用方给出的范围现建。
  */
 export function searchWork(database: Database.Database, input: WorkSearchQuery): WorkSearchMatches {
-  const words = [...new Set(input.query.split(separators).filter(word => /[\p{L}\p{N}]/u.test(word)))];
+  const words = searchTerms(input.query);
   if (!words.length) return { terms: [], matches: [], hasMore: false };
   // 每个关键词是一个短语，各字须在原文中相邻；关键词里没有标点，不会被解释成 MATCH 运算符或列选择语法。
   const query = words.map(word => `"${indexed(word)}"`).join(' AND ');

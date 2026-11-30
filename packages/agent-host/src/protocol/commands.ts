@@ -2,9 +2,12 @@ import type { RpcClient, RpcCommand, RpcPacket, RpcReply, RpcRequest } from '@ch
 import type { ImportWorkPackageInput, Work, WorkReplacement } from '@chaptale/creation/contracts';
 
 import type {
+  BranchView,
   ChatMessage,
   EditorContext,
   HistoryItem,
+  HistorySearchScope,
+  HistorySearchSession,
   NestedToolView,
   QueuedDelivery,
   QueuedMessage,
@@ -94,6 +97,14 @@ export interface HostCommands {
   rename: { input: { id: string; name: string }; output: void };
   /** 枚举宿主管理目录中的全部原生历史，业务归属由应用层筛选。 */
   history: { input: undefined; output: HistoryItem[] };
+  /**
+   * 搜索范围内会话的作者消息与 Agent 回复：先把历史文件新增的内容补进会话索引，再查询。
+   * 结果按会话的最近活动排列，全部会话合计最多列出 200 条命中。
+   * 范围内有还没进索引的历史文件时，补索引前后各发一次 history-index 事件。
+   */
+  searchHistory: { input: { query: string; scope: HistorySearchScope }; output: HistorySearchSession[] };
+  /** 从历史文件现读经过 entryId 的分支，直到它最新的叶子；只读，不改变已打开会话的分支。 */
+  viewBranch: { input: { file: string; entryId: string }; output: BranchView };
   providers: { input: undefined; output: ProviderView[] };
   /** 正在生成内容的模型不能被移除。 */
   saveProvider: { input: ProviderSave; output: void };
@@ -210,6 +221,8 @@ export type HostChange =
   | { kind: 'models'; models: ModelChoice[] }
   | { kind: 'settings'; settings: HostSettings }
   | { kind: 'mcp' }
+  /** 会话索引开始、结束读入新的历史文件。 */
+  | { kind: 'history-index'; building: boolean }
   /** 向量索引建立的进度，以及建立完成、失败或停止后的状态。 */
   | { kind: 'vector-index'; status: VectorIndexStatus };
 

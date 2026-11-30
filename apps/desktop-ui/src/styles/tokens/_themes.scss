@@ -86,6 +86,11 @@
   --input-placeholder: #606b79;
   --selection-background: #c7e2f0;
   --selection-foreground: var(--palette-tianyi-900);
+  // 搜索命中用黄色，与选区的蓝色分开；正在查看的那处更深。
+  --search-match: #fbe49a;
+  --search-match-foreground: var(--foreground);
+  --search-match-current: #f5b14c;
+  --search-match-current-foreground: #2b2416;
 
   --shadow-soft: 0 4px 16px rgb(25 32 42 / 0.08);
   --shadow-float: 0 16px 48px rgb(25 32 42 / 0.18);
@@ -155,6 +160,10 @@
   --input-placeholder: #a0a9b8;
   --selection-background: #365469;
   --selection-foreground: #edf5fb;
+  --search-match: #6b5524;
+  --search-match-foreground: var(--foreground);
+  --search-match-current: #e5c07b;
+  --search-match-current-foreground: #282c34;
 
   --shadow-soft: 0 4px 16px rgb(0 0 0 / 0.18);
   --shadow-float: 0 16px 48px rgb(0 0 0 / 0.36);

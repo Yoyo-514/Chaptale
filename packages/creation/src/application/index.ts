@@ -21,7 +21,7 @@ import { WorkPackageService } from '../library/work-package.ts';
 import { WorkTrashService } from '../library/work-trash.ts';
 import { RecordService } from '../records/service.ts';
 import { RelationService } from '../relations/service.ts';
-import type { CreationRepository } from '../repository.ts';
+import type { CreationRepository, SessionIndexRepository } from '../repository.ts';
 import { ReviewService } from '../review/service.ts';
 import { replaceText, undoReplaceText } from '../search/replace-text.ts';
 import { searchText } from '../search/text-search.ts';
@@ -47,6 +47,8 @@ export class CreationApplication {
   private readonly relations: RelationService;
   /** 向量索引只供同一进程里调用 embedding 服务的宿主使用，不经请求入口。 */
   readonly vectorIndex: VectorIndexService;
+  /** 会话索引只供宿主搜索会话历史，不经请求入口。 */
+  readonly sessionIndex: SessionIndexRepository;
   private readonly search: SearchServices;
 
   /** 供宿主列出备份历史时定位作品目录；纯查询，不创建目录。 */
@@ -73,6 +75,7 @@ export class CreationApplication {
       agentRelations
     );
     this.search = { repository, review: this.review, records: agentRecords, relations: agentRelations };
+    this.sessionIndex = repository.sessionIndex;
     this.vectorIndex = new VectorIndexService(repository, workId => formalVectorTexts(this.search, workId));
   }
 

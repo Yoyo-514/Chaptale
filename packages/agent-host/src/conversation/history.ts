@@ -30,8 +30,12 @@ function damagedMessages(history: DamagedHistory): { messages: ChatMessage[]; li
       (content === undefined ||
         typeof content === 'string' ||
         (Array.isArray(content) && content.every(block => typeof block?.type === 'string')));
-    if (valid) messages.push(messageView(message));
-    else lines.push(line);
+    if (valid) {
+      const view = messageView(message);
+      // 会话搜索按记录 ID 定位命中的消息。
+      if (typeof value.id === 'string') view.entryId = value.id;
+      messages.push(view);
+    } else lines.push(line);
   }
   // lines 是本函数内的副本，原地排序不影响调用方；当前 lib 不提供 toSorted。
   return { messages, lines: lines.sort((a, b) => a - b) };

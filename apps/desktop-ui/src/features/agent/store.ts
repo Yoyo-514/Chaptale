@@ -16,6 +16,7 @@ import { requestCreation, useCreationStore } from '@/features/creation';
 import { useWorkbenchStore } from '@/features/workbench';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
+import { useHistorySearchStore } from './history-search';
 import { chapterExtractionPrompt } from './session/chapter-extraction';
 import { applyHostEvent } from './session/host-events';
 import { type SessionEntry, sessionEntries, sessionTitle } from './session/list';
@@ -120,6 +121,7 @@ export const useAgentStore = defineStore('agent', () => {
   function apply(event: HostEvent) {
     applyHostEvent(state.value!, event);
     if (event.kind === 'vector-index') useVectorIndexStore().apply(event.status);
+    if (event.kind === 'history-index') useHistorySearchStore().building = event.building;
   }
 
   function connect(): Promise<void> {

@@ -4,8 +4,8 @@ import { ref } from 'vue';
 export const useWorkbenchStore = defineStore('workbench-navigation', () => {
   const sidebarOpen = ref(true);
   const auxiliaryOpen = ref(false);
-  /** 会话视图里的子页；历史和会话设置都带「返回会话」。 */
-  const agentView = ref<'chat' | 'history' | 'settings'>('chat');
+  /** 会话视图里的子页：历史和会话设置带「返回会话」，另一分支的只读查看带「返回结果」。 */
+  const agentView = ref<'chat' | 'history' | 'settings' | 'branch'>('chat');
   const statusBarOpen = ref(true);
   const focusMode = ref(false);
   const sidebarView = ref<'explorer' | 'search'>('explorer');

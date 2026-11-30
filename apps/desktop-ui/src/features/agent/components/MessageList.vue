@@ -15,9 +15,11 @@ import { AppCheckbox } from '@/components/AppCheckbox';
 import { clearStreamingMarkdownCache, renderMarkdown, renderStreamingMarkdown } from '@/utils/markdown';
 
 import { formatAgentError, formatRetryStatus } from '../error-format';
+import { hitInSelection } from '../history-search';
+import { useSearchHighlight } from '../search-highlight';
 import { splitOutgoingSkillPrompt } from '../skills';
 import type { OutgoingMessage } from '../store';
-import { buildTranscript, describeTool, hasRunningTools, summarizeTools, toolRows } from '../transcript';
+import { buildTranscript, describeTool, entryKey, hasRunningTools, summarizeTools, toolRows } from '../transcript';
 import { useTranscriptViewport, type TranscriptMemory } from '../transcript-viewport';
 import EditorContextBadge from './EditorContextBadge.vue';
 import MessageActions from './MessageActions.vue';
@@ -33,6 +35,10 @@ const props = defineProps<{
   visible: boolean;
   viewport: HTMLElement | undefined;
   memory: TranscriptMemory;
+  /** 只读查看，与只读历史一样不能编辑、重试和切换分支。 */
+  readonly?: boolean;
+  /** 会话搜索：高亮命中消息里的关键词；target 每换一次就定位到那条消息。 */
+  search?: { terms: readonly string[]; hits: readonly string[]; target?: { entryId: string } };
 }>();
 const emit = defineEmits<{
   approve: [id: string, allow: boolean, scope?: ApprovalScope, mcpTarget?: McpApprovalRememberTarget];
@@ -71,7 +77,7 @@ const liveStart = computed(() => {
 });
 const content = useTemplateRef<HTMLElement>('content');
 const lane = useTemplateRef<HTMLElement>('lane');
-const { height, rows, margin, measure } = useTranscriptViewport(
+const { height, rows, margin, measure, reveal } = useTranscriptViewport(
   props,
   content,
   lane,
@@ -82,6 +88,28 @@ const { height, rows, margin, measure } = useTranscriptViewport(
 const rendered = computed(() => rows.value.map(row => ({ row, item: items.value[row.index]! })));
 const expanded = computed(() => props.memory.expanded);
 const streamKey = (index: number) => `${props.session.id}:${index}`;
+const locked = computed(() => props.readonly || Boolean(props.session.readonly));
+const hitKeys = computed(() => new Set(props.search?.hits.map(entryKey)));
+const currentKey = computed(() => props.search?.target && entryKey(props.search.target.entryId));
+const quoteKey = (key: string) => `quote:${key}`;
+
+useSearchHighlight(
+  content,
+  '.agent-user-text, .agent-assistant-text, .agent-editor-context-detail',
+  () => props.search?.terms ?? []
+);
+// 命中只在选区原文里时展开引用块，再把这条消息滚到顶端。
+watch(
+  () => props.search?.target,
+  target => {
+    if (!target) return;
+    const key = entryKey(target.entryId);
+    const message = props.session.messages.find(item => item.entryId === target.entryId);
+    if (message && hitInSelection(message, props.search!.terms)) expanded.value.add(quoteKey(key));
+    reveal(key);
+  },
+  { immediate: true }
+);
 
 function setExpanded(key: string, open: boolean) {
   if (open) expanded.value.add(key);
@@ -122,6 +150,8 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
         class="agent-transcript-row"
         :data-index="row.index"
         :data-first-row="row.index === 0 ? '' : undefined"
+        :data-search-hit="hitKeys.has(item.key) ? '' : undefined"
+        :data-search-current="item.key === currentKey ? '' : undefined"
         :style="{ top: `${row.start - margin}px` }"
       >
         <UserMessageItem
@@ -132,11 +162,13 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
           :editor-context="item.editorContext"
           :skill="item.skill"
           :branch="item.branch"
-          :readonly="Boolean(session.readonly)"
+          :readonly="locked"
           :busy="session.running"
           :always-show-actions="row.index === items.length - 1 && !session.running && !outgoing.length"
           :draft="memory.drafts.get(item.key) ?? null"
+          :quote-open="expanded.has(quoteKey(item.key))"
           @update:draft="setDraft(item.key, $event)"
+          @update:quote-open="setExpanded(quoteKey(item.key), $event)"
           @edit-message="emit('editMessage', $event)"
           @switch-branch="emit('switchBranch', $event)"
         />
@@ -237,8 +269,8 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
           <TurnErrorCard
             v-if="item.error && (!session.running || item.index !== lastIndex)"
             :error-message="item.errorMessage"
-            :can-retry="!session.readonly && Boolean(item.retryTarget)"
-            :disabled="session.running || Boolean(session.readonly)"
+            :can-retry="!locked && Boolean(item.retryTarget)"
+            :disabled="session.running || locked"
             @retry="emit('editMessage', item.retryTarget!)"
             @open-model-settings="emit('openModelSettings')"
           />
@@ -249,8 +281,8 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
             v-if="!session.running || item.index !== lastIndex"
             align="start"
             :copy-text="item.text || undefined"
-            :can-retry="!item.error && !session.readonly && Boolean(item.retryTarget)"
-            :disabled="session.running || Boolean(session.readonly)"
+            :can-retry="!item.error && !locked && Boolean(item.retryTarget)"
+            :disabled="session.running || locked"
             :always-visible="Boolean(item.aborted && !item.text && !item.tools.length)"
             @retry="emit('editMessage', item.retryTarget!)"
           />
