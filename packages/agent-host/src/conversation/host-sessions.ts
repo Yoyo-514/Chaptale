@@ -231,12 +231,15 @@ export class HostSessions {
     return { files };
   }
 
-  /** 属于作品的已打开会话；任一在运行时用 action 说明被拒绝的操作。 */
-  idleOfWork(workId: string, action: string): string[] {
-    const open = [...this.open].filter(([, { view }]) => view.workId === workId);
-    if (open.some(([, { view }]) => view.running || view.compacting))
+  /** 作品的已打开会话都空闲才能继续；任一在运行时用 action 说明被拒绝的操作。 */
+  assertWorkIdle(workId: string, action: string): void {
+    if (this.ofWork(workId).some(([, { view }]) => view.running || view.compacting))
       throw new Error(`有会话正在运行，停止后才能${action}`);
-    return open.map(([id]) => id);
+  }
+
+  /** 作品内容换掉或移走后，关闭它此刻打开的会话：导入展开作品包期间，作者可能已关掉或新开了会话。 */
+  async closeWork(workId: string): Promise<void> {
+    for (const [id] of this.ofWork(workId)) await this.close(id);
   }
 
   /** 宿主停止：结束全部运行并释放原生会话。视图在 release 之前仍可读取。 */
@@ -252,6 +255,10 @@ export class HostSessions {
 
   private lives(): LiveSession[] {
     return [...this.open.values()].flatMap(({ live }) => (live ? [live] : []));
+  }
+
+  private ofWork(workId: string): [string, OpenSession][] {
+    return [...this.open].filter(([, { view }]) => view.workId === workId);
   }
 
   private get(id: string): OpenSession {

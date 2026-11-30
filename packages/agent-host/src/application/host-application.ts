@@ -311,49 +311,50 @@ export class HostApplication {
 
   private async importWorkPackage(input: ImportWorkPackageInput) {
     const creation = this.options.creation!;
-    let open: string[] = [];
     if (!input.asCopy) {
       const info = await creation.execute({ method: 'inspectWorkPackage', input: { path: input.path } });
       if (!info.ok) throw new Error(info.error.message);
       if (info.value.exists) {
-        open = this.sessions.idleOfWork(info.value.work.id, '覆盖作品');
+        this.sessions.assertWorkIdle(info.value.work.id, '覆盖作品');
         await this.retrieval.stop(info.value.work.id);
       }
     }
     const imported = await creation.execute({ method: 'importWorkPackage', input });
     if (!imported.ok) throw new Error(imported.error.message);
-    for (const id of open) await this.sessions.close(id);
-    if (!input.asCopy) await this.mcp.closeWork(imported.value.work.id);
+    if (!input.asCopy) {
+      await this.sessions.closeWork(imported.value.work.id);
+      await this.mcp.closeWork(imported.value.work.id);
+    }
     return imported.value;
   }
 
   private async restoreWorkSnapshot(input: { commandId: string; workId: string }) {
-    const open = this.sessions.idleOfWork(input.workId, '恢复作品');
+    this.sessions.assertWorkIdle(input.workId, '恢复作品');
     await this.retrieval.stop(input.workId);
     const restored = await this.options.creation!.execute({ method: 'restoreWorkSnapshot', input });
     if (!restored.ok) throw new Error(restored.error.message);
-    for (const id of open) await this.sessions.close(id);
+    await this.sessions.closeWork(input.workId);
     return restored.value;
   }
 
   private async trashWork(input: { commandId: string; workId: string }) {
     const creation = this.options.creation!;
-    const open = this.sessions.idleOfWork(input.workId, '删除作品');
+    this.sessions.assertWorkIdle(input.workId, '删除作品');
     await this.retrieval.stop(input.workId);
     const trashed = creation.executeAuthor({ method: 'trashWork', input });
     if (!trashed.ok) throw new Error(trashed.error.message);
-    for (const id of open) await this.sessions.close(id);
+    await this.sessions.closeWork(input.workId);
     await this.mcp.closeWork(input.workId);
     return trashed.value;
   }
 
   /** 永久删除作品；其会话目录随作品目录交给平台移入回收站。 */
   private async purgeWork(input: { commandId: string; workId: string }): Promise<{ files: string[] }> {
-    const open = this.sessions.idleOfWork(input.workId, '永久删除作品');
+    this.sessions.assertWorkIdle(input.workId, '永久删除作品');
     await this.retrieval.stop(input.workId);
     const purged = this.options.creation!.executeAuthor({ method: 'purgeWork', input });
     if (!purged.ok) throw new Error(purged.error.message);
-    for (const id of open) await this.sessions.close(id);
+    await this.sessions.closeWork(input.workId);
     // 作品目录随后交给平台删除，先结束以它为工作目录的服务进程。
     await this.mcp.closeWork(input.workId, { purgeCredentials: true });
     const workSessionIds = (await this.sessions.history())

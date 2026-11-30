@@ -46,12 +46,14 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
   );
   onScopeDispose(off);
 
-  /** 选择保存位置并导出；取消时返回 null。 */
-  async function exportWork(work: Work): Promise<string | null> {
+  /** 选择保存位置并导出，成功结果进通知中心；取消选择时不导出。 */
+  async function exportWork(work: Work): Promise<void> {
     const path = await getDesktopApi().creation.selectPackageSavePath(work.title);
-    if (!path) return null;
-    await requestCreation('exportWorkPackage', { workId: work.id, path });
-    return path;
+    if (!path) return;
+    const { sessions } = await requestCreation('exportWorkPackage', { workId: work.id, path });
+    // 会话历史常常占作品包的大头，写明包里带了几个会话。
+    const description = sessions ? `含 ${sessions} 个与 Agent 的会话\n${path}` : path;
+    useNotificationStore().success(`已导出《${work.title}》`, description);
   }
 
   async function run(action: () => Promise<void>) {
@@ -64,10 +66,7 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
   }
 
   function exportFromLibrary(work: Work) {
-    return run(async () => {
-      const path = await exportWork(work);
-      if (path) useNotificationStore().success(`已导出《${work.title}》`, path);
-    });
+    return run(() => exportWork(work));
   }
 
   async function install(source: PackageSource, asCopy: boolean, replaceWorkId?: string) {

@@ -53,8 +53,7 @@ async function exportPackage() {
   const work = creation.works.find(item => item.id === creation.workId);
   if (!work) return;
   try {
-    const path = await packages.exportWork(work);
-    if (path) useNotificationStore().success(`已导出《${work.title}》`, path);
+    await packages.exportWork(work);
   } catch (cause) {
     useNotificationStore().error('导出作品包失败', toErrorMessage(cause));
   }

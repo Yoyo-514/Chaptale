@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -155,12 +154,11 @@ it('向量索引不进作品包，导出后作品目录可以整体移走', asyn
 
   const file = join(rootDir, '长夜行.chaptale');
   value(await app.execute({ method: 'exportWorkPackage', input: { workId, path: file } }));
-  const packed = new Database(file, { readonly: true });
-  try {
-    expect(packed.prepare("SELECT name FROM sqlite_master WHERE name IN ('vectors', 'target')").all()).toEqual([]);
-  } finally {
-    packed.close();
-  }
+  const copy = value(
+    await app.execute({ method: 'importWorkPackage', input: { commandId: randomUUID(), path: file, asCopy: true } })
+  );
+  expect(existsSync(join(rootDir, 'works', copy.work.id, 'vectors.sqlite'))).toBe(false);
+  expect(app.vectorIndex.status(copy.work.id, qwen)).toMatchObject({ state: 'none', indexed: 0 });
   // 没有留着打开的索引文件，Windows 下目录才能改名。
   value(app.executeAuthor({ method: 'trashWork', input: { commandId: randomUUID(), workId } }));
   const { files } = value(app.executeAuthor({ method: 'purgeWork', input: { commandId: randomUUID(), workId } }));

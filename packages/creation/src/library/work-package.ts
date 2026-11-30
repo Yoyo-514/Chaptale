@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path';
 import type {
   ImportWorkPackageInput,
   WorkCommandInput,
+  WorkPackageExport,
   WorkPackageInfo,
   WorkReplacement,
   WorkSnapshot
@@ -17,6 +18,8 @@ export class WorkPackageService {
   private readonly repository: CreationRepository;
   private readonly creation: CreationService;
   private readonly review: ReviewService;
+  /** 展开目录按作品固定，导入依次进行：同一部作品的两次导入不会同时展开到一个目录里。 */
+  private importing: Promise<unknown> = Promise.resolve();
 
   constructor(repository: CreationRepository, creation: CreationService, review: ReviewService) {
     this.repository = repository;
@@ -30,9 +33,9 @@ export class WorkPackageService {
     return { ...info, exists: this.repository.library.hasWork(info.work.id) };
   }
 
-  export(workId: string, path: string): void {
+  export(workId: string, path: string): Promise<WorkPackageExport> {
     absolutePath(path);
-    this.repository.exportWorkPackage(workId, path);
+    return this.repository.exportWorkPackage(workId, path);
   }
 
   listBackupSources() {
@@ -41,13 +44,20 @@ export class WorkPackageService {
 
   /**
    * 作品不存在时按原 ID 加入；asCopy 时另存为新作品；否则覆盖同一作品，原目录留作导入前快照。
-   * 先在旁边展开并升级作品包，再在作品库事务内换上目录；提交失败时换回原目录。
+   * 先在旁边展开并升级作品包，再在作品库事务内换上目录；展开期间作品库可能变化，回收站与同名作品在提交时检查。
+   * 提交失败时换回原目录。
    */
-  import(input: ImportWorkPackageInput): WorkReplacement {
+  import(input: ImportWorkPackageInput): Promise<WorkReplacement> {
+    const imported = this.importing.then(() => this.importPackage(input));
+    this.importing = imported.catch(() => undefined);
+    return imported;
+  }
+
+  private async importPackage(input: ImportWorkPackageInput): Promise<WorkReplacement> {
     absolutePath(input.path);
     const { work: packaged } = this.repository.readWorkPackage(input.path);
     const workId = input.asCopy ? randomUUID() : packaged.id;
-    this.repository.stageWorkPackage(input.path, workId);
+    await this.repository.stageWorkPackage(input.path, workId);
     let undo: (() => void) | undefined;
     try {
       const work = this.creation.commit(

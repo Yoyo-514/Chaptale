@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
-import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { CreationApplication } from '@chaptale/creation/application';
 import type { CreationResult, Entry, Work } from '@chaptale/creation/contracts';
 
 import { openCreationStorage } from '../index.ts';
+import { damagePackage, editPackageContent, packageSegments, toPlainPackage } from './fixtures/package.ts';
 import { application, value } from './fixtures/review.ts';
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -56,7 +57,21 @@ async function source() {
       input: { commandId: randomUUID(), workId: work.id, parentId: null, paths: [image] }
     })
   );
-  return { rootDir, app, work, chapter, author };
+  /** 按当前修订改写第一章。 */
+  const save = (content: string) => {
+    const current = ok(
+      app.executeAuthor({ method: 'readDocument', input: { workId: work.id, documentId: chapter.id } })
+    );
+    author('saveDocument', {
+      workId: work.id,
+      documentId: chapter.id,
+      expectedRevisionId: current.revisionId,
+      title: '第一章',
+      format: 'txt',
+      content
+    });
+  };
+  return { rootDir, app, work, chapter, author, save };
 }
 it('定时备份的改动时间跟踪作品资源目录里的删除，排除检索向量', async () => {
   const { rootDir, app, work } = await source();
@@ -125,22 +140,109 @@ it('导出的作品包导入到另一作品库时按原 ID 加入，正文与资
   });
 });
 
-it('导入为副本得到新作品；覆盖时换成包内内容，只保留最新一份导入前快照', async () => {
-  const { rootDir, app, work, chapter, author } = await source();
+it('会话历史随作品包压缩保存：导出结果写明会话数，导入后历史逐字节一致', async () => {
+  const { rootDir, app, work } = await source();
+  const path = join(await temp(), '长夜行.chaptale');
+  const exportToPath = async () =>
+    ok(await app.execute({ method: 'exportWorkPackage', input: { workId: work.id, path } }));
+  expect(await exportToPath()).toEqual({ sessions: 0 });
+
+  // 本机会话与上次恢复的只读历史都随包带走。会话里的图片按 base64 保存，压不动，压缩流因此分成多段。
+  const lines = Array.from({ length: 80_000 }, (_, index) =>
+    JSON.stringify({
+      type: 'message',
+      id: `m${index}`,
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: `第 ${index} 段：沈霽在城门外等候，顾长风迟迟未到。` }]
+      }
+    })
+  );
+  const image = JSON.stringify({
+    type: 'message',
+    id: 'image',
+    message: {
+      role: 'user',
+      content: [{ type: 'image', mimeType: 'image/png', data: randomBytes(9 << 20).toString('base64') }]
+    }
+  });
+  const live = Buffer.from(`${[...lines, image].join('\n')}\n`);
+  const archived = Buffer.from(`${lines.slice(0, 100).join('\n')}\n`);
+  await mkdir(join(rootDir, 'sessions', work.id), { recursive: true });
+  await writeFile(join(rootDir, 'sessions', work.id, 'live.jsonl'), live);
+  await mkdir(join(rootDir, 'works', work.id, 'history'), { recursive: true });
+  await writeFile(join(rootDir, 'works', work.id, 'history', 'archived.jsonl'), archived);
+  // 再次导出到同一位置，替换刚才的作品包。
+  expect(await exportToPath()).toEqual({ sessions: 2 });
+  expect(packageSegments(path)).toBeGreaterThan(1);
+  expect(statSync(path).size).toBeLessThan(live.length / 2);
+
+  const targetDir = await temp();
+  const target = await open(targetDir);
+  expect(ok(await target.execute({ method: 'inspectWorkPackage', input: { path } }))).toMatchObject({
+    work: { id: work.id, title: '长夜行' },
+    summary: { manuscripts: 1, resources: 1, images: 1 }
+  });
+  ok(await importPackage(target, path));
+  expect(await contents(target, work.id)).toEqual(await contents(app, work.id));
+  const history = join(targetDir, 'works', work.id, 'history');
+  expect((await readFile(join(history, 'live.jsonl'))).equals(live)).toBe(true);
+  expect((await readFile(join(history, 'archived.jsonl'))).equals(archived)).toBe(true);
+});
+
+it('导出在后台压缩：期间作者继续改稿照常保存，包里是开始导出时的内容', async () => {
+  const { rootDir, app, work, save } = await source();
+  // 压不动的大照片让压缩持续一段时间。
+  const photo = join(rootDir, '城楼.png');
+  await writeFile(photo, Buffer.concat([Buffer.from([137, 80, 78, 71]), randomBytes(8 << 20)]));
+  ok(
+    await app.execute({
+      method: 'addFiles',
+      input: { commandId: randomUUID(), workId: work.id, parentId: null, paths: [photo] }
+    })
+  );
+  const path = join(await temp(), '长夜行.chaptale');
+  let done = false;
+  const exported = app
+    .execute({ method: 'exportWorkPackage', input: { workId: work.id, path } })
+    .finally(() => (done = true));
+  await new Promise(resolve => setImmediate(resolve));
+  expect(done).toBe(false);
+  save('雨停了。');
+  expect(ok(await exported)).toEqual({ sessions: 0 });
+
+  const target = await open(await temp());
+  ok(await importPackage(target, path));
+  expect((await contents(target, work.id)).text).toBe('夜里下着雨。');
+  expect((await contents(app, work.id)).text).toBe('雨停了。');
+});
+
+it('v0.2.0 导出的未压缩作品包照常导入：包信息、正文、附件、技能与会话历史完整', async () => {
+  const { rootDir, app, work } = await source();
+  await mkdir(join(rootDir, 'sessions', work.id), { recursive: true });
+  await writeFile(join(rootDir, 'sessions', work.id, '雨夜.jsonl'), '{"type":"session"}\n');
+  await mkdir(join(rootDir, 'works', work.id, 'skills', '润色'), { recursive: true });
+  await writeFile(join(rootDir, 'works', work.id, 'skills', '润色', 'SKILL.md'), '保留原意。');
   const path = await exportPackage(app, work.id);
-  const save = (content: string) => {
-    const current = ok(
-      app.executeAuthor({ method: 'readDocument', input: { workId: work.id, documentId: chapter.id } })
-    );
-    author('saveDocument', {
-      workId: work.id,
-      documentId: chapter.id,
-      expectedRevisionId: current.revisionId,
-      title: '第一章',
-      format: 'txt',
-      content
-    });
-  };
+  await toPlainPackage(path);
+
+  const targetDir = await temp();
+  const target = await open(targetDir);
+  expect(ok(await target.execute({ method: 'inspectWorkPackage', input: { path } }))).toMatchObject({
+    work: { id: work.id, title: '长夜行' },
+    exists: false,
+    summary: { manuscripts: 1, resources: 1, images: 1 }
+  });
+  ok(await importPackage(target, path));
+  expect(await contents(target, work.id)).toEqual(await contents(app, work.id));
+  const dir = join(targetDir, 'works', work.id);
+  expect(await readFile(join(dir, 'history', '雨夜.jsonl'), 'utf8')).toBe('{"type":"session"}\n');
+  expect(await readFile(join(dir, 'skills', '润色', 'SKILL.md'), 'utf8')).toBe('保留原意。');
+});
+
+it('导入为副本得到新作品；覆盖时换成包内内容，只保留最新一份导入前快照', async () => {
+  const { rootDir, app, work, chapter, save } = await source();
+  const path = await exportPackage(app, work.id);
   save('导出后又改过。');
   expect(ok(await app.execute({ method: 'inspectWorkPackage', input: { path } })).exists).toBe(true);
 
@@ -167,6 +269,20 @@ it('导入为副本得到新作品；覆盖时换成包内内容，只保留最�
   const snapshots = ok(await app.execute({ method: 'listWorkSnapshots', input: {} }));
   expect(snapshots).toHaveLength(1);
   expect(snapshots[0]!.createdAt).toBeGreaterThan(first!.createdAt);
+});
+
+it('同一部作品的两个作品包同时导入时依次换上：后导入的生效，先导入的留作导入前快照', async () => {
+  const { app, work, save } = await source();
+  const first = await exportPackage(app, work.id);
+  save('雨停了。');
+  const second = await exportPackage(app, work.id);
+
+  const target = await open(await temp());
+  const imports = await Promise.all([importPackage(target, first), importPackage(target, second)]);
+  expect(imports.map(result => result.ok)).toEqual([true, true]);
+  expect((await contents(target, work.id)).text).toBe('雨停了。');
+  ok(await target.execute({ method: 'restoreWorkSnapshot', input: { commandId: randomUUID(), workId: work.id } }));
+  expect((await contents(target, work.id)).text).toBe('夜里下着雨。');
 });
 
 it('覆盖导入拒绝该作品全部待审修改；本机草稿保留，按原基线保存时报修订冲突', async () => {
@@ -213,20 +329,12 @@ it('覆盖导入拒绝该作品全部待审修改；本机草稿保留，按原�
 });
 
 it('换回导入前快照：恢复内容与作品信息，换下的目录交给平台，快照不再列出', async () => {
-  const { rootDir, app, work, chapter, author } = await source();
+  const { rootDir, app, work, save } = await source();
   const path = await exportPackage(app, work.id);
   const packaged = new Database(path);
   packaged.prepare('UPDATE package_meta SET work = ?').run(JSON.stringify({ ...work, title: '包里的名字' }));
   packaged.close();
-  const current = ok(app.executeAuthor({ method: 'readDocument', input: { workId: work.id, documentId: chapter.id } }));
-  author('saveDocument', {
-    workId: work.id,
-    documentId: chapter.id,
-    expectedRevisionId: current.revisionId,
-    title: '第一章',
-    format: 'txt',
-    content: '覆盖前的内容。'
-  });
+  save('覆盖前的内容。');
   ok(await importPackage(app, path));
   expect(ok(app.executeAuthor({ method: 'listWorks', input: {} }))[0]!.title).toBe('包里的名字');
 
@@ -301,9 +409,9 @@ it('包内技能路径越过技能目录时不覆盖原作品', async () => {
   const { app, work } = await source();
   const before = await contents(app, work.id);
   const path = await exportPackage(app, work.id);
-  const database = new Database(path);
-  database.prepare('INSERT INTO package_skills VALUES (?, ?)').run('../work.sqlite', Buffer.from('损坏内容'));
-  database.close();
+  await editPackageContent(path, content =>
+    content.prepare('INSERT INTO package_skills VALUES (?, ?)').run('../work.sqlite', Buffer.from('损坏内容'))
+  );
   expect(await importPackage(app, path)).toMatchObject({
     ok: false,
     error: { message: '作品包内容无效：技能路径不合法' }
@@ -337,15 +445,23 @@ it('非作品包、旧格式与版本更新的作品包拒绝导入，作品库�
     ok: false,
     error: { message: '作品包由旧版本的 Chaptale 导出，请用当前版本重新导出' }
   });
+  const later = await exportPackage(app, work.id);
+  const newer = new Database(later);
+  newer.exec('UPDATE package_meta SET format = 5');
+  newer.close();
+  expect(await target.execute({ method: 'inspectWorkPackage', input: { path: later } })).toMatchObject({
+    ok: false,
+    error: { message: '作品包由更新版本的 Chaptale 导出，请升级应用后导入' }
+  });
   expect(ok(target.executeAuthor({ method: 'listWorks', input: {} }))).toEqual([]);
 });
 
 it('作品包里的文件路径指向条目目录之外时拒绝导入，不写出任何文件', async () => {
   const { app, work } = await source();
   const path = await exportPackage(app, work.id);
-  const database = new Database(path);
-  database.prepare('UPDATE package_files SET fileName = ?').run('../../../逃逸.txt');
-  database.close();
+  await editPackageContent(path, content =>
+    content.prepare('UPDATE package_files SET fileName = ?').run('../../../逃逸.txt')
+  );
   const rootDir = await temp();
   const target = await open(rootDir);
   expect(await importPackage(target, path)).toMatchObject({
@@ -354,5 +470,36 @@ it('作品包里的文件路径指向条目目录之外时拒绝导入，不写�
   });
   expect(readdirSync(join(rootDir, 'works'))).toEqual([]);
   expect(existsSync(join(rootDir, '逃逸.txt'))).toBe(false);
+  expect(ok(target.executeAuthor({ method: 'listWorks', input: {} }))).toEqual([]);
+});
+
+it('作品包的压缩内容被截断或改动时拒绝导入，不留展开目录', async () => {
+  const { rootDir: sourceDir, app, work } = await source();
+  // 照片压不动，在压缩流里原样保存：改动其中一个字节解压照常完成，靠校验和发现。
+  const photo = join(sourceDir, '城楼.png');
+  await writeFile(photo, Buffer.concat([Buffer.from([137, 80, 78, 71]), randomBytes(1 << 20)]));
+  ok(
+    await app.execute({
+      method: 'addFiles',
+      input: { commandId: randomUUID(), workId: work.id, parentId: null, paths: [photo] }
+    })
+  );
+  const rootDir = await temp();
+  const target = await open(rootDir);
+  // 没下载完整的包缺了结尾；磁盘上写坏的包有字节被改。
+  const damages = [
+    (data: Buffer) => data.subarray(0, data.length - 16),
+    (data: Buffer) => {
+      const copy = Buffer.from(data);
+      copy[copy.length >> 1] ^= 0xff;
+      return copy;
+    }
+  ];
+  for (const damage of damages) {
+    const path = await exportPackage(app, work.id);
+    damagePackage(path, damage);
+    expect(await importPackage(target, path)).toMatchObject({ ok: false, error: { message: '作品包内容已损坏' } });
+    expect(readdirSync(join(rootDir, 'works'))).toEqual([]);
+  }
   expect(ok(target.executeAuthor({ method: 'listWorks', input: {} }))).toEqual([]);
 });

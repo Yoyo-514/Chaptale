@@ -129,12 +129,11 @@ export class CreationApplication {
         case 'inspectWorkPackage':
           return { ok: true, value: this.workPackages.inspect(file.input.path) };
         case 'exportWorkPackage':
-          this.workPackages.export(file.input.workId, file.input.path);
-          return { ok: true, value: null };
+          return { ok: true, value: await this.workPackages.export(file.input.workId, file.input.path) };
         case 'listWorkBackupSources':
           return { ok: true, value: this.workPackages.listBackupSources() };
         case 'importWorkPackage':
-          return { ok: true, value: this.workPackages.import(file.input) };
+          return { ok: true, value: await this.workPackages.import(file.input) };
         case 'listWorkSnapshots':
           return { ok: true, value: this.workPackages.listSnapshots() };
         case 'restoreWorkSnapshot':

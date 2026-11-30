@@ -27,6 +27,7 @@ import type {
   Work,
   WorkbenchState,
   WorkBackupSource,
+  WorkPackageExport,
   WorkPackageInfo,
   WorkSnapshot
 } from './contracts/index.ts';
@@ -263,14 +264,14 @@ export interface CreationRepository {
   readChanges(cursor: CreationCursor, limit: number): CreationChanges;
   /** 关闭作品数据库连接，返回仍存在的作品目录及其导入前快照。 */
   releaseWork(workId: string): string[];
-  /** 把作品库快照与资料文件写成作品包。 */
-  exportWorkPackage(workId: string, file: string): void;
+  /** 把作品库快照、会话历史、作品技能与资料文件写成作品包，返回包里的会话数。快照在调用时取得，压缩异步进行。 */
+  exportWorkPackage(workId: string, file: string): Promise<WorkPackageExport>;
   /** 列出库中作品包涉及的正式数据、历史、技能与附件的改动时间。 */
   listWorkBackupSources(): WorkBackupSource[];
   /** 读取作品包里的作品信息；不是作品包或版本过新时报错。 */
   readWorkPackage(file: string): Omit<WorkPackageInfo, 'exists'>;
-  /** 在作品目录旁展开作品包并升级结构。 */
-  stageWorkPackage(file: string, workId: string): void;
+  /** 在作品目录旁异步解压展开作品包并升级结构。 */
+  stageWorkPackage(file: string, workId: string): Promise<void>;
   discardStagedWork(workId: string): void;
   /** 换上已展开的作品包；previous 不为空时原目录留作导入前快照。返回撤销函数。 */
   installStagedWork(workId: string, previous: Work | null): () => void;

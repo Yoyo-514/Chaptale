@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import type { CreationResult, WorkPackageInfo } from '@chaptale/creation/contracts';
+import type { CreationResult, WorkPackageExport, WorkPackageInfo } from '@chaptale/creation/contracts';
 
 import type {
   CloudBackupProgress,
@@ -22,7 +22,7 @@ export class CloudBackups {
   constructor(
     private readonly cloud: CloudSyncService,
     /** 把作品导出成本机路径上的作品包。 */
-    private readonly exportWork: (workId: string, path: string) => Promise<CreationResult<null>>,
+    private readonly exportWork: (workId: string, path: string) => Promise<CreationResult<WorkPackageExport>>,
     private readonly inspectPackage: (path: string) => Promise<CreationResult<WorkPackageInfo>>,
     private readonly device: () => Promise<BackupDevice>
   ) {}

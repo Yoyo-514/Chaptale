@@ -7,6 +7,7 @@ import type {
   CreationCursor,
   CreationSnapshot,
   Work,
+  WorkPackageExport,
   WorkSnapshot
 } from '@chaptale/creation/contracts';
 
@@ -14,18 +15,17 @@ import { commitCommand, readChanges, readCursor } from './commands.ts';
 import { openLibrary } from './library/database.ts';
 import { SqliteLibraryRepository } from './library/repository.ts';
 import { openWorkDatabase, workDatabaseFile, workDir } from './work/database.ts';
+import { exportWorkPackage, workPackageModifiedAt } from './work/package/export.ts';
+import { readWorkPackage } from './work/package/format.ts';
 import {
   discardStagedWork,
-  exportWorkPackage,
   installStagedWork,
   listWorkSnapshots,
-  readWorkPackage,
   readWorkSnapshot,
   restoreWorkSnapshot,
   stageWorkPackage,
-  workPackageModifiedAt,
   workSnapshotDirs
-} from './work/package.ts';
+} from './work/package/import.ts';
 import { SqliteWorkRepository } from './work/repository.ts';
 
 export async function openCreationStorage(options: { rootDir: string }): Promise<CreationRepository> {
@@ -90,10 +90,10 @@ class SqliteCreationRepository implements CreationRepository {
     return [...(existsSync(dir) ? [dir] : []), ...workSnapshotDirs(this.rootDir, workId)];
   }
 
-  exportWorkPackage(workId: string, file: string): void {
+  async exportWorkPackage(workId: string, file: string): Promise<WorkPackageExport> {
     const work = this.library.listWorks().find(item => item.id === workId);
     if (!work) throw new Error('作品不存在');
-    exportWorkPackage(this.rootDir, this.useWork(workId), work, file);
+    return exportWorkPackage(this.rootDir, this.useWork(workId), work, file);
   }
 
   listWorkBackupSources() {
@@ -107,8 +107,8 @@ class SqliteCreationRepository implements CreationRepository {
     return readWorkPackage(file);
   }
 
-  stageWorkPackage(file: string, workId: string): void {
-    stageWorkPackage(this.rootDir, file, workId);
+  stageWorkPackage(file: string, workId: string): Promise<void> {
+    return stageWorkPackage(this.rootDir, file, workId);
   }
 
   discardStagedWork(workId: string): void {

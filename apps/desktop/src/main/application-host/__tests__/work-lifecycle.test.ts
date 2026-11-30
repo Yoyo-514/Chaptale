@@ -223,6 +223,36 @@ it('覆盖导入与恢复导入前版本：属于作品的会话在运行则拒�
   expect(value(await creation.execute({ method: 'listWorkSnapshots', input: {} }))).toEqual([]);
 });
 
+it('覆盖导入期间关掉或新开该作品的会话：导入照常完成，换上后关闭该作品此刻打开的会话', async () => {
+  await ownSession();
+  const path = join(await mkdtemp(join(tmpdir(), 'chaptale-package-')), '作品.chaptale');
+  value(await creation.execute({ method: 'exportWorkPackage', input: { workId, path } }));
+  // 导入停在展开作品包之前，相当于大作品解压期间作者还在操作会话。
+  const execute = creation.execute.bind(creation);
+  const staging = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  creation.execute = (async (command: { method: string }) => {
+    if (command.method === 'importWorkPackage') {
+      staging.resolve();
+      await release.promise;
+    }
+    return execute(command);
+  }) as typeof creation.execute;
+  const imported = host.execute({
+    method: 'importWorkPackage',
+    input: { commandId: randomUUID(), path, asCopy: false }
+  });
+  await staging.promise;
+  await host.execute({ method: 'close', input: { id } });
+  const opened = (await host.execute({
+    method: 'create',
+    input: { model: { provider: 'offline-tools', id: 'offline' }, workId }
+  })) as string;
+  release.resolve();
+  await imported;
+  expect(host.snapshot().sessions.map(item => item.id)).not.toContain(opened);
+});
+
 it('副本中的会话能只读回看并单独删除，原会话仍可继续', async () => {
   await ownSession();
   const original = host.liveSession(id)!;
