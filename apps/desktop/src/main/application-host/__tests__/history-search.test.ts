@@ -231,6 +231,32 @@ it('编辑后的命中继承最近的作者消息版本；共同历史只列一�
   expect(switched!.versions!.filter(version => version.current).map(version => version.entryId)).toEqual([original]);
 });
 
+it('分叉处的作者消息缺少正文时，该历史仍列出完好回复，但不标注版本', async () => {
+  const manager = host.liveSession(id)!.sessionManager;
+  const [, parent] = exchange('序章', '开场');
+  const [, original] = exchange('留在桥上', '桥上有灯火');
+  manager.branch(parent);
+  const [damaged, edited] = exchange('去渡口', '渡口有灯火');
+  const { file } = await historyOf();
+  const lines = (await readFile(file, 'utf8'))
+    .trimEnd()
+    .split('\n')
+    .map(line => {
+      const entry = JSON.parse(line);
+      if (entry.id !== damaged) return line;
+      delete entry.message.content;
+      return JSON.stringify(entry);
+    });
+  await writeFile(file, `${lines.join('\n')}\n`);
+
+  const [result] = await search('灯火');
+  expect(result!.hits.map(hit => [hit.entryId, hit.snippet, hit.versionId])).toEqual([
+    [original, '桥上有灯火', undefined],
+    [edited, '渡口有灯火', undefined]
+  ]);
+  expect(result!.versions).toBeUndefined();
+});
+
 it('出错后撤出上下文、又有后续消息的回复仍能搜到，查看时说明它已不在对话中显示', async () => {
   const manager = host.liveSession(id)!.sessionManager;
   const [, failed] = exchange('林婉的信写到哪了', '林婉的信写到一半');

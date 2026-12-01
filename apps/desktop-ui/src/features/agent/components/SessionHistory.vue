@@ -3,7 +3,7 @@ import { storeToRefs } from 'pinia';
 import { PopoverArrow, PopoverClose, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
-import type { HistoryMessageVersion, HistorySearchHit } from '@chaptale/agent-host/protocol';
+import type { HistoryMessageVersion, HistorySearchHit, HistorySearchSession } from '@chaptale/agent-host/protocol';
 import { containsAllTerms } from '@chaptale/creation/text';
 
 import { AppButton } from '@/components/AppButton';
@@ -50,40 +50,37 @@ const filters = computed(() => [
   }))
 ]);
 /** 范围内的会话；有搜索词时只留标题命中或有消息命中的。 */
-const visible = computed(() =>
-  agent.entries.filter(entry => {
-    if (filter.value === 'independent' && entry.workId !== null) return false;
-    if (filter.value.startsWith('work:') && entry.workId !== filter.value.slice(5)) return false;
-    return !terms.value.length || containsAllTerms(entry.title, terms.value) || Boolean(matched(entry));
+const rows = computed(() =>
+  agent.entries.flatMap(entry => {
+    if (filter.value === 'independent' && entry.workId !== null) return [];
+    if (filter.value.startsWith('work:') && entry.workId !== filter.value.slice(5)) return [];
+    const found = entry.item && search.sessions.get(entry.item.file);
+    if (!found && terms.value.length && !containsAllTerms(entry.title, terms.value)) return [];
+    return [{ entry, match: found && groupHits(found) }];
   })
 );
+const visible = computed(() => rows.value.map(row => row.entry));
 /** 每个会话先列出的命中条数，其余点“还有 N 条”展开。 */
 const collapsedHits = 3;
-function matched(entry: SessionEntry) {
-  return entry.item && search.sessions.get(entry.item.file);
-}
-function hitsOf(entry: SessionEntry): HistorySearchHit[] {
-  const found = matched(entry);
-  if (!found) return [];
-  return search.expanded.has(found.file) ? found.hits : found.hits.slice(0, collapsedHits);
-}
-function hitGroups(entry: SessionEntry) {
-  const versions = matched(entry)?.versions;
+function groupHits(found: HistorySearchSession) {
+  const expanded = search.expanded.has(found.file);
+  const hits = expanded ? found.hits : found.hits.slice(0, collapsedHits);
   const groups = new Map<string | undefined, { version?: HistoryMessageVersion; hits: HistorySearchHit[] }>();
-  for (const hit of hitsOf(entry)) {
+  for (const hit of hits) {
     let group = groups.get(hit.versionId);
     if (!group) {
-      group = { version: versions?.find(version => version.entryId === hit.versionId), hits: [] };
+      group = { version: found.versions?.find(version => version.entryId === hit.versionId), hits: [] };
       groups.set(hit.versionId, group);
     }
     group.hits.push(hit);
   }
-  return [...groups.values()];
-}
-/** 还没列出的命中：收起时可展开；超出总数上限的只说明条数。 */
-function hiddenHits(entry: SessionEntry) {
-  const found = matched(entry);
-  return found ? found.count - hitsOf(entry).length : 0;
+  return {
+    file: found.file,
+    hasVersions: Boolean(found.versions?.length),
+    groups: [...groups.values()],
+    hidden: found.count - hits.length,
+    expanded
+  };
 }
 const summary = computed(() => {
   if (!terms.value.length) return '';
@@ -237,7 +234,7 @@ async function assign(entry: SessionEntry) {
         @keydown="onKeydown"
       >
         <div
-          v-for="entry in visible"
+          v-for="{ entry, match } in rows"
           :key="entry.key"
           class="session-history-row"
           :class="{ 'is-selected': selected.has(entry.key), 'is-selecting': selected.size > 0 }"
@@ -305,14 +302,14 @@ async function assign(entry: SessionEntry) {
               ><span class="i-mingcute-delete-2-line size-3.5" aria-hidden="true"
             /></AppButton>
           </AppTooltip>
-          <ul v-if="matched(entry)" class="session-hits" :aria-label="`${entry.title}中的命中消息`">
-            <li v-for="group in hitGroups(entry)" :key="group.version?.entryId ?? ''">
+          <ul v-if="match" class="session-hits" :aria-label="`${entry.title}中的命中消息`">
+            <li v-for="group in match.groups" :key="group.version?.entryId ?? ''">
               <div v-if="group.version" class="session-hit-group">
                 <span v-if="group.version.current" class="session-hit-current">当前</span>
                 <span>消息版本 {{ group.version.index }}/{{ group.version.total }}</span>
                 <span class="truncate" :title="group.version.text">{{ group.version.text }}</span>
               </div>
-              <div v-else-if="matched(entry)?.versions" class="session-hit-group">共同历史</div>
+              <div v-else-if="match.hasVersions" class="session-hit-group">共同历史</div>
               <button
                 v-for="hit in group.hits"
                 :key="hit.entryId"
@@ -325,16 +322,11 @@ async function assign(entry: SessionEntry) {
                 <HighlightedText class="session-hit-text" :text="hit.snippet" :terms="terms" />
               </button>
             </li>
-            <li v-if="hiddenHits(entry)">
-              <button
-                v-if="!search.expanded.has(matched(entry)!.file)"
-                type="button"
-                class="session-hit-more"
-                @click="search.expand(matched(entry)!.file)"
-              >
-                还有 {{ hiddenHits(entry) }} 条
+            <li v-if="match.hidden">
+              <button v-if="!match.expanded" type="button" class="session-hit-more" @click="search.expand(match.file)">
+                还有 {{ match.hidden }} 条
               </button>
-              <span v-else class="session-hit-more">另有 {{ hiddenHits(entry) }} 条未列出</span>
+              <span v-else class="session-hit-more">另有 {{ match.hidden }} 条未列出</span>
             </li>
           </ul>
         </div>
