@@ -1,13 +1,20 @@
 import type { CommandDefinitions, RpcClient, RpcCommand, RpcPacket, RpcRequest } from '@chaptale/contracts';
 
+function toError(error: unknown): Error {
+  if (error instanceof Error) return error;
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string')
+    return new Error(error.message);
+  return new Error(String(error));
+}
+
 /** 一条应用连接的请求关联；断线只拒绝在途请求，连接层不重放业务命令。 */
 export class RpcConnection<C extends CommandDefinitions<C>, E> implements RpcClient<C, E> {
-  private readonly send: (request: RpcRequest<C>) => void;
+  private readonly send: (request: RpcRequest<C>) => void | Promise<void>;
   private readonly pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   private readonly listeners = new Set<(event: E) => void>();
   private error?: Error;
 
-  constructor(send: (request: RpcRequest<C>) => void) {
+  constructor(send: (request: RpcRequest<C>) => void | Promise<void>) {
     this.send = send;
   }
 
@@ -17,10 +24,10 @@ export class RpcConnection<C extends CommandDefinitions<C>, E> implements RpcCli
       const id = globalThis.crypto.randomUUID();
       this.pending.set(id, { resolve: value => resolve(value as C[K]['output']), reject });
       try {
-        this.send({ id, command: { method, input } as RpcCommand<C> });
+        const sent = this.send({ id, command: { method, input } as RpcCommand<C> });
+        if (sent && typeof sent.then === 'function') void sent.then(undefined, error => this.fail(id, error));
       } catch (error) {
-        this.pending.delete(id);
-        reject(error);
+        this.fail(id, error);
       }
     });
   }
@@ -49,5 +56,12 @@ export class RpcConnection<C extends CommandDefinitions<C>, E> implements RpcCli
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     this.listeners.clear();
+  }
+
+  private fail(id: string, error: unknown): void {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    this.pending.delete(id);
+    pending.reject(toError(error));
   }
 }

@@ -69,3 +69,60 @@ it('宿主业务错误按对应请求返回', async () => {
   });
   await expect(client.request('prompt', { id: 'readonly', text: '继续' })).rejects.toThrow('该会话为只读历史');
 });
+
+it('异步发送失败时清理并拒绝对应请求，不影响后续正常请求', async () => {
+  const sent: RpcRequest<Commands>[] = [];
+  let failNext = true;
+  const client = new RpcConnection<Commands, Event>(async request => {
+    sent.push(request);
+    if (failNext) {
+      failNext = false;
+      throw new Error('套接字发送失败');
+    }
+    queueMicrotask(() => {
+      client.receive({ type: 'reply', reply: { id: request.id, ok: true, value: 'ok' } });
+    });
+  });
+
+  await expect(client.request('create', { title: '失败请求' })).rejects.toThrow('套接字发送失败');
+  // 迟到回复到达已失败的请求 ID 时被忽略。
+  client.receive({ type: 'reply', reply: { id: sent[0]!.id, ok: true, value: 'late' } });
+  await expect(client.request('create', { title: '正常请求' })).resolves.toBe('ok');
+});
+
+it('异步发送以非 Error 对象拒绝时转为 Error；同步发送抛错保持原行为', async () => {
+  const asyncClient = new RpcConnection<Commands, Event>(() => Promise.reject({ message: 'Node 宿主的连接已断开' }));
+  await expect(asyncClient.request('state', undefined)).rejects.toThrow('Node 宿主的连接已断开');
+
+  const syncClient = new RpcConnection<Commands, Event>(() => {
+    throw new Error('同步发送失败');
+  });
+  await expect(syncClient.request('state', undefined)).rejects.toThrow('同步发送失败');
+});
+
+it('发送失败触发整条连接断开时，两路在途请求均结束且无未处理拒绝', async () => {
+  let rejectSend!: (error: Error) => void;
+  let agent!: RpcConnection<Commands, Event>;
+  let creation!: RpcConnection<Commands, Event>;
+  const send = async () => {
+    try {
+      await new Promise<void>((_, reject) => {
+        rejectSend = reject;
+      });
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      agent.disconnect(failure);
+      creation.disconnect(failure);
+      throw failure;
+    }
+  };
+  agent = new RpcConnection<Commands, Event>(() => send());
+  creation = new RpcConnection<Commands, Event>(() => send());
+
+  const first = agent.request('state', undefined);
+  const second = creation.request('history', undefined);
+  rejectSend(new Error('Node 宿主的连接已断开'));
+  await expect(first).rejects.toThrow('Node 宿主的连接已断开');
+  await expect(second).rejects.toThrow('Node 宿主的连接已断开');
+  await expect(agent.request('state', undefined)).rejects.toThrow('Node 宿主的连接已断开');
+});
