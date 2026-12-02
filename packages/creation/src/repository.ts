@@ -130,6 +130,8 @@ export interface LibraryRepository {
 
   /** 正常作品库中的作品；回收站中的作品不算。 */
   hasWork(workId: string): boolean;
+  /** 按 ID 读取单部正常作品，只为目标作品派生更新时间；回收站中的作品返回 undefined。 */
+  getWork(workId: string): Work | undefined;
   insertWork(work: Work): void;
   /** 覆盖导入时换上作品包里的标题与类型。 */
   updateWork(work: Work): void;

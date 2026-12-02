@@ -94,9 +94,10 @@ class SqliteCreationRepository implements CreationRepository {
   }
 
   async exportWorkPackage(workId: string, file: string): Promise<WorkPackageExport> {
-    const work = this.library.listWorks().find(item => item.id === workId);
-    if (!work) throw new Error('作品不存在');
-    return exportWorkPackage(this.rootDir, this.useWork(workId), work, file);
+    if (!this.library.hasWork(workId)) throw new Error('作品不存在');
+    const database = this.useWork(workId);
+    const work = this.library.getWork(workId)!;
+    return exportWorkPackage(this.rootDir, database, work, file);
   }
 
   listWorkBackupSources() {

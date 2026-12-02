@@ -38,7 +38,8 @@ export class DesktopApplicationProcess {
   constructor(script: string, resolve: () => Promise<ApplicationBootstrapOptions>, platform?: DesktopProcessPlatform) {
     this.script = script;
     this.resolve = resolve;
-    this.forkProcess = platform?.fork ?? utilityProcess.fork;
+    this.forkProcess =
+      platform?.fork ?? ((modulePath, args, options) => utilityProcess.fork(modulePath, args, options));
     this.trashItem = platform?.trashItem ?? (file => shell.trashItem(file));
   }
 

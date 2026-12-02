@@ -1,3 +1,5 @@
+import type { WebContents } from 'electron';
+
 import { IPC_CHANNELS } from '../../../bridge/channels';
 import type { CloudBackupWorkArgs, CloudBackupFileArgs, CloudProviderArgs } from '../../../bridge/cloud-sync';
 import {
@@ -8,8 +10,35 @@ import {
   CloudProviderArgsValidator
 } from '../../../bridge/schemas/cloud-sync';
 import { handleValidatedIpc } from '../../infra/security/validated-ipc';
-import type { CloudBackups } from './backups';
+import type { CloudBackups, DownloadOwner } from './backups';
 import type { CloudSyncService } from './service';
+
+function ownerFor(sender: WebContents): DownloadOwner {
+  return {
+    isDestroyed: () => sender.isDestroyed(),
+    onDispose: listener => {
+      let active = true;
+      const cleanup = () => {
+        if (!active) return;
+        active = false;
+        sender.off('destroyed', onEnded);
+        sender.off('render-process-gone', onEnded);
+        sender.off('did-start-navigation', onNavigate);
+      };
+      const onEnded = () => {
+        cleanup();
+        listener();
+      };
+      const onNavigate = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
+        if (isMainFrame && !isInPlace) onEnded();
+      };
+      sender.once('destroyed', onEnded);
+      sender.once('render-process-gone', onEnded);
+      sender.on('did-start-navigation', onNavigate);
+      return cleanup;
+    }
+  };
+}
 
 export function registerCloudSyncIpc(service: CloudSyncService, backups: CloudBackups) {
   handleValidatedIpc(IPC_CHANNELS.cloudSync.getState, CloudNoArgsValidator, () => service.getState());
@@ -36,7 +65,7 @@ export function registerCloudSyncIpc(service: CloudSyncService, backups: CloudBa
   handleValidatedIpc(
     IPC_CHANNELS.cloudSync.downloadBackup,
     CloudBackupFileArgsValidator,
-    (_event, args: CloudBackupFileArgs) => backups.downloadBackup(args)
+    (event, args: CloudBackupFileArgs) => backups.downloadBackup(args, ownerFor(event.sender))
   );
   handleValidatedIpc(
     IPC_CHANNELS.cloudSync.deleteBackup,

@@ -95,6 +95,9 @@ export class CreationService {
   listWorks(): Work[] {
     return this.repository.library.listWorks();
   }
+  getWork(workId: string): Work | undefined {
+    return this.repository.library.getWork(workId);
+  }
   readWritingGuidelines(workId: string): string {
     if (!this.repository.library.hasWork(workId)) throw new Error('作品不存在');
     return this.repository.work(workId).readWritingGuidelines();

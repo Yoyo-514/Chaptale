@@ -87,8 +87,25 @@ export class CloudAccounts {
     if (!adapter?.oauth()) {
       return { ok: false, code: 'not-configured', message: `本构建未内置 ${label} 的应用凭据` };
     }
-    const credential = await this.options.store.readCredential(provider, accountId);
-    if (!credential) return { ok: false, code: 'not-signed-in', message: `请先登录 ${label}` };
+    let credential;
+    try {
+      credential = await this.options.store.readCredential(provider, accountId);
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'failed',
+        message: `读取 ${label} 本机凭据失败：${error instanceof Error ? error.message : String(error)}`
+      };
+    }
+    if (!credential) {
+      if (accountId !== undefined) {
+        const accounts = await this.options.store.listBackupAccounts().catch(() => []);
+        if (accounts.some(item => item.provider === provider)) {
+          return { ok: false, code: 'not-signed-in', message: `${label} 账号已变更，请重新发起操作` };
+        }
+      }
+      return { ok: false, code: 'not-signed-in', message: `请先登录 ${label}` };
+    }
     return { ok: true, adapter, credential };
   }
 

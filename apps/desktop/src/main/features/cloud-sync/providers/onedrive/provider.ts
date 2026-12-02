@@ -151,22 +151,23 @@ export function createOneDriveAdapter(options: OneDriveAdapterOptions = {}): Clo
       const items: GraphItem[] = [];
       let next: string | null =
         `${ONEDRIVE_ENDPOINTS.appRoot}/children?$select=id,name,size,lastModifiedDateTime,folder,file&$top=200`;
+      let firstPage = true;
 
-      try {
-        // 第二页起必须走服务端给的链接：自己拼页码会在 $skip 上限处丢条目。
-        while (next) {
-          const payload = await getJson(next, '列出 OneDrive 应用文件夹', token, signal);
-
-          items.push(...readValues(payload));
-          next = typeof payload['@odata.nextLink'] === 'string' ? payload['@odata.nextLink'] : null;
+      // 第二页起必须走服务端给的链接：自己拼页码会在 $skip 上限处丢条目。
+      while (next) {
+        let payload: Record<string, unknown>;
+        try {
+          payload = await getJson(next, '列出 OneDrive 应用文件夹', token, signal);
+        } catch (error) {
+          // 应用文件夹在第一次写入时才建出来；仅首页 404 表示这个账号还没有任何备份。
+          if (firstPage && error instanceof GraphNotFoundError) {
+            return [];
+          }
+          throw error;
         }
-      } catch (error) {
-        // 应用文件夹在第一次写入时才建出来；404 表示这个账号还没有任何备份。
-        if (error instanceof GraphNotFoundError) {
-          return [];
-        }
-
-        throw error;
+        firstPage = false;
+        items.push(...readValues(payload));
+        next = typeof payload['@odata.nextLink'] === 'string' ? payload['@odata.nextLink'] : null;
       }
 
       return items.map(toEntry);

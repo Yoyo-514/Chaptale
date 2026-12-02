@@ -25,7 +25,7 @@ export class WorkTrashService {
 
   trash(input: WorkCommandInput): Work {
     return this.creation.commit(null, input.commandId, ['trashWork', input.workId], { kind: 'library' }, () => {
-      const work = this.creation.listWorks().find(item => item.id === input.workId);
+      const work = this.creation.getWork(input.workId);
       if (!work) throw new Error('作品不存在');
       this.review.rejectWork(work.id);
       this.repository.library.trashWork(work.id, Date.now());

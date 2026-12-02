@@ -76,7 +76,7 @@ export class WorkPackageService {
             return copy;
           }
           const imported = { ...packaged, updatedAt: now };
-          const previous = this.repository.library.listWorks().find(item => item.id === workId);
+          const previous = this.repository.library.getWork(workId);
           if (!previous) {
             this.repository.library.insertWork(imported);
             undo = this.repository.installStagedWork(workId, null);

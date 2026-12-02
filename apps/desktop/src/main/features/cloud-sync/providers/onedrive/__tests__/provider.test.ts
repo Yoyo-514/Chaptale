@@ -113,6 +113,22 @@ describe('OneDrive 适配器', () => {
     expect(stub.calls[2]?.url).toBe('https://graph.microsoft.com/v1.0/me/drive/items/next-page');
   });
 
+  it('续页返回 404 时报告列举失败，不把已有文件的账号当成空目录', async () => {
+    const stub = createStubFetch([
+      tokenReply,
+      {
+        value: [{ id: 'file-1', name: '长夜.chaptale', size: 2048, file: {} }],
+        '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/drive/items/next-page'
+      },
+      notFound()
+    ]);
+
+    await expect(
+      createOneDriveAdapter({ fetch: stub.send }).listEntries({ credential: { refreshToken: 'refresh-1' } })
+    ).rejects.toThrow('列出 OneDrive 应用文件夹');
+    expect(stub.calls).toHaveLength(3);
+  });
+
   it('上传显式要求重名改名，名字按 URL 编码——默认行为会静默覆盖', async () => {
     const stub = createStubFetch([tokenReply, { id: 'file-1', name: '长夜 pc.zip', size: 3, file: {} }]);
     const name = '长夜 pc 20260913-210405.zip';

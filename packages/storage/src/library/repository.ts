@@ -39,6 +39,17 @@ export class SqliteLibraryRepository implements LibraryRepository {
     );
   }
 
+  getWork(workId: string): Work | undefined {
+    const work = this.database
+      .prepare(
+        'SELECT id, title, kind, createdAt, updatedAt FROM works WHERE id = ? AND id NOT IN (SELECT workId FROM work_trash)'
+      )
+      .get(workId) as Work | undefined;
+    if (!work) return undefined;
+    work.updatedAt = Math.max(work.updatedAt, this.latestEntryUpdate(work.id) ?? work.createdAt);
+    return work;
+  }
+
   updateWork(work: Work): void {
     this.database
       .prepare('UPDATE works SET title = @title, kind = @kind, updatedAt = @updatedAt WHERE id = @id')

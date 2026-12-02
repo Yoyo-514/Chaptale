@@ -9,7 +9,7 @@ import { CreationApplication } from '@chaptale/creation/application';
 import { openCreationStorage } from '@chaptale/storage';
 
 import { TokenVault, type SafeStorageLike } from '../../../infra/security/token-vault';
-import { CloudBackups } from '../backups';
+import { CloudBackups, type DownloadOwner } from '../backups';
 import { backupName, parseBackupName } from '../package-name';
 import { createDropboxAdapter } from '../providers/dropbox/provider';
 import { createOneDriveAdapter } from '../providers/onedrive/provider';
@@ -264,4 +264,224 @@ it('没有登录或作品导出失败时报告原因，云端不多出文件', a
     code: 'failed'
   });
   expect([...remote.keys()]).toEqual(['笔记.txt']);
+});
+
+it('手动备份导出期间切换同一服务商账号时，不上传到新账号并报告账号已变更', async () => {
+  const work = createWork();
+  await store.saveAccount({
+    provider: 'dropbox',
+    accountId: 'account-a',
+    displayName: '账号 A',
+    credential: { refreshToken: 'token-a' }
+  });
+
+  let releaseExport!: () => void;
+  const exportStarted = new Promise<void>(resolve => {
+    releaseExport = resolve;
+  });
+  let continueExport!: () => void;
+  const pausedExport = new Promise<void>(resolve => {
+    continueExport = resolve;
+  });
+  const pausedBackups = new CloudBackups(
+    service,
+    async (workId, file) => {
+      releaseExport();
+      await pausedExport;
+      return source.execute({ method: 'exportWorkPackage', input: { workId, path: file } });
+    },
+    file => source.execute({ method: 'inspectWorkPackage', input: { path: file } }),
+    async () => device
+  );
+
+  const running = pausedBackups.backupWork({ workId: work.id, target: 'dropbox' }, () => {});
+  await exportStarted;
+  // 导出尚未完成时切换 Dropbox 到账号 B。
+  await store.saveAccount({
+    provider: 'dropbox',
+    accountId: 'account-b',
+    displayName: '账号 B',
+    credential: { refreshToken: 'token-b' }
+  });
+  continueExport();
+
+  const result = await running;
+  expect(result).toEqual({
+    ok: true,
+    uploads: [
+      {
+        provider: 'dropbox',
+        result: {
+          ok: false,
+          code: 'not-signed-in',
+          message: expect.stringContaining('账号已变更')
+        }
+      }
+    ]
+  });
+  // 账号 B 不应收到任何上传。
+  expect([...remote.keys()]).toEqual(['笔记.txt']);
+});
+
+it('单个账号本机凭据解密失败不影响其他账号手动备份（首位与末位均隔离）', async () => {
+  const work = createWork();
+  for (const brokenProvider of ['dropbox', 'onedrive'] as const) {
+    const uploadedProviders: string[] = [];
+    const flakyStorage: SafeStorageLike = {
+      isAsyncEncryptionAvailable: async () => true,
+      encryptStringAsync: async value => Buffer.from(`enc:${value}`, 'utf8'),
+      decryptStringAsync: async encrypted => {
+        const plain = encrypted.toString('utf8').replace(/^enc:/, '');
+        if (plain.includes(`bad-${brokenProvider}`)) throw new Error('钥匙串解密失败');
+        return { result: plain };
+      }
+    };
+    const localStore = new CloudSyncStore(
+      new TokenVault(flakyStorage),
+      path.join(dir, `cloud-sync-${brokenProvider}.json`)
+    );
+    const dropbox = createDropboxAdapter({
+      fetch: async (url, init) => {
+        if (String(url).endsWith('/token')) return Response.json({ access_token: 'short', expires_in: 3600 });
+        if (String(url).endsWith('/upload')) {
+          uploadedProviders.push('dropbox');
+          const name = (
+            JSON.parse((init!.headers as Record<string, string>)['dropbox-api-arg']!) as { path: string }
+          ).path.slice(1);
+          return Response.json({ name });
+        }
+        throw new Error(`意外请求：${String(url)}`);
+      }
+    });
+    const onedrive = createOneDriveAdapter({
+      fetch: async (url, init) => {
+        if (String(url).endsWith('/token')) return Response.json({ access_token: 'short', expires_in: 3600 });
+        if (init?.method === 'PUT') {
+          uploadedProviders.push('onedrive');
+          return Response.json({ id: 'od-1', name: 'backup.chaptale' });
+        }
+        throw new Error(`意外请求：${String(url)}`);
+      }
+    });
+    const localService = new CloudSyncService({
+      adapters: [dropbox, onedrive],
+      store: localStore,
+      openExternal: async () => {
+        throw new Error('离线测试不打开浏览器');
+      }
+    });
+    await localStore.saveAccount({
+      provider: 'dropbox',
+      accountId: 'acc-db',
+      displayName: 'DB',
+      credential: { refreshToken: brokenProvider === 'dropbox' ? 'bad-dropbox' : 'good-dropbox' }
+    });
+    await localStore.saveAccount({
+      provider: 'onedrive',
+      accountId: 'acc-od',
+      displayName: 'OD',
+      credential: { refreshToken: brokenProvider === 'onedrive' ? 'bad-onedrive' : 'good-onedrive' }
+    });
+    const localBackups = new CloudBackups(
+      localService,
+      (workId, file) => source.execute({ method: 'exportWorkPackage', input: { workId, path: file } }),
+      file => source.execute({ method: 'inspectWorkPackage', input: { path: file } }),
+      async () => device
+    );
+
+    const result = await localBackups.backupWork({ workId: work.id, target: 'all' }, () => {});
+    if (!result.ok) throw new Error(result.message);
+    const healthyProvider = brokenProvider === 'dropbox' ? 'onedrive' : 'dropbox';
+    expect(uploadedProviders).toEqual([healthyProvider]);
+    expect(result.uploads).toEqual(
+      expect.arrayContaining([
+        {
+          provider: brokenProvider,
+          result: { ok: false, code: 'failed', message: expect.stringContaining('钥匙串解密失败') }
+        },
+        { provider: healthyProvider, result: { ok: true } }
+      ])
+    );
+  }
+});
+
+it('云恢复临时包在页面销毁时自动回收，关窗后才完成的下载不留文件，清理遇占用后可重试', async () => {
+  await store.saveAccount({
+    provider: 'dropbox',
+    accountId: 'test-account',
+    displayName: '测试',
+    credential: { refreshToken: 'offline' }
+  });
+  remote.set('pkg.chaptale', new Uint8Array([1, 2, 3, 4]).buffer);
+
+  const createOwner = () => {
+    let destroyed = false;
+    const listeners = new Set<() => void>();
+    const owner: DownloadOwner = {
+      isDestroyed: () => destroyed,
+      onDispose: listener => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+    };
+    return {
+      owner,
+      dispose() {
+        destroyed = true;
+        for (const listener of Array.from(listeners)) listener();
+      }
+    };
+  };
+
+  // 1. 下载完成后页面关闭：自动清理临时目录。
+  const firstOwner = createOwner();
+  const downloaded = await backups.downloadBackup({ provider: 'dropbox', fileId: '/pkg.chaptale' }, firstOwner.owner);
+  if (!downloaded.ok) throw new Error(downloaded.message);
+  expect(existsSync(downloaded.path)).toBe(true);
+  firstOwner.dispose();
+  await vi.waitFor(() => expect(existsSync(path.dirname(downloaded.path))).toBe(false));
+
+  // 2. 页面关闭后下载才完成：返回取消，不落盘残留。
+  let releaseDownload!: () => void;
+  const downloadWaiting = new Promise<void>(resolve => {
+    releaseDownload = resolve;
+  });
+  const delayedService = Object.create(service) as CloudSyncService;
+  delayedService.downloadBackup = async (provider, fileId) => {
+    await downloadWaiting;
+    return service.downloadBackup(provider, fileId);
+  };
+  const delayedBackups = new CloudBackups(
+    delayedService,
+    (workId, file) => source.execute({ method: 'exportWorkPackage', input: { workId, path: file } }),
+    file => source.execute({ method: 'inspectWorkPackage', input: { path: file } }),
+    async () => device
+  );
+  const secondOwner = createOwner();
+  const pending = delayedBackups.downloadBackup({ provider: 'dropbox', fileId: '/pkg.chaptale' }, secondOwner.owner);
+  secondOwner.dispose();
+  releaseDownload();
+  expect(await pending).toMatchObject({ ok: false, code: 'canceled' });
+
+  // 3. 删除时首次被占用失败，不提前注销登记，解除占用后仍可重试删除。
+  let failOnce = true;
+  const retryBackups = new CloudBackups(
+    service,
+    (workId, file) => source.execute({ method: 'exportWorkPackage', input: { workId, path: file } }),
+    file => source.execute({ method: 'inspectWorkPackage', input: { path: file } }),
+    async () => device,
+    async targetDir => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('EBUSY: resource busy');
+      }
+      await rm(targetDir, { recursive: true, force: true });
+    }
+  );
+  const retryDownload = await retryBackups.downloadBackup({ provider: 'dropbox', fileId: '/pkg.chaptale' });
+  if (!retryDownload.ok) throw new Error(retryDownload.message);
+  await expect(retryBackups.discardDownload(retryDownload.path)).rejects.toThrow('EBUSY');
+  expect(existsSync(retryDownload.path)).toBe(true);
+  await retryBackups.discardDownload(retryDownload.path);
+  expect(existsSync(path.dirname(retryDownload.path))).toBe(false);
 });

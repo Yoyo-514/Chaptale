@@ -545,3 +545,61 @@ it('手动导出不触碰目标旁的同名占位文件，并发导出互不干�
   expect(await readFile(`${target}.partial`, 'utf8')).toBe('作者自己的 partial 文件');
   expect(readdirSync(dir).filter(name => name.startsWith('.chaptale-export-'))).toEqual([]);
 });
+
+it('单作品按 ID 查询与导出只读取目标作品，不打开作品库中其他作品的数据库', async () => {
+  const rootDir = await temp();
+  const storage = await openCreationStorage({ rootDir });
+  const app = new CreationApplication(storage);
+  cleanup.push(async () => app.close());
+
+  const author = <T>(method: string, input: object) =>
+    ok(app.executeAuthor({ method, input: { commandId: randomUUID(), ...input } } as never) as CreationResult<T>);
+  const workA = author<Work>('createWork', { title: '甲部', kind: 'novel' });
+  const workB = author<Work>('createWork', { title: '乙部', kind: 'novel' });
+  const workC = author<Work>('createWork', { title: '丙部', kind: 'novel' });
+  const chapterA = author<Entry>('createEntry', {
+    workId: workA.id,
+    parentId: null,
+    section: 'manuscript',
+    kind: 'document',
+    title: '甲章',
+    format: 'txt',
+    content: '甲内容'
+  });
+  author<Entry>('createEntry', {
+    workId: workB.id,
+    parentId: null,
+    section: 'manuscript',
+    kind: 'document',
+    title: '乙章',
+    format: 'txt',
+    content: '乙内容'
+  });
+  author<Entry>('createEntry', {
+    workId: workC.id,
+    parentId: null,
+    section: 'manuscript',
+    kind: 'document',
+    title: '丙章',
+    format: 'txt',
+    content: '丙内容'
+  });
+
+  // getWork 语义与 listWorks().find 一致，且回收站作品返回 undefined。
+  const listedA = storage.library.listWorks().find(item => item.id === workA.id);
+  expect(storage.library.getWork(workA.id)).toEqual(listedA);
+  expect(listedA?.updatedAt).toBe(chapterA.updatedAt);
+
+  // 将非目标作品 B 移入回收站后，getWork(B) 返回 undefined。
+  author('trashWork', { workId: workB.id });
+  expect(storage.library.getWork(workB.id)).toBeUndefined();
+
+  // 破坏未导出作品 C 的 work.sqlite：若导出 A 仍扫描整库（listWorks），打开 C 会立刻报错。
+  storage.releaseWork(workC.id);
+  await writeFile(join(rootDir, 'works', workC.id, 'work.sqlite'), 'corrupted-sqlite-header');
+
+  const out = join(await temp(), '甲部.chaptale');
+  ok(await app.execute({ method: 'exportWorkPackage', input: { workId: workA.id, path: out } }));
+  const inspected = ok(await app.execute({ method: 'inspectWorkPackage', input: { path: out } }));
+  expect(inspected.work).toMatchObject({ id: workA.id, title: workA.title, kind: workA.kind });
+});

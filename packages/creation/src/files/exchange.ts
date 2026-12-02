@@ -323,7 +323,7 @@ export async function exportFiles(service: CreationService, input: ExportFilesIn
   let currentDocument: string | null = null;
   try {
     if (target.kind === 'book') {
-      const work = service.listWorks().find(candidate => candidate.id === input.workId)!;
+      const work = service.getWork(input.workId)!;
       report.paths.push(await writeExport(input.directory, work.title, 'txt', contents(selected)));
     } else {
       const directories = new Map<string | null, string>([[null, input.directory]]);
