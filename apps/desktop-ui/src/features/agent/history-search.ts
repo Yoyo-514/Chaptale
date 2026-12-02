@@ -2,7 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref, shallowRef } from 'vue';
 
 import type { BranchView, ChatMessage, HistorySearchScope, HistorySearchSession } from '@chaptale/agent-host/protocol';
-import { containsAllTerms, searchTerms, termPattern } from '@chaptale/creation/text';
+import { containsAllTerms, searchTerms } from '@chaptale/creation/text';
 
 import { useCreationStore } from '@/features/creation';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
@@ -32,9 +32,14 @@ export function messageHits(messages: readonly ChatMessage[], terms: readonly st
   });
 }
 
-/** 作者消息只在选区原文里命中：正文里没有任何关键词。只对命中的消息调用。 */
+/** 作者消息依赖选区原文才覆盖全部关键词：正文未覆盖全部词且存在选区。只对命中的消息调用。 */
 export function hitInSelection(message: ChatMessage, terms: readonly string[]): boolean {
-  return message.role === 'user' && message.text.search(termPattern(terms)) === -1;
+  return (
+    message.role === 'user' &&
+    terms.length > 0 &&
+    Boolean(message.editorContext?.selection) &&
+    !containsAllTerms(message.text, terms)
+  );
 }
 
 /**
@@ -65,13 +70,15 @@ export const useHistorySearchStore = defineStore('history-search', () => {
   }
 
   async function run() {
+    clearTimeout(timer);
     const current = ++version;
+    error.value = '';
     if (!terms.value.length) {
       result.value = undefined;
       searching.value = false;
-      error.value = '';
       return;
     }
+    result.value = undefined;
     searching.value = true;
     try {
       const found = await getDesktopApi().agentHost.request('searchHistory', { query: query.value, scope: scope() });
@@ -79,16 +86,27 @@ export const useHistorySearchStore = defineStore('history-search', () => {
       result.value = found;
       error.value = '';
     } catch (cause) {
-      if (current === version) error.value = toErrorMessage(cause);
+      if (current === version) {
+        result.value = undefined;
+        error.value = toErrorMessage(cause);
+      }
     } finally {
       if (current === version) searching.value = false;
     }
   }
 
-  /** 搜索词或范围变了：展开状态作废，稍后按最新的输入搜索。 */
+  /** 搜索词或范围变了：上一代请求与结果立刻作废，稍后按最新的输入搜索。 */
   function schedule() {
-    expanded.value = new Set();
     clearTimeout(timer);
+    version++;
+    result.value = undefined;
+    error.value = '';
+    expanded.value = new Set();
+    if (!terms.value.length) {
+      searching.value = false;
+      return;
+    }
+    searching.value = true;
     timer = setTimeout(() => void run(), searchDelay);
   }
 

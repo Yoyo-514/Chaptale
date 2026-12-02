@@ -1,5 +1,5 @@
 import type { EditorState } from '@codemirror/state';
-import { computed, onScopeDispose, type Ref } from 'vue';
+import { computed, onScopeDispose, watch, type Ref } from 'vue';
 
 import type { Document, ResourceAttributes, SaveDocumentInput } from '@chaptale/creation/contracts';
 import { countDocumentWords } from '@chaptale/creation/text';
@@ -44,19 +44,49 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
   const attempts = new Map<string, { input: SaveDocumentInput; state: EditorState }>();
   const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingAutoSaves = new Set<string>();
 
+  function clearRecoveryTimer(id: string) {
+    const timer = recoveryTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      recoveryTimers.delete(id);
+    }
+  }
+  function clearSaveTimer(id: string) {
+    const timer = saveTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      saveTimers.delete(id);
+    }
+  }
+  function clearAllSaveTimers() {
+    for (const timer of saveTimers.values()) clearTimeout(timer);
+    saveTimers.clear();
+    pendingAutoSaves.clear();
+  }
   function clearTimers(id: string) {
-    clearTimeout(recoveryTimers.get(id));
-    clearTimeout(saveTimers.get(id));
+    clearRecoveryTimer(id);
+    clearSaveTimer(id);
+    pendingAutoSaves.delete(id);
   }
   function clearAllTimers() {
     for (const timer of recoveryTimers.values()) clearTimeout(timer);
-    for (const timer of saveTimers.values()) clearTimeout(timer);
+    recoveryTimers.clear();
+    clearAllSaveTimers();
   }
+  watch(
+    autoSave,
+    enabled => {
+      if (!enabled) clearAllSaveTimers();
+    },
+    { flush: 'sync' }
+  );
   /** 标签回到给定的正式稿：丢弃本地输入与未完成的保存尝试，编辑器按新代次重建。 */
   function resetToDocument(id: string, document: Document) {
     const tab = find(id)!;
     attempts.delete(id);
+    pendingAutoSaves.delete(id);
     buffers.set(id, new DocumentBuffer(document.content));
     patch(id, {
       document,
@@ -101,19 +131,27 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
     if (buffer) updateBuffer(id, buffer);
   }
   function schedule(id: string) {
-    clearTimeout(recoveryTimers.get(id));
+    clearRecoveryTimer(id);
     recoveryTimers.set(
       id,
       setTimeout(() => {
+        recoveryTimers.delete(id);
         void persistRecovery(id);
       }, writingTiming.recoveryDelayMs)
     );
-    clearTimeout(saveTimers.get(id));
+    clearSaveTimer(id);
+    pendingAutoSaves.delete(id);
     const tab = find(id)!;
     if (autoSave.value && tab.dirty && !tab.saveError && !tab.conflict)
       saveTimers.set(
         id,
         setTimeout(() => {
+          saveTimers.delete(id);
+          if (!autoSave.value) return;
+          if (saves.has(id)) {
+            pendingAutoSaves.add(id);
+            return;
+          }
           void saveDocument(id);
         }, writingTiming.autoSaveDelayMs)
       );
@@ -128,7 +166,7 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
     patch(id, { draftVersion: result.version, recoveryError: '' });
   }
   function persistRecovery(id: string): Promise<boolean> {
-    clearTimeout(recoveryTimers.get(id));
+    clearRecoveryTimer(id);
     return queue(id, async () => {
       const tab = find(id);
       const buffer = buffers.get(id);
@@ -179,21 +217,30 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
     const running = saves.get(id);
     if (running) return running;
     clearTimers(id);
+    const tab = find(id);
+    const buffer = buffers.get(id);
+    if (!tab?.document || !buffer || (!tab.dirty && !attempts.has(id))) return Promise.resolve(true);
+    if (tab.recovery) {
+      patch(id, { saveError: '请先恢复或放弃上次未保存的草稿' });
+      return Promise.resolve(false);
+    }
+    // 入队时冻结快照并划分撤销边界；队列只决定本次正式保存与草稿写入的先后顺序。
+    const attempt = attempts.get(id) ?? {
+      input: { ...snapshot(tab, buffer), commandId: crypto.randomUUID() },
+      state: buffer.prepareSave()
+    };
+    let succeeded = false;
     const save = queue(id, async () => {
-      const tab = find(id);
-      const buffer = buffers.get(id);
-      if (!tab?.document || !buffer || !tab.dirty) return true;
-      if (tab.recovery) {
+      const active = find(id);
+      if (!active?.document || buffers.get(id) !== buffer) return true;
+      if (active.recovery) {
         patch(id, { saveError: '请先恢复或放弃上次未保存的草稿' });
         return false;
       }
       patch(id, { saving: true, saveError: '' });
       try {
-        let attempt = attempts.get(id);
-        if (!attempt) {
-          const input = { ...snapshot(tab, buffer), commandId: crypto.randomUUID() };
-          attempt = { input, state: buffer.prepareSave() };
-          const { commandId, ...draftInput } = input;
+        if (!attempts.has(id)) {
+          const { commandId, ...draftInput } = attempt.input;
           await writeRecovery(id, draftInput, commandId);
           attempts.set(id, attempt);
         }
@@ -215,6 +262,7 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
           saving: false,
           saveError: ''
         });
+        succeeded = true;
         await creation.refreshEntries();
         return !find(id)!.dirty;
       } catch (cause) {
@@ -222,7 +270,7 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
         if (cause instanceof CreationRequestError && cause.detail.code === 'revision-conflict') {
           attempts.delete(id);
           try {
-            patch(id, { conflict: await requestCreation('readDocument', { workId: tab.workId, documentId: id }) });
+            patch(id, { conflict: await requestCreation('readDocument', { workId: active.workId, documentId: id }) });
           } catch (readError) {
             patch(id, { saveError: toErrorMessage(readError) });
           }
@@ -232,8 +280,15 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
     });
     saves.set(id, save);
     void save.finally(() => {
-      saves.delete(id);
-      if (find(id)?.dirty && !attempts.has(id)) void persistRecovery(id);
+      if (saves.get(id) === save) saves.delete(id);
+      const followUp = pendingAutoSaves.delete(id) && succeeded && autoSave.value;
+      const current = find(id);
+      if (!current?.dirty || attempts.has(id)) return;
+      if (followUp && !current.saveError && !current.conflict && !current.recovery) {
+        void saveDocument(id);
+        return;
+      }
+      void persistRecovery(id);
     });
     return save;
   }

@@ -98,7 +98,7 @@ const { firstMatch } = useSearchHighlight(
   '.agent-user-text, .agent-assistant-text, .agent-editor-context-detail',
   () => props.search?.terms ?? []
 );
-// 命中只在选区原文里时展开引用块，再定位这条消息里第一处关键词。
+// 命中依赖选区原文时展开引用块，再定位这条消息里第一处关键词。
 watch(
   () => props.search?.target,
   target => {

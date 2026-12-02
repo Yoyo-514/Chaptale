@@ -1,0 +1,263 @@
+import { flushPromises } from '@vue/test-utils';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { CreationApplication } from '@chaptale/creation/application';
+import type { CreationResult, Document } from '@chaptale/creation/contracts';
+import type { ChaptaleDesktopApi } from '@chaptale/desktop/bridge';
+import { openCreationStorage } from '@chaptale/storage';
+
+import { useCreationStore } from '@/features/creation';
+import { useSettingsStore } from '@/features/settings';
+
+import { useEditorStore } from '../store';
+import { writingTiming } from '../timing';
+
+type Deferred = { promise: Promise<void>; resolve: () => void };
+
+function createDeferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function value<T>(result: CreationResult<T>): T {
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+}
+
+let root: string;
+let author: CreationApplication;
+let pinia: Pinia;
+let creation: ReturnType<typeof useCreationStore>;
+let settings: ReturnType<typeof useSettingsStore>;
+let editor: ReturnType<typeof useEditorStore>;
+let workId: string;
+let documentId: string;
+let autoSaveSetting = false;
+let interceptor: ((method: string, input: unknown) => Promise<void> | void) | undefined;
+const recordedRequests: string[] = [];
+
+function formal(): Document {
+  return value(author.executeAuthor({ method: 'readDocument', input: { workId, documentId } }));
+}
+
+function draftState() {
+  return value(author.executeAuthor({ method: 'readDraftState', input: { workId, documentId } }));
+}
+
+function editContent(content: string) {
+  const buffer = editor.getBuffer(documentId)!;
+  buffer.replaceContent(content);
+  editor.updateBuffer(documentId, buffer);
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'chaptale-editor-saving-'));
+  author = new CreationApplication(await openCreationStorage({ rootDir: root }));
+  autoSaveSetting = false;
+  interceptor = undefined;
+  recordedRequests.length = 0;
+
+  workId = value(
+    author.executeAuthor({
+      method: 'createWork',
+      input: { commandId: crypto.randomUUID(), title: '长夜行', kind: 'novel' }
+    })
+  ).id;
+  documentId = value(
+    author.executeAuthor({
+      method: 'createEntry',
+      input: {
+        commandId: crypto.randomUUID(),
+        workId,
+        parentId: null,
+        section: 'manuscript',
+        kind: 'document',
+        title: '序章',
+        format: 'txt',
+        content: '原文'
+      }
+    })
+  ).id;
+
+  const settingsState = () => ({
+    settings: { version: 1 as const, editor: { autoSave: autoSaveSetting }, theme: 'light' as const },
+    paths: { rootDir: root, settingsPath: join(root, 'settings.json') }
+  });
+  const client: Omit<
+    ChaptaleDesktopApi['creation'],
+    'selectPaths' | 'selectPackageSavePath' | 'fileAction' | 'readFile' | 'pathForFile' | 'addFileData'
+  > = {
+    request: async (method, input) => {
+      recordedRequests.push(method);
+      await interceptor?.(method, input);
+      return author.execute({ method, input: structuredClone(input) });
+    },
+    subscribe: listener => author.subscribe(listener),
+    onDisconnected: () => () => {}
+  };
+  Object.defineProperty(window, 'chaptaleDesktop', {
+    configurable: true,
+    value: {
+      creation: client,
+      settings: {
+        getState: async () => settingsState(),
+        update: async (patch: { editor?: { autoSave?: boolean } }) => {
+          if (patch.editor?.autoSave !== undefined) autoSaveSetting = patch.editor.autoSave;
+          return settingsState();
+        },
+        openConfigDir: async () => undefined
+      }
+    }
+  });
+
+  pinia = createPinia();
+  setActivePinia(pinia);
+  settings = useSettingsStore();
+  await settings.load();
+  creation = useCreationStore();
+  await creation.connect();
+  await creation.openWork(workId);
+  editor = useEditorStore();
+  await editor.openDocument(documentId);
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  disposePinia(pinia);
+  author.close();
+  Reflect.deleteProperty(window, 'chaptaleDesktop');
+  await rm(root, { recursive: true, force: true });
+});
+
+it('恢复草稿写入挂起期间按保存再输入时，只正式提交保存时刻的快照并保留撤销边界', async () => {
+  const firstDraftGate = createDeferred();
+  let blockedFirstDraft = false;
+  interceptor = async method => {
+    if (method === 'writeDraft' && !blockedFirstDraft) {
+      blockedFirstDraft = true;
+      await firstDraftGate.promise;
+    }
+  };
+
+  editContent('版本 A');
+  const recovery = editor.persistRecovery(documentId);
+  // 此时草稿写入正挂起；按下保存后立刻继续输入 B。
+  const save = editor.saveDocument(documentId);
+  editContent('版本 AB');
+
+  firstDraftGate.resolve();
+  await recovery;
+  expect(await save).toBe(false);
+  await flushPromises();
+
+  expect(formal().content).toBe('版本 A');
+  expect(editor.activeTab?.dirty).toBe(true);
+  const buffer = editor.getBuffer(documentId)!;
+  expect(buffer.content).toBe('版本 AB');
+  expect(buffer.undoFromView()).toBe(true);
+  expect(buffer.content).toBe('版本 A');
+  expect(buffer.dirty).toBe(false);
+});
+
+it('前一次保存仍在途时到期的自动保存不丢失，前一次完成后自动按新修订再保存', async () => {
+  vi.useFakeTimers();
+  await editor.setAutoSave(true);
+
+  const firstSaveGate = createDeferred();
+  let saveCalls = 0;
+  interceptor = async method => {
+    if (method === 'saveDocument') {
+      saveCalls += 1;
+      if (saveCalls === 1) await firstSaveGate.promise;
+    }
+  };
+
+  editContent('自动保存 A');
+  const firstSave = editor.saveDocument(documentId);
+  await flushPromises();
+  expect(saveCalls).toBe(1);
+
+  // A 尚未返回时继续输入 B，并等自动保存定时器到期。
+  editContent('自动保存 B');
+  await vi.advanceTimersByTimeAsync(writingTiming.autoSaveDelayMs);
+  expect(saveCalls).toBe(1);
+
+  // 释放 A 后无需再按键，应自动补发 B 的正式保存。
+  firstSaveGate.resolve();
+  await firstSave;
+  await vi.waitFor(() => expect(formal().content).toBe('自动保存 B'));
+  expect(saveCalls).toBe(2);
+  expect(editor.activeTab?.dirty).toBe(false);
+});
+
+it('前一次保存失败时，不因排队中的自动保存意图继续盲目重试', async () => {
+  vi.useFakeTimers();
+  await editor.setAutoSave(true);
+
+  const firstSaveGate = createDeferred();
+  let saveCalls = 0;
+  interceptor = async method => {
+    if (method === 'saveDocument') {
+      saveCalls += 1;
+      if (saveCalls === 1) {
+        await firstSaveGate.promise;
+        throw new Error('磁盘只读');
+      }
+    }
+  };
+
+  editContent('版本 A');
+  const firstSave = editor.saveDocument(documentId);
+  await flushPromises();
+  editContent('版本 B');
+  await vi.advanceTimersByTimeAsync(writingTiming.autoSaveDelayMs);
+
+  firstSaveGate.resolve();
+  expect(await firstSave).toBe(false);
+  await flushPromises();
+
+  expect(saveCalls).toBe(1);
+  expect(editor.activeTab?.saveError).toContain('磁盘只读');
+});
+
+it('关闭自动保存后，已排队的自动保存定时器不再提交正式稿，恢复草稿照常落盘', async () => {
+  vi.useFakeTimers();
+  await editor.setAutoSave(true);
+
+  editContent('切回手动后的输入');
+  // 在 1200ms 自动保存到期前关闭开关。
+  await vi.advanceTimersByTimeAsync(200);
+  await editor.setAutoSave(false);
+
+  await vi.advanceTimersByTimeAsync(writingTiming.autoSaveDelayMs + writingTiming.recoveryDelayMs);
+  await flushPromises();
+
+  expect(formal().content).toBe('原文');
+  expect(draftState().draft?.content).toBe('切回手动后的输入');
+  expect(editor.activeTab?.dirty).toBe(true);
+});
+
+it('关闭文稿清理定时器后，不会再为已关闭文稿触发延迟写入', async () => {
+  vi.useFakeTimers();
+  await editor.setAutoSave(true);
+
+  editContent('待丢弃的修改');
+  const closing = editor.closeTab(documentId);
+  await flushPromises();
+  editor.resolveUnsaved('discard');
+  await closing;
+
+  recordedRequests.length = 0;
+  await vi.advanceTimersByTimeAsync(writingTiming.autoSaveDelayMs + writingTiming.recoveryDelayMs);
+  await flushPromises();
+
+  expect(recordedRequests).not.toContain('writeDraft');
+  expect(recordedRequests).not.toContain('saveDocument');
+});

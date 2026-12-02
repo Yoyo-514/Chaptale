@@ -190,12 +190,19 @@ function toggleKept(row: Row, hit: Hit) {
   const key = keyOf(row, hit);
   if (!kept.value.delete(key)) kept.value.set(key, { id: row.id, field: hit.field, line: hit.line, from: hit.from });
 }
-const rows = computed(() => Object.values(groups.value).flat());
-const dirtyIds = computed(() => new Set(editor.tabs.filter(tab => tab.dirty).map(tab => tab.id)));
-/** 这次要替换的对象里，有未保存输入的文稿。 */
-const unsavedInScope = computed(() =>
-  (scope.value ? [scope.value] : rows.value).filter(row => row.kind === 'entry' && dirtyIds.value.has(row.id))
-);
+const dirtyTabs = computed(() => new Map(editor.tabs.filter(tab => tab.dirty).map(tab => [tab.id, tab])));
+/** 这次要替换的对象里，有未保存输入的文稿；全部替换按完整目标列表计算，不受展示上限截断影响。 */
+const unsavedInScope = computed(() => {
+  const ids = scope.value
+    ? scope.value.kind === 'entry'
+      ? [scope.value.id]
+      : []
+    : (result.value?.targets ?? []).filter(target => target.kind === 'entry').map(target => target.id);
+  return ids.flatMap(id => {
+    const tab = dirtyTabs.value.get(id);
+    return tab ? [{ id: tab.id, title: tab.title }] : [];
+  });
+});
 const replaceable = computed(() => !!result.value?.total && !searching.value && !busy.value);
 const allCount = computed(() => (result.value?.total ?? 0) - kept.value.size);
 const confirmTitle = computed(() => {

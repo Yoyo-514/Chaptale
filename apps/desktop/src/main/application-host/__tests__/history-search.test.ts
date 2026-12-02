@@ -94,6 +94,12 @@ it('第一次搜索建立索引，只搜作者消息与 Agent 回复的正文，
   expect((await search('城门 等了'))[0]!.hits).toEqual([
     { entryId: quoted, role: 'user', snippet: '沈霁站在城门外，等了一夜', inSelection: true }
   ]);
+  expect((await search('节奏'))[0]!.hits).toEqual([
+    { entryId: quoted, role: 'user', snippet: '这段节奏太慢', inSelection: false }
+  ]);
+  expect((await search('节奏 城门'))[0]!.hits).toEqual([
+    { entryId: quoted, role: 'user', snippet: '沈霁站在城门外，等了一夜', inSelection: true }
+  ]);
   expect(await total('当前打开')).toBe(0);
   expect(await total('思考')).toBe(0);
   expect(events.filter(event => event.kind === 'history-index')).toHaveLength(2);
