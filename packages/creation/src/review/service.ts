@@ -19,8 +19,7 @@ import { draftChapters } from './draft-sources.ts';
 import { EntryReview } from './entry/decisions.ts';
 import { ChangeLedger, isStoryView } from './ledger.ts';
 import { advanceChange, staleReason } from './pending-change.ts';
-import { storySources } from './removal.ts';
-import { affectedByRemoval, type Removal } from './removal.ts';
+import { affectedByRemoval, storyPlacements, storySources, type Removal } from './removal.ts';
 import { ReviewResults } from './results.ts';
 import { StoryReview } from './story-decisions.ts';
 
@@ -109,12 +108,12 @@ export class ReviewService {
           ? this.entries.decide(change, { input, parameters })
           : this.stories.decide(change, { input, parameters });
       this.results.put(results);
+      if (decided.target === 'entry' && decided.status === 'rejected' && !input.range && !input.part)
+        this.rejectDrafts(decided);
       return decided;
     });
     this.repository.library.clearReviewIntent(input.commandId);
     this.rejectTrashed(change.workId);
-    if (result.target === 'entry' && result.status === 'rejected' && !input.range && !input.part)
-      this.rejectDrafts(result);
     return result;
   }
 
@@ -126,7 +125,7 @@ export class ReviewService {
         this.rejectWithResult(other, 'sourceRejected', `draft:${other.id}`);
   }
 
-  /** 撤回本会话尚未接受的候选；新建条目连同以它为父目录的新建候选和依赖这些新资料的事件与关系候选。 */
+  /** 撤回本会话尚未接受的候选；新建条目连同以它为父目录的新建候选，以及引用这些新资料或新章节的事件与关系候选。 */
   withdraw(change: PendingChange): PendingChange {
     const changes = this.ledger.pending(change.workId, change.sessionId);
     const withdrawn = new Set([change.targetId]);
@@ -147,7 +146,11 @@ export class ReviewService {
       withdrawn.has(other.targetId) ||
       (change.target === 'entry' &&
         other.target !== 'entry' &&
-        other.candidate.resourceIds.some(id => withdrawn.has(id)));
+        (other.candidate.resourceIds.some(id => withdrawn.has(id)) ||
+          storySources(other).some(source => source.kind === 'chapter' && withdrawn.has(source.chapterId)) ||
+          storyPlacements(other).some(
+            placement => placement.kind === 'chapter' && withdrawn.has(placement.chapterId)
+          )));
     let root = change;
     for (const other of changes.filter(hit)) {
       const next = this.ledger.finish(other, { status: 'rejected' });
@@ -182,7 +185,7 @@ export class ReviewService {
       null,
       input.commandId,
       parameters,
-      { kind: 'reviewBatch', sessionId: input.sessionId },
+      { kind: 'reviewBatch', sessionId: input.sessionId, workId: input.workId },
       () => {
         const targets = new Map(input.targets.map(target => [target.changeId, target]));
         if (targets.size !== changes.length || changes.some(change => !targets.has(change.id)))
@@ -192,7 +195,10 @@ export class ReviewService {
         if (input.decision === 'accept') {
           const conflicted = views.filter(view => view.conflicts.length > 0);
           if (conflicted.length) throw new Error(`以下修改有冲突，请先逐项处理：${titles(conflicted)}`);
-          const ordered = [...views].sort((a, b) => a.change.order - b.change.order);
+          // 同一事务内先写入正文与资料，再写入事件与关系，使出处绑定本次新提交的正式修订。
+          const ordered = [...views].sort(
+            (a, b) => Number(isStoryView(a)) - Number(isStoryView(b)) || a.change.order - b.change.order
+          );
           const work = this.repository.work(input.workId);
           this.creation.commit(input.workId, input.commandId, parameters, { kind: 'entries' }, () =>
             ordered.flatMap(view => {
@@ -281,7 +287,7 @@ export class ReviewService {
           null,
           input.commandId,
           parameters,
-          { kind: 'reviewBatch', sessionId: input.sessionId },
+          { kind: 'reviewBatch', sessionId: input.sessionId, workId: input.workId },
           () => {
             for (const target of input.targets) this.ledger.finishAccepted(this.ledger.get(target.changeId));
             this.results.put(results);

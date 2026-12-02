@@ -433,3 +433,56 @@ it('作者打开的审阅标签在 Agent 补改后显示新候选，不当作手
   expect(review.activeTab?.dirty).toBe(false);
   expect(review.getState(tabKey())!.doc.toString()).toBe('将军出征。\n公主回宫。\n夜深。');
 });
+
+it('全部拒绝本会话候选后，刷新当前作品待审集合并保留其他会话的候选', async () => {
+  const resourceId = createResource('顾长风', 'author');
+  const draftResource = value(
+    author.executeAgent(context, {
+      method: 'createEntry',
+      input: {
+        commandId: crypto.randomUUID(),
+        workId,
+        parentId: null,
+        section: 'resource',
+        kind: 'document',
+        title: '沈青衣',
+        format: 'txt',
+        content: '新人物。'
+      }
+    })
+  );
+  if (draftResource.kind !== 'pending') throw new Error('预期生成待接受修改');
+  proposeRecord(resourceId, '顾长风守城');
+
+  const otherContext = { sessionId: 'session-b', mode: 'review' as const };
+  const otherChange = value(
+    author.executeAgent(otherContext, {
+      method: 'writeDocument',
+      input: {
+        commandId: crypto.randomUUID(),
+        workId,
+        documentId: document.id,
+        expectedRevisionId: document.revisionId,
+        title: document.title,
+        format: 'txt',
+        content: '将军出征。\n公主远行。\n夜深。'
+      }
+    })
+  );
+  if (otherChange.kind !== 'pending') throw new Error('预期生成待接受修改');
+
+  review.viewingSessionId = context.sessionId;
+  await flushPromises();
+  expect(creation.pendingEntries.some(change => change.sessionId === context.sessionId)).toBe(true);
+  expect(creation.pendingStories.get(resourceId)?.length).toBe(1);
+  expect(creation.pendingChanges.some(change => change.id === otherChange.change.id)).toBe(true);
+
+  await review.decideAll(context.sessionId, 'reject');
+  await flushPromises();
+
+  expect(review.summaries[context.sessionId]).toEqual([]);
+  expect(creation.pendingChanges.some(change => change.sessionId === context.sessionId)).toBe(false);
+  expect(creation.pendingEntries.some(change => change.sessionId === context.sessionId)).toBe(false);
+  expect(creation.pendingStories.get(resourceId)).toBeUndefined();
+  expect(creation.pendingChanges.map(change => change.id)).toEqual([otherChange.change.id]);
+});

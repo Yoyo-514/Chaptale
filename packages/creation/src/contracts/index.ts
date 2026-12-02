@@ -82,7 +82,7 @@ export type CreationChange =
   | { kind: 'library'; work: Work }
   | { kind: 'writingGuidelines'; writingGuidelines: string }
   | { kind: 'review'; change: PendingChange }
-  | { kind: 'reviewBatch'; sessionId: string }
+  | { kind: 'reviewBatch'; sessionId: string; workId?: string }
   | { kind: 'entry'; entry: Entry }
   /** 一次提交改动多个条目，例如批量接受待审修改；目录位置可能变化，客户端重取快照。 */
   | { kind: 'entries'; entries: Entry[] }

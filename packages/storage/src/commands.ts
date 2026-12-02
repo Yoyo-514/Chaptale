@@ -81,7 +81,10 @@ function changeFrom(effect: CommitEffect, result: CommitResult): CreationEvent['
       writingGuidelines: (result as { writingGuidelines: string }).writingGuidelines
     };
   if (effect.kind === 'review') return { kind: 'review', change: result as PendingChange };
-  if (effect.kind === 'reviewBatch') return { kind: 'reviewBatch', sessionId: effect.sessionId };
+  if (effect.kind === 'reviewBatch')
+    return effect.workId
+      ? { kind: 'reviewBatch', sessionId: effect.sessionId, workId: effect.workId }
+      : { kind: 'reviewBatch', sessionId: effect.sessionId };
   if (effect.kind === 'entries') return { kind: 'entries', entries: result as Entry[] };
   if (effect.kind === 'record') return { kind: 'record', record: result as StoryRecord, removed: effect.removed };
   if (effect.kind === 'textReplacement') return { kind: 'textReplacement' };

@@ -40,7 +40,7 @@ export type CommitEffect =
   | { kind: 'entry' }
   | { kind: 'entries' }
   | { kind: 'review' }
-  | { kind: 'reviewBatch'; sessionId: string }
+  | { kind: 'reviewBatch'; sessionId: string; workId?: string }
   | { kind: 'record'; removed: boolean }
   | { kind: 'records' }
   | { kind: 'textReplacement' }

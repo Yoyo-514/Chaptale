@@ -1,4 +1,4 @@
-import type { PendingChange, RecordSource } from '../contracts/index.ts';
+import type { PendingChange, RecordPlacement, RecordSource } from '../contracts/index.ts';
 
 /** 判断某个候选所在作品中，哪些条目、事件、关系已被删除，哪些资料已无从接受。 */
 export interface Removal {
@@ -50,4 +50,11 @@ export function storySources(change: Exclude<PendingChange, { target: 'entry' }>
   return change.target === 'record'
     ? [change.candidate.source]
     : change.candidate.milestones.map(milestone => milestone.source);
+}
+
+/** 事件或关系候选引用的发生位置。 */
+export function storyPlacements(change: Exclude<PendingChange, { target: 'entry' }>): RecordPlacement[] {
+  return change.target === 'record'
+    ? [change.candidate.placement]
+    : change.candidate.milestones.map(milestone => milestone.placement);
 }
