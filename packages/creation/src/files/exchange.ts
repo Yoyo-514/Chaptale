@@ -158,12 +158,13 @@ function exportName(title: string): string {
   return name;
 }
 
-/** chunks 收到最终文件路径；Markdown 插图据此把图片复制到同名文件夹，失败时连同文件夹一起清理。 */
+/** chunks 收到最终文件路径；需要附件目录时为正文与同名目录一起独占命名，失败时只清理本次创建的路径。 */
 async function writeExport(
   directory: string,
   title: string,
   extension: string,
-  chunks: (path: string) => Iterable<string> | AsyncIterable<string>
+  chunks: (path: string) => Iterable<string> | AsyncIterable<string>,
+  reserveAssets = false
 ): Promise<string> {
   const name = exportName(title);
   for (let suffix = 1; ; suffix += 1) {
@@ -173,6 +174,19 @@ async function writeExport(
       throw error;
     });
     if (!file) continue;
+    let createdAssetDir: string | null = null;
+    if (reserveAssets) {
+      const folder = assetDirectory(path);
+      try {
+        await mkdir(folder);
+        createdAssetDir = folder;
+      } catch (error) {
+        await file.close();
+        await unlink(path);
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw error;
+      }
+    }
     let complete = false;
     try {
       for await (const chunk of chunks(path)) await file.writeFile(chunk, 'utf8');
@@ -183,7 +197,7 @@ async function writeExport(
       if (!complete) {
         await file.close();
         await unlink(path);
-        await rm(assetDirectory(path), { recursive: true, force: true });
+        if (createdAssetDir) await rm(createdAssetDir, { recursive: true, force: true });
       }
     }
   }
@@ -227,6 +241,16 @@ function assetDirectory(path: string): string {
   return path.slice(0, -extname(path).length);
 }
 
+function hasMarkdownImages(service: CreationService, workId: string, content: string): boolean {
+  const entries = service.listEntries(workId);
+  for (const line of content.split('\n')) {
+    const illustration = parseIllustration(line.replace(/\r$/, ''));
+    if (!illustration) continue;
+    if (entries.find(entry => entry.id === illustration.entryId)?.kind === 'file') return true;
+  }
+  return false;
+}
+
 /**
  * 插图导出：TXT 输出 `[插图：说明]`；Markdown 把图片复制到与文件同名的文件夹并改为相对路径。
  * 图片条目已不在正常目录中时按 TXT 写法输出说明。
@@ -255,7 +279,6 @@ async function* exportLines(
     let relative = copied.get(image.id);
     if (!relative) {
       const folder = assetDirectory(path);
-      await mkdir(folder, { recursive: true });
       const taken = new Set(copied.values());
       const name = basename(folder);
       const extension = extname(image.fileName!);
@@ -310,8 +333,13 @@ export async function exportFiles(service: CreationService, input: ExportFilesIn
         if (entry.kind === 'directory') {
           directories.set(entry.id, await createExportDirectory(directory, entry.title));
         } else {
+          const revision = service.readRevision(input.workId, entry.revisionId);
+          const reserveAssets =
+            format === 'markdown' &&
+            entry.format === 'markdown' &&
+            hasMarkdownImages(service, input.workId, revision.snapshot.content!);
           report.paths.push(
-            await writeExport(directory, entry.title, format === 'txt' ? 'txt' : 'md', contents([entry]))
+            await writeExport(directory, entry.title, format === 'txt' ? 'txt' : 'md', contents([entry]), reserveAssets)
           );
         }
       }

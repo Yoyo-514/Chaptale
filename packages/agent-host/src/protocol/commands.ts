@@ -1,5 +1,5 @@
 import type { RpcClient, RpcCommand, RpcPacket, RpcReply, RpcRequest } from '@chaptale/contracts';
-import type { ImportWorkPackageInput, Work, WorkReplacement } from '@chaptale/creation/contracts';
+import type { CleanupFailure, ImportWorkPackageInput, Work, WorkReplacement } from '@chaptale/creation/contracts';
 
 import type {
   BranchView,
@@ -82,7 +82,10 @@ export interface HostCommands {
   /** 把作品移入作品库回收站：属于它的会话在运行则拒绝，已打开的会话先关闭；会话归属保留。 */
   trashWork: { input: { commandId: string; workId: string }; output: Work };
   /** 永久删除回收站中的作品；files 含作品目录与其会话目录，由平台移入回收站。 */
-  purgeWork: { input: { commandId: string; workId: string }; output: { files: string[] } };
+  purgeWork: {
+    input: { commandId: string; workId: string };
+    output: { files: string[]; cleanupFailures?: CleanupFailure[] };
+  };
   /** 导入作品包；覆盖已有作品时属于它的会话在运行则拒绝，已打开的会话随后关闭。files 由平台移入回收站。 */
   importWorkPackage: { input: ImportWorkPackageInput; output: WorkReplacement };
   /** 换回导入前快照，会话规则同覆盖导入。files 由平台移入回收站。 */

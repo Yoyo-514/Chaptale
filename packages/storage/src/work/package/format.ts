@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { createReadStream, createWriteStream, statSync } from 'node:fs';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { constants, createZstdCompress, createZstdDecompress } from 'node:zlib';
@@ -135,13 +136,69 @@ export async function writePackage(file: string, content: string, work: Work): P
   }
 }
 
+function parseWork(raw: string): Work {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error('作品包元数据已损坏', { cause: error });
+  }
+  const work = parsed as Record<string, unknown> | null;
+  if (
+    !work ||
+    typeof work !== 'object' ||
+    typeof work.id !== 'string' ||
+    !work.id ||
+    work.id === '.' ||
+    work.id === '..' ||
+    path.basename(work.id) !== work.id ||
+    /[\\/:]/.test(work.id) ||
+    typeof work.title !== 'string' ||
+    (work.kind !== 'novel' && work.kind !== 'script') ||
+    typeof work.createdAt !== 'number' ||
+    !Number.isFinite(work.createdAt) ||
+    typeof work.updatedAt !== 'number' ||
+    !Number.isFinite(work.updatedAt)
+  ) {
+    throw new Error('作品包内容无效：作品信息不合法');
+  }
+  return {
+    id: work.id,
+    title: work.title,
+    kind: work.kind,
+    createdAt: work.createdAt,
+    updatedAt: work.updatedAt
+  };
+}
+
+function parseSummary(raw: string): WorkPackageSummary {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error('作品包元数据已损坏', { cause: error });
+  }
+  const summary = parsed as Record<string, unknown> | null;
+  if (
+    !summary ||
+    typeof summary !== 'object' ||
+    typeof summary.manuscripts !== 'number' ||
+    typeof summary.resources !== 'number' ||
+    typeof summary.images !== 'number'
+  ) {
+    throw new Error('作品包内容无效：条目统计不合法');
+  }
+  return { manuscripts: summary.manuscripts, resources: summary.resources, images: summary.images };
+}
+
 /** 读取包里的作品信息与条目数。 */
 export function readWorkPackage(file: string): Omit<WorkPackageInfo, 'exists'> {
   const database = new Database(file, { readonly: true, fileMustExist: true });
   try {
     const meta = readMeta(database);
-    const summary = meta.summary === undefined ? summarize(database) : (JSON.parse(meta.summary) as WorkPackageSummary);
-    return { work: JSON.parse(meta.work) as Work, summary };
+    const work = parseWork(meta.work);
+    const summary = meta.summary === undefined ? summarize(database) : parseSummary(meta.summary);
+    return { work, summary };
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'SQLITE_NOTADB')
       throw new Error('所选文件不是 Chaptale 作品包', { cause: error });

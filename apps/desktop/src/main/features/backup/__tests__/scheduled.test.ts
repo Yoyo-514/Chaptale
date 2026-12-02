@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
 import { CreationApplication } from '@chaptale/creation/application';
-import type { CreationResult } from '@chaptale/creation/contracts';
+import type { CreationClient, CreationResult } from '@chaptale/creation/contracts';
 import { openCreationStorage } from '@chaptale/storage';
 
 import type { ScheduledBackupFailure } from '../../../../bridge/scheduled-backup';
@@ -87,15 +87,19 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 3 });
 });
 
-function createScheduled() {
+function createScheduled(options?: {
+  creation?: Pick<CreationClient, 'request'>;
+  removeFile?: (path: string) => Promise<void>;
+}) {
   return new ScheduledWorkBackups({
-    creation: { request: (method, input) => app.execute({ method, input }) },
+    creation: options?.creation ?? { request: (method, input) => app.execute({ method, input }) },
     settings,
     dataDirectory: async () => dataDir,
     cloud,
     device: async () => device,
     onChange: () => {},
-    onFailure: failure => failures.push(failure)
+    onFailure: failure => failures.push(failure),
+    removeFile: options?.removeFile
   });
 }
 async function signIn(accountId: string) {
@@ -341,4 +345,101 @@ it('定时备份关着时立即备份照常保存，开关仍关着；没有改�
   expect(await names()).toHaveLength(2);
   await expect(scheduled.runOnce({ upload: true, manual: true })).resolves.toEqual({ saved: 0, failures: [] });
   expect((await scheduled.getState()).settings.enabled).toBe(false);
+});
+
+it('导出压缩期间正式保存了新修订，下一轮重新归档新内容，再下一轮无改动时跳过', async () => {
+  const { work, chapter } = workWithChapter();
+  let injected = false;
+  const instance = createScheduled({
+    creation: {
+      request: async (method, input) => {
+        if (method === 'exportWorkPackage' && !injected) {
+          injected = true;
+          const exporting = app.execute({ method, input });
+          const current = value(
+            app.executeAuthor({ method: 'readDocument', input: { workId: work.id, documentId: chapter.id } })
+          );
+          // 导出快照已经取走旧正文，在其压缩落盘期间把正文正式保存为 B。
+          value(
+            app.executeAuthor({
+              method: 'saveDocument',
+              input: {
+                commandId: randomUUID(),
+                workId: work.id,
+                documentId: chapter.id,
+                expectedRevisionId: current.revisionId,
+                title: '第一章',
+                format: 'txt',
+                content: '压缩期间保存的修订 B。'
+              }
+            })
+          );
+          const db = join(dataDir, 'works', work.id, 'work.sqlite');
+          const result = await exporting;
+          // 确保导出落盘的包时间戳晚于修订 B，但仍早于第三轮无改动场景。
+          const pkgPath = (input as { path: string }).path;
+          const nextMs = Math.max((await stat(db)).mtimeMs, (await stat(pkgPath)).mtimeMs) + 50;
+          await utimes(pkgPath, new Date(nextMs), new Date(nextMs));
+          return result;
+        }
+        return app.execute({ method, input });
+      }
+    }
+  });
+
+  await instance.runOnce({ upload: false });
+  const afterFirst = await names();
+  expect(afterFirst).toHaveLength(1);
+
+  await instance.runOnce({ upload: false });
+  const afterSecond = await names();
+  expect(afterSecond).toHaveLength(2);
+  // 第三轮作品无改动，不再新增包。
+  await instance.runOnce({ upload: false });
+  expect(await names()).toEqual(afterSecond);
+
+  const secondName = afterSecond.find(name => !afterFirst.includes(name))!;
+  const restored = value(
+    await app.execute({
+      method: 'importWorkPackage',
+      input: { commandId: randomUUID(), path: join(backupDir, secondName), asCopy: true }
+    })
+  );
+  const restoredDoc = value(
+    app.executeAuthor({ method: 'readDocument', input: { workId: restored.work.id, documentId: chapter.id } })
+  );
+  expect(restoredDoc.content).toBe('压缩期间保存的修订 B。');
+});
+
+it('超额清理失败后，作品无改动时下轮仍会补删超额旧包并清除失败状态', async () => {
+  const { work } = workWithChapter();
+  const summary = { manuscripts: 1, resources: 0, images: 0 };
+  const day = (index: number) => new Date(2020, 2, index, 10, 0);
+  const automatic = Array.from({ length: 10 }, (_, index) => backupName(work, day(index + 1), 'auto', device, summary));
+  for (const [index, name] of automatic.entries()) {
+    const file = join(backupDir, name);
+    await writeFile(file, '已有备份');
+    await utimes(file, day(index + 1), day(index + 1));
+  }
+
+  let failDelete = true;
+  const instance = createScheduled({
+    removeFile: async file => {
+      if (failDelete) throw new Error('文件被占用');
+      await rm(file, { force: true });
+    }
+  });
+
+  await instance.runOnce({ upload: false });
+  const afterFirst = await names();
+  expect(afterFirst).toHaveLength(11);
+  expect((await instance.getState()).failures).toEqual([{ title: '作品定时备份失败', message: '文件被占用' }]);
+
+  failDelete = false;
+  const secondReport = await instance.runOnce({ upload: false });
+  expect(secondReport).toEqual({ saved: 0, failures: [] });
+  const afterSecond = await names();
+  expect(afterSecond).toHaveLength(10);
+  expect(afterSecond).not.toContain(automatic[0]);
+  expect((await instance.getState()).failures).toEqual([]);
 });

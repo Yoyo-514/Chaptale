@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { onScopeDispose, ref, watch } from 'vue';
 
-import type { Work, WorkPackageInfo, WorkSnapshot } from '@chaptale/creation/contracts';
+import type { CleanupFailure, Work, WorkPackageInfo, WorkSnapshot } from '@chaptale/creation/contracts';
 
 import { useCloudSyncStore } from '@/features/cloud-sync';
 import { useNotificationStore } from '@/features/notifications';
@@ -69,6 +69,12 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
     return run(() => exportWork(work));
   }
 
+  function notifyCleanupFailures(summary: string, failures?: CleanupFailure[]) {
+    if (!failures?.length) return;
+    const detail = failures.map(item => `${item.path}：${item.message}`).join('\n');
+    useNotificationStore().error(`${summary}，但部分旧文件未能移入回收站`, detail);
+  }
+
   async function install(source: PackageSource, asCopy: boolean, replaceWorkId?: string) {
     const request = () =>
       getDesktopApi().agentHost.request('importWorkPackage', {
@@ -79,14 +85,21 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
     try {
       if (!asCopy && replaceWorkId) {
         let title = '';
+        let cleanupFailures: CleanupFailure[] | undefined;
         const replaced = await creation.replaceWork(replaceWorkId, async () => {
-          title = (await request()).work.title;
+          const result = await request();
+          title = result.work.title;
+          cleanupFailures = result.cleanupFailures;
         });
-        if (replaced) useNotificationStore().success(`已导入《${title}》`);
+        if (replaced) {
+          useNotificationStore().success(`已导入《${title}》`);
+          notifyCleanupFailures(`已导入《${title}》`, cleanupFailures);
+        }
       } else {
-        const { work } = await request();
+        const { work, cleanupFailures } = await request();
         await creation.refreshLibrary();
         useNotificationStore().success(`已导入《${work.title}》`);
+        notifyCleanupFailures(`已导入《${work.title}》`, cleanupFailures);
       }
       await refreshSnapshots();
     } finally {
@@ -123,14 +136,19 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
   function restoreSnapshot(workId: string) {
     return run(async () => {
       let title = '';
+      let cleanupFailures: CleanupFailure[] | undefined;
       const restored = await creation.replaceWork(workId, async () => {
         const result = await getDesktopApi().agentHost.request('restoreWorkSnapshot', {
           commandId: crypto.randomUUID(),
           workId
         });
         title = result.work.title;
+        cleanupFailures = result.cleanupFailures;
       });
-      if (restored) useNotificationStore().success(`已恢复《${title}》导入前的版本`);
+      if (restored) {
+        useNotificationStore().success(`已恢复《${title}》导入前的版本`);
+        notifyCleanupFailures(`已恢复《${title}》导入前的版本`, cleanupFailures);
+      }
       await refreshSnapshots();
     });
   }

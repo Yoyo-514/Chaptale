@@ -474,3 +474,72 @@ it.each(['document', 'directory'] as const)('后续%s导出失败时返回已完
   expect(await readdir(directory)).toEqual(['正常.md']);
   expect(await readFile(report.paths[0]!, 'utf8')).toBe('# 正常\n\n正文');
 });
+
+it('Markdown 导出遇到已有同名附件目录时另起名称，成功与失败均保留原目录内容', async () => {
+  const { root, app, work } = await setup();
+  const sourceImage = join(root, '城门.png');
+  await writeFile(sourceImage, Buffer.from([137, 80, 78, 71, 9, 8, 7]));
+  const added = value(
+    await app.execute({
+      method: 'addFiles',
+      input: { commandId: randomUUID(), workId: work.id, parentId: null, paths: [sourceImage] }
+    })
+  );
+  const image = added.entries[0]!;
+  const chapter = value(
+    app.executeAuthor({
+      method: 'createEntry',
+      input: {
+        commandId: randomUUID(),
+        workId: work.id,
+        parentId: null,
+        section: 'manuscript',
+        kind: 'document',
+        title: '序章',
+        format: 'markdown',
+        content: `第一段\n![城门](entry:${image.id})\n`
+      }
+    })
+  );
+
+  const output = join(root, 'md-export');
+  await mkdir(join(output, '序章'), { recursive: true });
+  await writeFile(join(output, '序章', '城门.png'), '作者原有图片');
+  await writeFile(join(output, '序章', '笔记.txt'), '作者原有笔记');
+
+  const okReport = value(
+    await app.execute({
+      method: 'exportFiles',
+      input: {
+        workId: work.id,
+        directory: output,
+        target: { kind: 'document', documentId: chapter.id, format: 'markdown' }
+      }
+    })
+  );
+  expect(okReport.failure).toBeNull();
+  expect(okReport.paths).toEqual([join(output, '序章 (2).md')]);
+  expect(await readFile(join(output, '序章', '城门.png'), 'utf8')).toBe('作者原有图片');
+  expect(await readFile(join(output, '序章', '笔记.txt'), 'utf8')).toBe('作者原有笔记');
+  expect(await readFile(join(output, '序章 (2)', '城门.png'))).toEqual(Buffer.from([137, 80, 78, 71, 9, 8, 7]));
+
+  // 删除作品内图片源文件使导出中途复制失败，清理只能移除本次新建路径，不能触碰已有目录。
+  const located = value(
+    await app.execute({ method: 'locateFile', input: { workId: work.id, entryId: image.id, trashed: false } })
+  );
+  await rm(located.path);
+  const failReport = value(
+    await app.execute({
+      method: 'exportFiles',
+      input: {
+        workId: work.id,
+        directory: output,
+        target: { kind: 'document', documentId: chapter.id, format: 'markdown' }
+      }
+    })
+  );
+  expect(failReport.failure).not.toBeNull();
+  expect(await readFile(join(output, '序章', '城门.png'), 'utf8')).toBe('作者原有图片');
+  expect(await readFile(join(output, '序章', '笔记.txt'), 'utf8')).toBe('作者原有笔记');
+  expect((await readdir(output)).sort()).toEqual(['序章', '序章 (2)', '序章 (2).md']);
+});

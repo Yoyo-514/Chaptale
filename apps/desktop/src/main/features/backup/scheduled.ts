@@ -17,8 +17,9 @@ import type { CloudSyncService } from '../cloud-sync/service';
 import { syncBackupAccount, type BackupReceipts } from './cloud';
 import { assertBackupDirectory, AUTO_BACKUP_LIMIT, packageValue, saveLocalBackup, scanLocalBackups } from './local';
 
+type LocalBackupRecord = { name: string; sourceModifiedAt: number; packageModifiedAt: number };
 type BackupProgress = {
-  local?: { directory: string; at: number };
+  local?: { directory: string; at: number; works?: Record<string, LocalBackupRecord> };
   uploaded?: Record<string, BackupReceipts>;
 };
 
@@ -30,6 +31,7 @@ type ScheduledWorkBackupOptions = {
   device: () => Promise<BackupDevice>;
   onChange: () => void;
   onFailure: (failure: ScheduledBackupFailure) => void;
+  removeFile?: (path: string) => Promise<void>;
 };
 
 const failureMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -56,7 +58,11 @@ export class ScheduledWorkBackups {
   private ready = false;
   private closing = false;
 
-  constructor(private readonly options: ScheduledWorkBackupOptions) {}
+  private readonly removeFile: (path: string) => Promise<void>;
+
+  constructor(private readonly options: ScheduledWorkBackupOptions) {
+    this.removeFile = options.removeFile ?? (file => rm(file, { force: true }));
+  }
 
   async getState(): Promise<ScheduledBackupState> {
     const settings = await this.options.settings.readScheduledBackup();
@@ -162,25 +168,47 @@ export class ScheduledWorkBackups {
     for (const receipts of Object.values(progress.uploaded ?? {})) {
       for (const { name } of Object.values(receipts)) scan.names.add(name.toLowerCase());
     }
-    const changedDirectory = progress.local && progress.local.directory !== directory;
+    const changedDirectory = Boolean(progress.local && progress.local.directory !== directory);
+    const localWorks: Record<string, LocalBackupRecord> = changedDirectory ? {} : { ...progress.local?.works };
     const sources = packageValue(await this.options.creation.request('listWorkBackupSources', {}));
     const newest = new Map<string, string>();
     let localFailure: string | undefined;
+    let progressChanged = false;
     for (const { workId, modifiedAt } of sources) {
       const backups = scan.byWork.get(workId) ?? [];
-      if (changedDirectory || !backups[0] || backups[0].modifiedAt < modifiedAt) {
+      const recorded = localWorks[workId];
+      // 最新包与已记进度一致时，以快照前采样的源时间判断是否漏过导出期间的新保存。
+      const coveredAt =
+        backups[0] && recorded?.name === backups[0].name && recorded.packageModifiedAt === backups[0].modifiedAt
+          ? recorded.sourceModifiedAt
+          : backups[0]?.modifiedAt;
+      if (changedDirectory || coveredAt === undefined || coveredAt < modifiedAt) {
         try {
-          backups.unshift(await saveLocalBackup(this.options.creation, workId, directory, device, scan.names));
+          const created = await saveLocalBackup(this.options.creation, workId, directory, device, scan.names);
+          backups.unshift(created);
           saved++;
-          progress.local = { directory, at: Date.now() };
-          for (const old of backups.slice(AUTO_BACKUP_LIMIT)) await rm(join(directory, old.name), { force: true });
+          localWorks[workId] = {
+            name: created.name,
+            sourceModifiedAt: modifiedAt,
+            packageModifiedAt: created.modifiedAt
+          };
+          progress.local = { directory, at: Date.now(), works: localWorks };
+          progressChanged = true;
+        } catch (error) {
+          localFailure ??= failureMessage(error);
+        }
+      }
+      // 保留规则独立于本轮是否新增包：上次清理失败后，下轮无改动也继续补删超额旧包。
+      for (const old of backups.slice(AUTO_BACKUP_LIMIT)) {
+        try {
+          await this.removeFile(join(directory, old.name));
         } catch (error) {
           localFailure ??= failureMessage(error);
         }
       }
       if (backups[0]) newest.set(workId, backups[0].name);
     }
-    if (saved) {
+    if (progressChanged) {
       await saveProgress();
       this.options.onChange();
     }

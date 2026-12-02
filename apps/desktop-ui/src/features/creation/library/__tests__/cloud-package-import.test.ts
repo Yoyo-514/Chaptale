@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { Work } from '@chaptale/creation/contracts';
 
+import { useNotificationStore } from '@/features/notifications';
+
 import { useCreationStore } from '../../store';
 import { useWorkPackageStore } from '../work-package';
 import WorksLibrary from '../WorksLibrary.vue';
@@ -26,6 +28,11 @@ beforeEach(() => {
       request: async (method: string, input: unknown) => {
         if (method === 'inspectWorkPackage') return inspect(input);
         if (method === 'listWorks') return { ok: true, value: [work] };
+        if (method === 'snapshot')
+          return {
+            ok: true,
+            value: { kind: 'library', cursor: { workId: null, sequence: 0, token: null }, works: [work] }
+          };
         if (method === 'listWorkSnapshots' || method === 'listTrashedWorks') return { ok: true, value: [] };
         throw new Error(`意外作品请求：${method}`);
       }
@@ -105,4 +112,27 @@ it('从本机备份恢复时导入所选的包，导入后备份文件夹里的�
 
   expect(install).toHaveBeenCalledWith('importWorkPackage', expect.objectContaining({ path: local, asCopy: false }));
   expect(discardDownload).not.toHaveBeenCalled();
+});
+
+it('导入提交成功但旧目录移入回收站失败时，保留成功提示并另发清理失败通知', async () => {
+  install.mockResolvedValueOnce({
+    work,
+    files: ['C:/works/w1.before-import-1'],
+    cleanupFailures: [{ path: 'C:/works/w1.before-import-1', message: '目录被占用' }]
+  });
+  await useWorkPackageStore().chooseImport({ path: 'D:/雨夜.chaptale', downloaded: false });
+  await flushPromises();
+
+  const notifications = useNotificationStore();
+  expect(notifications.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: 'success', title: '已导入《雨夜》' }),
+      expect.objectContaining({
+        kind: 'error',
+        title: '已导入《雨夜》，但部分旧文件未能移入回收站',
+        description: expect.stringContaining('C:/works/w1.before-import-1：目录被占用')
+      })
+    ])
+  );
+  expect(useWorkPackageStore().error).toBe('');
 });

@@ -144,10 +144,16 @@ export interface WorkSnapshot {
   workId: string;
   createdAt: number;
 }
-/** files 为被替换下来、待平台移入系统回收站的作品目录。 */
+/** 作品变更已提交后，平台移入系统回收站失败的旧路径。 */
+export interface CleanupFailure {
+  path: string;
+  message: string;
+}
+/** files 为被替换下来、待平台移入系统回收站的作品目录；cleanupFailures 由平台补充清理失败项。 */
 export interface WorkReplacement {
   work: Work;
   files: string[];
+  cleanupFailures?: CleanupFailure[];
 }
 export interface ImportWorkPackageInput {
   commandId: string;

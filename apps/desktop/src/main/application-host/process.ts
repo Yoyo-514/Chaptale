@@ -5,12 +5,16 @@ import { dirname } from 'node:path';
 import type { AgentClient, HostCommands, HostEvent } from '@chaptale/agent-host/protocol';
 import type { ApplicationBootstrapOptions } from '@chaptale/app-host';
 import type { ApplicationPacket, ApplicationRequest } from '@chaptale/app-host/protocol';
-import type { CreationClient, CreationCommands, CreationEvent } from '@chaptale/creation/contracts';
+import type { CleanupFailure, CreationClient, CreationCommands, CreationEvent } from '@chaptale/creation/contracts';
 import { RpcConnection } from '@chaptale/ui/client';
 
 interface Connections {
   agent: RpcConnection<HostCommands, HostEvent>;
   creation: RpcConnection<CreationCommands, CreationEvent>;
+}
+interface DesktopProcessPlatform {
+  fork?: typeof utilityProcess.fork;
+  trashItem?: (file: string) => Promise<void>;
 }
 /** 宿主退出时附带的最近错误输出长度（字符）。 */
 const stderrTailLength = 2000;
@@ -20,6 +24,8 @@ export class DesktopApplicationProcess {
   private readonly script: string;
   /** 启动宿主时才取目录：数据目录由作者在界面中确认后才可用。 */
   private readonly resolve: () => Promise<ApplicationBootstrapOptions>;
+  private readonly forkProcess: typeof utilityProcess.fork;
+  private readonly trashItem: (file: string) => Promise<void>;
   private readonly agentListeners = new Set<(event: HostEvent) => void>();
   private readonly creationListeners = new Set<(event: CreationEvent) => void>();
   private readonly ready = new Set<() => void>();
@@ -29,9 +35,11 @@ export class DesktopApplicationProcess {
   private exited?: Promise<void>;
   private disposed = false;
 
-  constructor(script: string, resolve: () => Promise<ApplicationBootstrapOptions>) {
+  constructor(script: string, resolve: () => Promise<ApplicationBootstrapOptions>, platform?: DesktopProcessPlatform) {
     this.script = script;
     this.resolve = resolve;
+    this.forkProcess = platform?.fork ?? utilityProcess.fork;
+    this.trashItem = platform?.trashItem ?? (file => shell.trashItem(file));
   }
 
   readonly agent: AgentClient = {
@@ -39,13 +47,15 @@ export class DesktopApplicationProcess {
       const output = await (await this.connect()).agent.request(method, input);
       // 宿主进程不能使用 shell；删除会话时由主进程把宿主解析出的历史文件移入回收站。
       if (method === 'deleteSessions')
-        for (const file of (output as { files: string[] }).files) await shell.trashItem(file);
-      // 覆盖导入与恢复换下的作品目录、永久删除的作品及其会话目录，同样由主进程移入回收站。
-      if (method === 'importWorkPackage' || method === 'restoreWorkSnapshot' || method === 'purgeWork')
-        for (const file of (output as { files: string[] }).files) await shell.trashItem(file);
+        for (const file of (output as { files: string[] }).files) await this.trashItem(file);
+      // 覆盖导入、恢复与永久清空已在宿主提交，逐项移入回收站，不因清理失败抹掉业务回执。
+      if (method === 'importWorkPackage' || method === 'restoreWorkSnapshot' || method === 'purgeWork') {
+        const cleanupFailures = await this.trashFiles((output as { files: string[] }).files);
+        if (cleanupFailures.length) return { ...(output as object), cleanupFailures } as typeof output;
+      }
       if (method === 'removeSkill') {
         for (const file of (output as { files: string[] }).files) {
-          await shell.trashItem(file);
+          await this.trashItem(file);
           await rm(dirname(file), { recursive: true, force: true });
         }
       }
@@ -92,7 +102,20 @@ export class DesktopApplicationProcess {
     return this.connection;
   }
 
+  private async trashFiles(files: readonly string[]): Promise<CleanupFailure[]> {
+    const failures: CleanupFailure[] = [];
+    for (const file of files) {
+      try {
+        await this.trashItem(file);
+      } catch (error) {
+        failures.push({ path: file, message: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return failures;
+  }
+
   private spawn(options: ApplicationBootstrapOptions): Promise<Connections> {
+    if (this.disposed) throw new Error('应用宿主已关闭');
     const allowed = new Set([
       'path',
       'pathext',
@@ -107,7 +130,7 @@ export class DesktopApplicationProcess {
       'appdata'
     ]);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.has(key.toLowerCase())));
-    const child = utilityProcess.fork(this.script, [JSON.stringify(options)], {
+    const child = this.forkProcess(this.script, [JSON.stringify(options)], {
       serviceName: 'Chaptale Application',
       env,
       stdio: 'pipe'

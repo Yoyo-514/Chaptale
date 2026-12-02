@@ -503,3 +503,45 @@ it('作品包的压缩内容被截断或改动时拒绝导入，不留展开目�
   }
   expect(ok(target.executeAuthor({ method: 'listWorks', input: {} }))).toEqual([]);
 });
+
+it('作品包元数据中的作品 ID 越界或缺少字段时在文件操作前拒绝，相邻目录原样保留', async () => {
+  const { app, work } = await source();
+  const rootDir = await temp();
+  const target = await open(rootDir);
+  const adjacent = join(rootDir, 'escaped.importing');
+  await mkdir(adjacent);
+  await writeFile(join(adjacent, 'keep.txt'), '原样保留');
+
+  for (const broken of [
+    JSON.stringify({ ...work, id: '../escaped' }),
+    JSON.stringify({ ...work, id: 'a/b' }),
+    JSON.stringify({ ...work, kind: 'unknown' }),
+    'not-json'
+  ]) {
+    const path = await exportPackage(app, work.id);
+    const database = new Database(path);
+    database.prepare('UPDATE package_meta SET work = ?').run(broken);
+    database.close();
+    expect(await target.execute({ method: 'inspectWorkPackage', input: { path } })).toMatchObject({ ok: false });
+    expect(await importPackage(target, path)).toMatchObject({ ok: false });
+  }
+  expect(await readFile(join(adjacent, 'keep.txt'), 'utf8')).toBe('原样保留');
+  expect(readdirSync(join(rootDir, 'works'))).toEqual([]);
+});
+
+it('手动导出不触碰目标旁的同名占位文件，并发导出互不干扰', async () => {
+  const { app, work } = await source();
+  const dir = await temp();
+  const target = join(dir, '长夜行.chaptale');
+  await writeFile(`${target}.content`, '作者自己的 content 文件');
+  await writeFile(`${target}.partial`, '作者自己的 partial 文件');
+
+  const results = await Promise.all([
+    app.execute({ method: 'exportWorkPackage', input: { workId: work.id, path: target } }),
+    app.execute({ method: 'exportWorkPackage', input: { workId: work.id, path: target } })
+  ]);
+  for (const result of results) expect(result).toMatchObject({ ok: true });
+  expect(await readFile(`${target}.content`, 'utf8')).toBe('作者自己的 content 文件');
+  expect(await readFile(`${target}.partial`, 'utf8')).toBe('作者自己的 partial 文件');
+  expect(readdirSync(dir).filter(name => name.startsWith('.chaptale-export-'))).toEqual([]);
+});

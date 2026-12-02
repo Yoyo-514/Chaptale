@@ -3,6 +3,7 @@ import { onScopeDispose, ref, watch } from 'vue';
 
 import type { TrashedWork } from '@chaptale/creation/contracts';
 
+import { useNotificationStore } from '@/features/notifications';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
 import { requestCreation } from '../request';
@@ -43,8 +44,12 @@ export const useWorkTrashStore = defineStore('creation-work-trash', () => {
   }
   async function purge(workId: string) {
     // 宿主关闭并移走该作品的会话历史，平台把作品与会话目录移入回收站。
-    await getDesktopApi().agentHost.request('purgeWork', { commandId: crypto.randomUUID(), workId });
+    const result = await getDesktopApi().agentHost.request('purgeWork', { commandId: crypto.randomUUID(), workId });
     await refresh();
+    if (result.cleanupFailures?.length) {
+      const detail = result.cleanupFailures.map(item => `${item.path}：${item.message}`).join('\n');
+      useNotificationStore().error('作品已永久删除，但部分旧文件未能移入回收站', detail);
+    }
   }
 
   return { works, open, error, refresh, impact, restore, purge };

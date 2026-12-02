@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 import type { Work, WorkPackageExport } from '@chaptale/creation/contracts';
@@ -78,7 +78,7 @@ function archiveFiles(database: Database.Database, root: string): void {
 }
 
 /**
- * 先在目标旁写出内容库：作品库的一致快照，加上会话历史、作品技能与资料文件；
+ * 先在目标同卷独占临时目录里写出内容库：作品库的一致快照，加上会话历史、作品技能与资料文件；
  * 再压缩成作品包换上目标路径。压缩只读内容库，期间作品继续编辑不影响这次导出。返回包里的会话数。
  */
 export async function exportWorkPackage(
@@ -87,11 +87,10 @@ export async function exportWorkPackage(
   work: Work,
   file: string
 ): Promise<WorkPackageExport> {
-  const content = `${file}.content`;
-  const partial = `${file}.partial`;
+  const staging = mkdtempSync(path.join(path.dirname(file), '.chaptale-export-'));
+  const content = path.join(staging, 'content.sqlite');
+  const partial = path.join(staging, 'package.chaptale');
   try {
-    rmSync(content, { force: true });
-    rmSync(partial, { force: true });
     database.prepare('VACUUM INTO ?').run(content);
     const { histories, skills, files } = packageDirectories(rootDir, work.id);
     const target = new Database(content);
@@ -111,7 +110,6 @@ export async function exportWorkPackage(
     renameSync(partial, file);
     return { sessions };
   } finally {
-    rmSync(content, { force: true });
-    rmSync(partial, { force: true });
+    rmSync(staging, { recursive: true, force: true });
   }
 }
