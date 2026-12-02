@@ -60,6 +60,14 @@ export class DraftConflictError extends Error {
   }
 }
 
+/** 同一命令号被用于不同操作或参数。 */
+export class CommandConflictError extends Error {
+  constructor() {
+    super('同一命令不能用于不同操作或参数');
+    this.name = 'CommandConflictError';
+  }
+}
+
 /** 回收站中的条目对读取和修改不可见，报错说明原因。 */
 export function assertNotTrashed(work: WorkRepository, entryId: string): void {
   if (work.isTrashed(entryId)) throw new Error('条目在回收站中');

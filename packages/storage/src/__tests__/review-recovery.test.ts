@@ -79,3 +79,216 @@ it('作品提交失败后重启只保留候选，不恢复尚未执行的接受�
     fault.close();
   }
 });
+
+it('审阅命令号冲突不会留下阻塞恢复的意图，重启后两部作品都可继续审阅', async () => {
+  const fixture = await application();
+  const { app, work, propose } = fixture;
+  const secondWork = value(
+    app.executeAuthor({ method: 'createWork', input: { commandId: randomUUID(), title: '第二部', kind: 'novel' } })
+  );
+  const secondDoc = value(
+    app.executeAuthor({
+      method: 'createEntry',
+      input: {
+        commandId: randomUUID(),
+        workId: secondWork.id,
+        parentId: null,
+        section: 'manuscript',
+        kind: 'document',
+        title: '第一章',
+        format: 'txt',
+        content: '旧雪。'
+      }
+    })
+  );
+  const secondProposed = value(
+    app.executeAgent(
+      { sessionId: 'session-b', mode: 'review' },
+      {
+        method: 'writeDocument',
+        input: {
+          commandId: randomUUID(),
+          workId: secondWork.id,
+          documentId: secondDoc.id,
+          expectedRevisionId: secondDoc.revisionId,
+          title: secondDoc.title,
+          format: 'txt',
+          content: '新雪。'
+        }
+      }
+    )
+  );
+  if (secondProposed.kind !== 'pending') throw new Error('预期生成待接受修改');
+
+  const changeA = propose('将军出征。\n公主远行。');
+  const viewA = value(app.executeAuthor({ method: 'readReview', input: { changeId: changeA.id } }));
+  const reusedCommandId = randomUUID();
+  value(
+    app.executeAuthor({
+      method: 'decideReview',
+      input: { commandId: reusedCommandId, ...target(viewA), decision: 'accept' }
+    })
+  );
+
+  const nextDoc = fixture.read();
+  const changeB = value(
+    app.executeAgent(fixture.context, {
+      method: 'writeDocument',
+      input: {
+        commandId: randomUUID(),
+        workId: work.id,
+        documentId: nextDoc.id,
+        expectedRevisionId: nextDoc.revisionId,
+        title: nextDoc.title,
+        format: 'txt',
+        content: '将军凯旋。\n公主远行。'
+      }
+    })
+  );
+  if (changeB.kind !== 'pending') throw new Error('预期生成待接受修改');
+  const viewB = value(app.executeAuthor({ method: 'readReview', input: { changeId: changeB.change.id } }));
+
+  // 单项审阅复用命令号 K 接受候选 B：立即报冲突，且不得留下脏意图。
+  expect(
+    app.executeAuthor({
+      method: 'decideReview',
+      input: { commandId: reusedCommandId, ...target(viewB), decision: 'accept' }
+    })
+  ).toMatchObject({ ok: false, error: { message: '同一命令不能用于不同操作或参数' } });
+
+  // 批量审阅复用同一命令号 K 同样立即报冲突，且不阻塞后续操作。
+  expect(
+    app.executeAuthor({
+      method: 'decidePending',
+      input: {
+        commandId: reusedCommandId,
+        workId: work.id,
+        sessionId: fixture.context.sessionId,
+        targets: [target(viewB)],
+        decision: 'accept'
+      }
+    })
+  ).toMatchObject({ ok: false, error: { message: '同一命令不能用于不同操作或参数' } });
+
+  await fixture.reopen();
+  // 重启后两部作品都能正常列出与处理待审修改。
+  expect(
+    value(
+      fixture.app.executeAuthor({ method: 'listPendingChanges', input: { workId: secondWork.id, sessionId: null } })
+    )
+  ).toHaveLength(1);
+  const viewSecond = value(
+    fixture.app.executeAuthor({ method: 'readReview', input: { changeId: secondProposed.change.id } })
+  );
+  expect(
+    value(
+      fixture.app.executeAuthor({
+        method: 'decideReview',
+        input: { commandId: randomUUID(), ...target(viewSecond), decision: 'accept' }
+      })
+    ).status
+  ).toBe('accepted');
+  expect(
+    value(
+      fixture.app.executeAuthor({
+        method: 'decideReview',
+        input: { commandId: randomUUID(), ...target(viewB), decision: 'accept' }
+      })
+    ).status
+  ).toBe('accepted');
+});
+
+it('恢复阶段隔离遗留的冲突意图，但对真正损坏的回执继续报错', async () => {
+  const fixture = await application();
+  const { app, rootDir, work, propose } = fixture;
+  const secondWork = value(
+    app.executeAuthor({ method: 'createWork', input: { commandId: randomUUID(), title: '另一部', kind: 'novel' } })
+  );
+  const changeA = propose('将军出征。\n公主远行。');
+  const viewA = value(app.executeAuthor({ method: 'readReview', input: { changeId: changeA.id } }));
+  const reusedCommandId = randomUUID();
+  value(
+    app.executeAuthor({
+      method: 'decideReview',
+      input: { commandId: reusedCommandId, ...target(viewA), decision: 'accept' }
+    })
+  );
+
+  const nextDoc = fixture.read();
+  const changeB = value(
+    app.executeAgent(fixture.context, {
+      method: 'writeDocument',
+      input: {
+        commandId: randomUUID(),
+        workId: work.id,
+        documentId: nextDoc.id,
+        expectedRevisionId: nextDoc.revisionId,
+        title: nextDoc.title,
+        format: 'txt',
+        content: '将军凯旋。\n公主远行。'
+      }
+    })
+  );
+  if (changeB.kind !== 'pending') throw new Error('预期生成待接受修改');
+  const viewB = value(app.executeAuthor({ method: 'readReview', input: { changeId: changeB.change.id } }));
+
+  // 注入模拟旧版本遗留的单条与批量冲突意图。
+  const libraryDb = new Database(join(rootDir, 'library.sqlite'));
+  try {
+    libraryDb.prepare('INSERT INTO review_intents (commandId, input) VALUES (?, ?)').run(
+      reusedCommandId,
+      JSON.stringify({
+        input: { commandId: reusedCommandId, ...target(viewB), decision: 'accept' },
+        results: []
+      })
+    );
+    libraryDb.prepare('INSERT INTO review_batch_intents (commandId, input) VALUES (?, ?)').run(
+      reusedCommandId,
+      JSON.stringify({
+        input: {
+          commandId: reusedCommandId,
+          workId: work.id,
+          sessionId: fixture.context.sessionId,
+          targets: [target(viewB)],
+          decision: 'accept'
+        },
+        results: []
+      })
+    );
+  } finally {
+    libraryDb.close();
+  }
+
+  await fixture.reopen();
+  expect(
+    value(
+      fixture.app.executeAuthor({ method: 'listPendingChanges', input: { workId: secondWork.id, sessionId: null } })
+    )
+  ).toEqual([]);
+  expect(
+    value(fixture.app.executeAuthor({ method: 'listPendingChanges', input: { workId: work.id, sessionId: null } }))
+  ).toHaveLength(1);
+
+  // 真正损坏的回执 JSON 不可被静默吞掉。
+  const libDb2 = new Database(join(rootDir, 'library.sqlite'));
+  const workDb = new Database(join(rootDir, 'works', work.id, 'work.sqlite'));
+  try {
+    // 直接损坏已有合法回执 reusedCommandId 的 result 字段，并注入同参数意图触发恢复读取。
+    workDb.prepare('UPDATE command_receipts SET result = ? WHERE commandId = ?').run('{broken-json', reusedCommandId);
+    libDb2.prepare('INSERT INTO review_intents (commandId, input) VALUES (?, ?)').run(
+      reusedCommandId,
+      JSON.stringify({
+        input: { commandId: reusedCommandId, ...target(viewA), decision: 'accept' },
+        results: []
+      })
+    );
+  } finally {
+    libDb2.close();
+    workDb.close();
+  }
+
+  await fixture.reopen();
+  expect(
+    fixture.app.executeAuthor({ method: 'listPendingChanges', input: { workId: work.id, sessionId: null } })
+  ).toMatchObject({ ok: false });
+});

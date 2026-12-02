@@ -540,3 +540,206 @@ it('撤销替换还原正文、事件和核对状态，替换后作者又改过�
   });
   expect(value(app.executeAuthor({ method: 'listSourceReviews', input: { workId } }))).toEqual([]);
 });
+
+it('撤销替换拒绝跨对象或非直接父修订的错配输入，且整批保持原样', () => {
+  const first = entry('第一章', '先生到。');
+  const second = entry('第二章', '先生走。');
+  const master = entry('先生', '', 'resource');
+  const apprentice = entry('学徒', '', 'resource');
+  const recordA = value(
+    app.executeAuthor({
+      method: 'createRecord',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        resourceIds: [master.id],
+        text: '先生在东门。',
+        source: { kind: 'author' },
+        placement: { kind: 'opening' },
+        storyTime: ''
+      }
+    })
+  );
+  const recordB = value(
+    app.executeAuthor({
+      method: 'createRecord',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        resourceIds: [master.id],
+        text: '先生在西门。',
+        source: { kind: 'author' },
+        placement: { kind: 'opening' },
+        storyTime: ''
+      }
+    })
+  );
+  const relationA = value(
+    app.executeAuthor({
+      method: 'createRelation',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        resourceIds: [master.id, apprentice.id],
+        type: '师徒',
+        directed: true,
+        titles: ['先生', '徒弟'],
+        milestones: [
+          { id: null, kind: 'start', source: { kind: 'author' }, placement: { kind: 'opening' }, storyTime: '' }
+        ]
+      }
+    })
+  );
+  const relationB = value(
+    app.executeAuthor({
+      method: 'createRelation',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        resourceIds: [master.id, apprentice.id],
+        type: '同门',
+        directed: false,
+        titles: ['先生', '师弟'],
+        milestones: [
+          { id: null, kind: 'start', source: { kind: 'author' }, placement: { kind: 'opening' }, storyTime: '' }
+        ]
+      }
+    })
+  );
+
+  // 先给第一章保存一次中间修订，用来验证“祖父修订”也不能冒充替换前修订。
+  const firstMid = value(
+    app.executeAuthor({
+      method: 'saveDocument',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        documentId: first.id,
+        expectedRevisionId: first.revisionId,
+        title: first.title,
+        format: 'txt',
+        content: '先生初到。'
+      }
+    })
+  );
+  const replaced = value(
+    app.executeAuthor({
+      method: 'replaceText',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        pattern: '先生',
+        regexp: false,
+        caseSensitive: false,
+        wholeWord: false,
+        replacement: '师傅',
+        targets: value(search('先生')).targets,
+        excluded: []
+      }
+    })
+  );
+  const read = (documentId: string) =>
+    value(app.executeAuthor({ method: 'readDocument', input: { workId, documentId } }));
+  const firstAfter = read(first.id);
+  const secondAfter = read(second.id);
+  const revisionsOf = (documentId: string) =>
+    value(app.executeAuthor({ method: 'listRevisions', input: { workId, documentId } }));
+  const firstRevCount = revisionsOf(first.id).length;
+  const secondRevCount = revisionsOf(second.id).length;
+  const entryRevA = replaced.revisions.find(item => item.kind === 'entry' && item.id === first.id)!;
+  const entryRevB = replaced.revisions.find(item => item.kind === 'entry' && item.id === second.id)!;
+  const recordRevA = replaced.revisions.find(item => item.kind === 'record' && item.id === recordA.id)!;
+  const recordRevB = replaced.revisions.find(item => item.kind === 'record' && item.id === recordB.id)!;
+  const relationRevA = replaced.revisions.find(item => item.kind === 'relation' && item.id === relationA.id)!;
+  const relationRevB = replaced.revisions.find(item => item.kind === 'relation' && item.id === relationB.id)!;
+
+  // 1) 正文跨章节错配：同批前面放合法项，错配应导致整批回滚，A 与 B 正文及修订数不变。
+  expect(
+    app.executeAuthor({
+      method: 'undoReplaceText',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        revisions: [
+          entryRevB,
+          { kind: 'entry', id: first.id, revisionId: firstAfter.revisionId, previousRevisionId: second.revisionId }
+        ]
+      }
+    })
+  ).toMatchObject({ ok: false, error: { message: '撤销替换的修订记录无效或不匹配' } });
+  expect(read(first.id)).toMatchObject({ content: '师傅初到。', revisionId: firstAfter.revisionId });
+  expect(read(second.id)).toMatchObject({ content: '师傅走。', revisionId: secondAfter.revisionId });
+  expect(revisionsOf(first.id)).toHaveLength(firstRevCount);
+  expect(revisionsOf(second.id)).toHaveLength(secondRevCount);
+
+  // 2) 同章节但非直接父修订（传入祖父修订 first.revisionId，而直接父修订是 firstMid.revisionId）。
+  expect(entryRevA.previousRevisionId).toBe(firstMid.revisionId);
+  expect(
+    app.executeAuthor({
+      method: 'undoReplaceText',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        revisions: [
+          { kind: 'entry', id: first.id, revisionId: firstAfter.revisionId, previousRevisionId: first.revisionId }
+        ]
+      }
+    })
+  ).toMatchObject({ ok: false, error: { message: '撤销替换的修订记录无效或不匹配' } });
+
+  // 3) 事件跨对象错配。
+  expect(
+    app.executeAuthor({
+      method: 'undoReplaceText',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        revisions: [
+          {
+            kind: 'record',
+            id: recordA.id,
+            revisionId: recordRevA.revisionId,
+            previousRevisionId: recordRevB.previousRevisionId
+          }
+        ]
+      }
+    })
+  ).toMatchObject({ ok: false, error: { message: '撤销替换的修订记录无效或不匹配' } });
+
+  // 4) 关系跨对象错配。
+  expect(
+    app.executeAuthor({
+      method: 'undoReplaceText',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        revisions: [
+          {
+            kind: 'relation',
+            id: relationA.id,
+            revisionId: relationRevA.revisionId,
+            previousRevisionId: relationRevB.previousRevisionId
+          }
+        ]
+      }
+    })
+  ).toMatchObject({ ok: false, error: { message: '撤销替换的修订记录无效或不匹配' } });
+
+  // 5) 正常撤销替换仍能成功，并为每篇文稿生成一条新修订。
+  expect(
+    value(
+      app.executeAuthor({
+        method: 'undoReplaceText',
+        input: { commandId: randomUUID(), workId, revisions: replaced.revisions }
+      })
+    )
+  ).toEqual({ count: replaced.revisions.length, skipped: [] });
+  expect(read(first.id).content).toBe('先生初到。');
+  expect(read(second.id).content).toBe('先生走。');
+  expect(revisionsOf(first.id)).toHaveLength(firstRevCount + 1);
+  expect(revisionsOf(second.id)).toHaveLength(secondRevCount + 1);
+  const snap = value(app.executeAuthor({ method: 'snapshot', input: { workId } }));
+  if (snap.kind !== 'work') throw new Error('预期作品快照');
+  expect(snap.records.find(item => item.id === recordA.id)?.text).toBe('先生在东门。');
+  expect(snap.relations.find(item => item.id === relationA.id)?.titles).toEqual(['先生', '徒弟']);
+});

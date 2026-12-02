@@ -143,6 +143,17 @@ export function undoReplaceText(repository: CreationRepository, input: UndoRepla
         report.skipped.push(id);
         continue;
       }
+      const current = work.getRevision(revisionId);
+      const previous = work.getRevision(previousRevisionId);
+      if (
+        !current ||
+        !previous ||
+        current.entryId !== id ||
+        previous.entryId !== id ||
+        current.parentRevisionId !== previousRevisionId ||
+        previous.snapshot.content === null
+      )
+        throw new Error('撤销替换的修订记录无效或不匹配');
       saveDocument(work, {
         commandId: input.commandId,
         workId: input.workId,
@@ -150,7 +161,7 @@ export function undoReplaceText(repository: CreationRepository, input: UndoRepla
         expectedRevisionId: revisionId,
         title: document.title,
         format: document.format,
-        content: work.getRevision(previousRevisionId)!.snapshot.content!
+        content: previous.snapshot.content
       });
     } else if (kind === 'record') {
       const base = work.getRecord(id);
@@ -158,7 +169,17 @@ export function undoReplaceText(repository: CreationRepository, input: UndoRepla
         report.skipped.push(id);
         continue;
       }
-      const { text, source } = work.getRecordSnapshot(previousRevisionId)!;
+      const current = work.getRecordRevision(revisionId);
+      const previous = work.getRecordRevision(previousRevisionId);
+      if (
+        !current ||
+        !previous ||
+        current.recordId !== id ||
+        previous.recordId !== id ||
+        current.parentRevisionId !== previousRevisionId
+      )
+        throw new Error('撤销替换的修订记录无效或不匹配');
+      const { text, source } = previous.snapshot;
       applyRecordSnapshot(work, { base, candidate: { ...recordSnapshot(base), text, source }, source: 'author' });
     } else {
       const base = work.getRelation(id);
@@ -166,7 +187,17 @@ export function undoReplaceText(repository: CreationRepository, input: UndoRepla
         report.skipped.push(id);
         continue;
       }
-      const { type, titles, milestones } = work.getRelationSnapshot(previousRevisionId)!;
+      const current = work.getRelationRevision(revisionId);
+      const previous = work.getRelationRevision(previousRevisionId);
+      if (
+        !current ||
+        !previous ||
+        current.relationId !== id ||
+        previous.relationId !== id ||
+        current.parentRevisionId !== previousRevisionId
+      )
+        throw new Error('撤销替换的修订记录无效或不匹配');
+      const { type, titles, milestones } = previous.snapshot;
       applyRelationSnapshot(work, {
         base,
         candidate: { ...relationSnapshot(base), type, titles, milestones },

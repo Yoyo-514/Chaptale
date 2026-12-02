@@ -127,6 +127,7 @@ export interface CommandCommit<T> {
 export interface LibraryRepository {
   /** 回调同步执行，内部读写共用本机库事务。 */
   transaction<T>(apply: () => T): T;
+  readReceipt<T>(commandId: string, parameters: readonly unknown[]): T | undefined;
 
   /** 正常作品库中的作品；回收站中的作品不算。 */
   hasWork(workId: string): boolean;
@@ -223,6 +224,8 @@ export interface WorkRepository {
   getRecord(recordId: string): StoryRecord | undefined;
   /** 事件某次修订保存的快照。 */
   getRecordSnapshot(revisionId: string): RecordSnapshot | undefined;
+  /** 事件某次修订的完整记录。 */
+  getRecordRevision(revisionId: string): RecordRevision | undefined;
   /**
    * 写入事件的新修订。新事件或发生位置改变时排到新位置末尾，原位置的后续事件前移；返回写入后的事件。
    */
@@ -238,6 +241,8 @@ export interface WorkRepository {
   getRelation(relationId: string): StoryRelation | undefined;
   /** 关系某次修订保存的快照。 */
   getRelationSnapshot(revisionId: string): RelationSnapshot | undefined;
+  /** 关系某次修订的完整记录。 */
+  getRelationRevision(revisionId: string): RelationRevision | undefined;
   /** 写入关系的新修订，建立／结束按快照整体替换；返回写入后的关系。 */
   saveRelation(snapshot: RelationSnapshot, revision: RelationRevision): StoryRelation;
   /** 单条关系移入回收站，自成一个删除批次。 */

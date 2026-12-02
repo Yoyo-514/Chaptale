@@ -1,5 +1,10 @@
 export { CreationService } from './service.ts';
-export { RevisionConflictError, DraftConflictError, EntryLocationConflictError } from './errors.ts';
+export {
+  CommandConflictError,
+  RevisionConflictError,
+  DraftConflictError,
+  EntryLocationConflictError
+} from './errors.ts';
 export type {
   CreationRepository,
   IndexedSessionFile,

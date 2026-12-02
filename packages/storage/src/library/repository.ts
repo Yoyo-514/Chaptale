@@ -15,6 +15,7 @@ import type {
   WorkbenchState
 } from '@chaptale/creation/contracts';
 
+import { readCommandReceipt } from '../commands.ts';
 import * as reviews from './reviews.ts';
 
 /** 本机库 library.sqlite；作品更新时间由作品库条目派生，经 latestEntryUpdate 读取。 */
@@ -29,6 +30,10 @@ export class SqliteLibraryRepository implements LibraryRepository {
 
   transaction<T>(apply: () => T): T {
     return this.database.transaction(apply)();
+  }
+
+  readReceipt<T>(commandId: string, parameters: readonly unknown[]): T | undefined {
+    return readCommandReceipt<T>(this.database, commandId, parameters);
   }
 
   hasWork(workId: string): boolean {

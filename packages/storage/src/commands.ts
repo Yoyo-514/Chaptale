@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
 
-import type { CommandCommit, CommitEffect, CommitResult } from '@chaptale/creation';
+import { CommandConflictError, type CommandCommit, type CommitEffect, type CommitResult } from '@chaptale/creation';
 import type {
   CreationChanges,
   CreationCursor,
@@ -47,7 +47,7 @@ function receipt(
   const row = database.prepare('SELECT * FROM command_receipts WHERE commandId = ?').get(commandId) as
     | ReceiptRow
     | undefined;
-  if (row && row.requestHash !== commandHash(parameters)) throw new Error('同一命令不能用于不同操作或参数');
+  if (row && row.requestHash !== commandHash(parameters)) throw new CommandConflictError();
   return row;
 }
 

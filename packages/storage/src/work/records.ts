@@ -97,6 +97,16 @@ export function getRecordSnapshot(database: Database.Database, revisionId: strin
   return row && (JSON.parse(row.snapshot) as RecordSnapshot);
 }
 
+export function getRecordRevision(database: Database.Database, revisionId: string): RecordRevision | undefined {
+  const row = database
+    .prepare(
+      'SELECT id, recordId, parentRevisionId, source, snapshot, createdAt FROM story_record_revisions WHERE id = ?'
+    )
+    .get(revisionId) as (Omit<RecordRevision, 'snapshot'> & { snapshot: string }) | undefined;
+  if (!row) return undefined;
+  return { ...row, snapshot: JSON.parse(row.snapshot) as RecordSnapshot };
+}
+
 export function isRecordTrashed(database: Database.Database, recordId: string): boolean {
   return database.prepare('SELECT 1 FROM record_trash WHERE recordId = ?').get(recordId) !== undefined;
 }

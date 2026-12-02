@@ -122,6 +122,16 @@ export function getRelationSnapshot(database: Database.Database, revisionId: str
   return row && (JSON.parse(row.snapshot) as RelationSnapshot);
 }
 
+export function getRelationRevision(database: Database.Database, revisionId: string): RelationRevision | undefined {
+  const row = database
+    .prepare(
+      'SELECT id, relationId, parentRevisionId, source, snapshot, createdAt FROM story_relation_revisions WHERE id = ?'
+    )
+    .get(revisionId) as (Omit<RelationRevision, 'snapshot'> & { snapshot: string }) | undefined;
+  if (!row) return undefined;
+  return { ...row, snapshot: JSON.parse(row.snapshot) as RelationSnapshot };
+}
+
 export function isRelationTrashed(database: Database.Database, relationId: string): boolean {
   return database.prepare('SELECT 1 FROM relation_trash WHERE relationId = ?').get(relationId) !== undefined;
 }

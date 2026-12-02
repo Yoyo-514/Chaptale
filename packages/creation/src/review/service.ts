@@ -13,6 +13,7 @@ import type {
   UpdateRelationReviewInput,
   UpdateReviewInput
 } from '../contracts/index.ts';
+import { CommandConflictError } from '../errors.ts';
 import type { CreationRepository } from '../repository.ts';
 import type { CreationService } from '../service.ts';
 import { draftChapters } from './draft-sources.ts';
@@ -89,6 +90,9 @@ export class ReviewService {
   /** 单项决定；被拒绝的新资料由 rejectTrashed 一并拒绝依赖它的事件与关系。 */
   decide(input: DecideReviewInput): PendingChange {
     this.recover();
+    const parameters = ['decideReview', input] as const;
+    // 在写入恢复意图前校验命令身份，避免冲突命令留下阻塞后续恢复的意图。
+    const existing = this.repository.library.readReceipt<PendingChange>(input.commandId, parameters);
     const change = this.ledger.get(input.changeId);
     const view = this.ledger.view(change);
     const results = this.results.prepare(view, input);
@@ -100,8 +104,10 @@ export class ReviewService {
           change.candidate.resourceIds.includes(dependency.targetId)
         )
           results.push(...this.results.prepare(this.ledger.view(dependency), input));
-    if (input.decision === 'accept') this.repository.library.putReviewIntent({ input, results });
-    const parameters = ['decideReview', input] as const;
+    if (input.decision === 'accept' && existing === undefined) {
+      this.repository.work(change.workId).readReceipt(input.commandId, parameters);
+      this.repository.library.putReviewIntent({ input, results });
+    }
     const result = this.creation.commit(null, input.commandId, parameters, { kind: 'review' }, () => {
       const decided =
         change.target === 'entry'
@@ -176,11 +182,18 @@ export class ReviewService {
   /** 本会话的一部作品一次提交；回执先落作品库，本机进度失败后只补进度。 */
   decidePending(input: DecidePendingInput): { sessionId: string; count: number } {
     this.recover();
+    const parameters = ['decidePending', input] as const;
+    const existing = this.repository.library.readReceipt<{ sessionId: string; count: number }>(
+      input.commandId,
+      parameters
+    );
     const changes = this.ledger.pending(input.workId, input.sessionId);
     const views = changes.map(change => this.ledger.view(change));
     const results = views.flatMap(view => this.results.prepare(view, input));
-    if (input.decision === 'accept') this.repository.library.putReviewBatchIntent({ input, results });
-    const parameters = ['decidePending', input] as const;
+    if (input.decision === 'accept' && existing === undefined) {
+      this.repository.work(input.workId).readReceipt(input.commandId, parameters);
+      this.repository.library.putReviewBatchIntent({ input, results });
+    }
     const result = this.creation.commit(
       null,
       input.commandId,
@@ -278,34 +291,42 @@ export class ReviewService {
     })).length;
   }
 
-  /** 恢复只补齐已有作品回执的进度；未提交的意图清除，不继续执行旧修改。 */
+  /** 恢复只补齐已有作品回执的进度；未提交或已识别为命令号冲突的意图清除，损坏记录照常报错。 */
   private recover(): void {
     for (const { input, results } of this.repository.library.listReviewBatchIntents()) {
       const parameters = ['decidePending', input] as const;
-      if (this.repository.work(input.workId).readReceipt<Entry[]>(input.commandId, parameters))
-        this.creation.commit(
-          null,
-          input.commandId,
-          parameters,
-          { kind: 'reviewBatch', sessionId: input.sessionId, workId: input.workId },
-          () => {
-            for (const target of input.targets) this.ledger.finishAccepted(this.ledger.get(target.changeId));
-            this.results.put(results);
-            return { sessionId: input.sessionId, count: input.targets.length };
-          }
-        );
+      try {
+        if (this.repository.work(input.workId).readReceipt<Entry[]>(input.commandId, parameters))
+          this.creation.commit(
+            null,
+            input.commandId,
+            parameters,
+            { kind: 'reviewBatch', sessionId: input.sessionId, workId: input.workId },
+            () => {
+              for (const target of input.targets) this.ledger.finishAccepted(this.ledger.get(target.changeId));
+              this.results.put(results);
+              return { sessionId: input.sessionId, count: input.targets.length };
+            }
+          );
+      } catch (error) {
+        if (!(error instanceof CommandConflictError)) throw error;
+      }
       this.repository.library.clearReviewBatchIntent(input.commandId);
     }
     for (const { input, results } of this.repository.library.listReviewIntents()) {
       const change = this.ledger.get(input.changeId);
       const parameters = ['decideReview', input] as const;
-      if (this.repository.work(change.workId).readReceipt(input.commandId, parameters))
-        this.creation.commit(null, input.commandId, parameters, { kind: 'review' }, () => {
-          const recovered =
-            change.target === 'entry' ? this.entries.recover(change, input) : this.stories.recover(change);
-          this.results.put(results);
-          return recovered;
-        });
+      try {
+        if (this.repository.work(change.workId).readReceipt(input.commandId, parameters))
+          this.creation.commit(null, input.commandId, parameters, { kind: 'review' }, () => {
+            const recovered =
+              change.target === 'entry' ? this.entries.recover(change, input) : this.stories.recover(change);
+            this.results.put(results);
+            return recovered;
+          });
+      } catch (error) {
+        if (!(error instanceof CommandConflictError)) throw error;
+      }
       this.repository.library.clearReviewIntent(input.commandId);
     }
     this.rejectTrashed(null);

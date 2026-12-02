@@ -160,6 +160,9 @@ export class SqliteWorkRepository implements WorkRepository {
   getRecordSnapshot(revisionId: string): RecordSnapshot | undefined {
     return records.getRecordSnapshot(this.connect(), revisionId);
   }
+  getRecordRevision(revisionId: string): RecordRevision | undefined {
+    return records.getRecordRevision(this.connect(), revisionId);
+  }
   saveRecord(snapshot: RecordSnapshot, revision: RecordRevision): StoryRecord {
     return records.saveRecord(this.connect(), snapshot, revision);
   }
@@ -181,6 +184,9 @@ export class SqliteWorkRepository implements WorkRepository {
   }
   getRelationSnapshot(revisionId: string): RelationSnapshot | undefined {
     return relations.getRelationSnapshot(this.connect(), revisionId);
+  }
+  getRelationRevision(revisionId: string): RelationRevision | undefined {
+    return relations.getRelationRevision(this.connect(), revisionId);
   }
   saveRelation(snapshot: RelationSnapshot, revision: RelationRevision): StoryRelation {
     return relations.saveRelation(this.connect(), snapshot, revision);
