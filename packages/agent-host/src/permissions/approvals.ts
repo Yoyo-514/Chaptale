@@ -18,10 +18,7 @@ export interface PendingApprovalEntry {
  * 调用被取消时请求按拒绝结束；结束后的批准不会再生效。
  */
 export class ToolApprovals {
-  private readonly pending = new Map<
-    string,
-    PendingApprovalEntry & { committing: boolean; finish: (decision: HostToolDecision) => void }
-  >();
+  private readonly pending = new Map<string, PendingApprovalEntry & { finish: (decision: HostToolDecision) => void }>();
   private readonly emit: (change: HostChange) => void;
 
   constructor(emit: (change: HostChange) => void) {
@@ -64,34 +61,16 @@ export class ToolApprovals {
         workId: request.workId ?? null,
         target: request.target,
         mcp: request.mcp,
-        committing: false,
         finish
       });
       this.emit({ kind: 'approval', approval: value });
     });
   }
 
-  has(id: string): boolean {
-    return this.pending.has(id);
-  }
-
   peek(id: string): PendingApprovalEntry | undefined {
     const entry = this.pending.get(id);
     if (!entry) return undefined;
     return { value: entry.value, workId: entry.workId, target: entry.target, mcp: entry.mcp };
-  }
-
-  beginCommit(id: string): PendingApprovalEntry | 'missing' | 'committing' {
-    const entry = this.pending.get(id);
-    if (!entry) return 'missing';
-    if (entry.committing) return 'committing';
-    entry.committing = true;
-    return { value: entry.value, workId: entry.workId, target: entry.target, mcp: entry.mcp };
-  }
-
-  endCommit(id: string): void {
-    const entry = this.pending.get(id);
-    if (entry) entry.committing = false;
   }
 
   finish(id: string, decision: HostToolDecision): boolean {

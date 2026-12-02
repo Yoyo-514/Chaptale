@@ -209,20 +209,16 @@ export class AppSettingsStore {
     });
   }
 
-  /** 已存在完全相同的放行规则或提交前放弃时不写盘；新增时返回新规则 ID。 */
-  addToolPermission(draft: ToolPermissionDraft, options?: { shouldCommit?: () => boolean }): Promise<string | null> {
+  /** 已存在完全相同的放行规则时不重复写入。 */
+  addToolPermission(draft: ToolPermissionDraft): Promise<boolean> {
     const normalized = normalizeToolPermission({ id: randomUUID(), ...draft });
-    return this.update(
-      current => {
-        if (options?.shouldCommit && !options.shouldCommit()) return { result: null };
-        if (current.toolPermissions.some(item => samePermission(item, normalized))) return { result: null };
-        return {
-          next: { ...current, toolPermissions: [...current.toolPermissions, normalized] },
-          result: normalized.id
-        };
-      },
-      options?.shouldCommit ? { shouldCommit: options.shouldCommit, abortedResult: null } : undefined
-    );
+    return this.update(current => {
+      if (current.toolPermissions.some(item => samePermission(item, normalized))) return { result: false };
+      return {
+        next: { ...current, toolPermissions: [...current.toolPermissions, normalized] },
+        result: true
+      };
+    });
   }
 
   revokeToolPermission(id: string): Promise<void> {
@@ -254,19 +250,11 @@ export class AppSettingsStore {
   }
 
   /** 串行执行“基于最新值计算 → 原子落盘 → 更新内存”，避免并发修改互相覆盖。 */
-  private update<T>(
-    mutate: (current: AppSettings) => { next?: AppSettings; result: T },
-    commitCheck?: { shouldCommit: () => boolean; abortedResult: T }
-  ): Promise<T> {
+  private update<T>(mutate: (current: AppSettings) => { next?: AppSettings; result: T }): Promise<T> {
     const operation = this.queue.then(async () => {
-      const previous = this.value;
-      const { next, result } = mutate(previous);
+      const { next, result } = mutate(this.value);
       if (next === undefined) return result;
       await this.writeFileAtomic(next);
-      if (commitCheck && !commitCheck.shouldCommit()) {
-        await this.writeFileAtomic(previous);
-        return commitCheck.abortedResult;
-      }
       this.value = next;
       return result;
     });
