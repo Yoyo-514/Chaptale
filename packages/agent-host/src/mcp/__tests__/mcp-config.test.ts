@@ -168,4 +168,36 @@ describe('MCP 两级配置与字面量校验', () => {
     expect(broken.workErrors.length).toBeGreaterThan(0);
     expect(broken.servers.map(item => item.name)).toEqual(['exa', 'notion', 'shared']);
   });
+
+  it('S10: 同一 mcp.json 内并发修改不同服务时按文件串行，不会互相覆盖', async () => {
+    const agentDir = await makeTempDir();
+    const globalFile = globalMcpConfigFile(agentDir);
+    await saveValidatedMcpConfig(
+      globalFile,
+      'global',
+      JSON.stringify(
+        {
+          mcpServers: {
+            alpha: { url: 'https://alpha.example.com/mcp' },
+            beta: { url: 'https://beta.example.com/mcp' },
+            gamma: { url: 'https://gamma.example.com/mcp' }
+          }
+        },
+        null,
+        2
+      )
+    );
+
+    await Promise.all([
+      patchMcpServerInFile(globalFile, 'global', 'alpha', { enabled: false }),
+      patchMcpServerInFile(globalFile, 'global', 'beta', { exposure: 'direct' }),
+      patchMcpServerInFile(globalFile, 'global', 'gamma', { enabled: false, exposure: 'deferred' })
+    ]);
+
+    const merged = await loadMergedMcpConfig({ agentDir, workId: null, workFilesDir: null });
+    const byName = new Map(merged.servers.map(server => [server.name, server]));
+    expect(byName.get('alpha')).toMatchObject({ enabled: false, exposure: 'codemode' });
+    expect(byName.get('beta')).toMatchObject({ enabled: true, exposure: 'direct' });
+    expect(byName.get('gamma')).toMatchObject({ enabled: false, exposure: 'deferred' });
+  });
 });

@@ -316,3 +316,32 @@ it('检索前补算全部没算的段落并报告段数，停止生成可以中�
   expect(second.hasMore).toBe(false);
   expect([...first.hits, ...second.hits].map(hitId)).toEqual(page.hits.map(hitId));
 });
+
+it('P15: embedding 响应正文中途断流时降级返回关键词命中，主动取消则走取消路径', async () => {
+  await indexed();
+  const question = '谁在守城';
+
+  // 返回 HTTP 200 后在 JSON 正文中途断开：降级返回关键词命中并给出原因，不抛未捕获异常。
+  server.replyWith({ status: 200, partialBody: '{"data":[{"index":0,"embedding":[0.1,', disconnect: true });
+  const fallback = await search({ query: '守城', question });
+  expect(fallback).toMatchObject({
+    hits: [{ kind: 'entry', matchedBy: 'keyword', entry: { entryId: documentId } }],
+    hasMore: false
+  });
+  expect(fallback.notice).toContain('没有做语义检索');
+  expect(fallback.notice).toContain('连接已中断');
+
+  // 响应正文读取途中作者主动取消：保持取消错误，不降级成关键词结果。
+  const stop = new AbortController();
+  const before = server.requests.length;
+  server.replyWith({ status: 200, partialBody: '{"data":[{"index":0,"embedding":[0.1,', hang: true });
+  const pending = call(
+    'work_search',
+    { workId, query: '守城', question, offset: 0, limit: 10 },
+    randomUUID(),
+    stop.signal
+  );
+  await vi.waitFor(() => expect(server.requests).toHaveLength(before + 1));
+  stop.abort();
+  expect((await pending).isError).toBe(true);
+});

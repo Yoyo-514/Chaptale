@@ -12,6 +12,7 @@ import {
   removeManagedSkill,
   resolveSkillReadScopes,
   scanManagedSkills,
+  setWorkSkillEnabled,
   targetsEnabledSkill,
   writeWorkDisabledSkills
 } from '../index.ts';
@@ -188,5 +189,24 @@ describe('skills domain', () => {
       const readEscape = await inspectFsReadTarget('read', { path: linkInSkill }, cwd);
       expect(targetsEnabledSkill(scopes, readEscape?.target)).toBe(false);
     }
+  });
+
+  it('S10: 并发切换同一作品的多个技能开关时按文件串行，不丢失停用状态', async () => {
+    const workSkillsRoot = join(await tempDir(), 'skills');
+
+    const results = await Promise.all([
+      setWorkSkillEnabled(workSkillsRoot, 'one', false),
+      setWorkSkillEnabled(workSkillsRoot, 'two', false),
+      setWorkSkillEnabled(workSkillsRoot, 'three', false)
+    ]);
+    expect(results).toEqual([true, true, true]);
+    expect(await readWorkDisabledSkills(workSkillsRoot)).toEqual(['one', 'three', 'two']);
+
+    const next = await Promise.all([
+      setWorkSkillEnabled(workSkillsRoot, 'one', true),
+      setWorkSkillEnabled(workSkillsRoot, 'four', false)
+    ]);
+    expect(next).toEqual([true, true]);
+    expect(await readWorkDisabledSkills(workSkillsRoot)).toEqual(['four', 'three', 'two']);
   });
 });

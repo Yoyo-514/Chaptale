@@ -48,7 +48,13 @@ export async function embed(
     if (signal?.aborted) throw error;
     throw new EmbeddingRequestError('无法连接检索服务，请检查服务地址和网络', true);
   }
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new EmbeddingRequestError('读取检索服务响应失败，连接已中断', true);
+  }
   if (!response.ok) {
     const detail = failureMessage(text);
     const wait = Number(response.headers.get('retry-after'));
@@ -65,15 +71,42 @@ export async function embed(
   } catch {
     throw new EmbeddingRequestError('检索服务返回的不是 JSON，请确认服务地址指向 OpenAI 兼容接口', false);
   }
-  const items = Array.isArray(data) ? (data as { index?: unknown; embedding?: unknown }[]) : [];
-  const vectors = [...items]
-    .sort((a, b) => Number(a.index) - Number(b.index))
-    .map(item => (Array.isArray(item.embedding) ? Float32Array.from(item.embedding as number[]) : new Float32Array()));
-  const width = vectors[0]?.length ?? 0;
-  if (vectors.length !== input.length || width === 0 || vectors.some(vector => vector.length !== width))
+  if (!Array.isArray(data) || data.length !== input.length) {
     throw new EmbeddingRequestError('检索服务返回的向量与请求的文字对不上', false);
-  if (vectors.some(vector => vector.some(Number.isNaN)))
-    throw new EmbeddingRequestError('检索服务返回的向量里有不是数字的值', false);
+  }
+  // 校验每项 index 严格覆盖 0..input.length-1 且无重复，再按编号归位。
+  const ordered = Array.from<Float32Array | undefined>({ length: input.length });
+  for (const item of data as unknown[]) {
+    if (typeof item !== 'object' || item === null) {
+      throw new EmbeddingRequestError('检索服务返回的向量位置无效或重复', false);
+    }
+    const { index, embedding } = item as { index?: unknown; embedding?: unknown };
+    if (
+      typeof index !== 'number' ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= input.length ||
+      ordered[index] !== undefined
+    ) {
+      throw new EmbeddingRequestError('检索服务返回的向量位置无效或重复', false);
+    }
+    if (!Array.isArray(embedding)) {
+      throw new EmbeddingRequestError('检索服务返回的向量与请求的文字对不上', false);
+    }
+    const vector = new Float32Array(embedding.length);
+    for (let position = 0; position < embedding.length; position++) {
+      const value = embedding[position];
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new EmbeddingRequestError('检索服务返回的向量里有不是数字的值', false);
+      }
+      vector[position] = value;
+    }
+    ordered[index] = vector;
+  }
+  const vectors = ordered as Float32Array[];
+  const width = vectors[0]?.length ?? 0;
+  if (width === 0 || vectors.some(vector => vector.length !== width))
+    throw new EmbeddingRequestError('检索服务返回的向量与请求的文字对不上', false);
   if (dimensions !== null && width !== dimensions)
     throw new EmbeddingRequestError(`检索服务返回 ${width} 维向量，与设置的 ${dimensions} 维不一致`, false);
   return vectors;

@@ -1,7 +1,30 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 
 const workDisabledFileName = '.disabled.json';
+const fileQueues = new Map<string, Promise<void>>();
+
+function queueKey(workSkillsRoot: string): string {
+  const full = resolve(workSkillsRoot, workDisabledFileName);
+  return process.platform === 'win32' ? full.toLowerCase() : full;
+}
+
+/** 按配置文件串行执行读写替换，避免并发开关技能互相覆盖。 */
+function serializeWorkSkillWrite<T>(workSkillsRoot: string, task: () => Promise<T>): Promise<T> {
+  const key = queueKey(workSkillsRoot);
+  const previous = fileQueues.get(key) ?? Promise.resolve();
+  const operation = previous.then(task, task);
+  const settled = operation.then(
+    () => undefined,
+    () => undefined
+  );
+  fileQueues.set(key, settled);
+  void settled.finally(() => {
+    if (fileQueues.get(key) === settled) fileQueues.delete(key);
+  });
+  return operation;
+}
 
 interface WorkDisabledPayload {
   disabled: string[];
@@ -40,22 +63,33 @@ export async function readWorkDisabledSkills(workSkillsRoot: string): Promise<st
   }
 }
 
-export async function writeWorkDisabledSkills(workSkillsRoot: string, names: readonly string[]): Promise<void> {
+async function writeWorkDisabledSkillsUnlocked(workSkillsRoot: string, names: readonly string[]): Promise<void> {
   await mkdir(workSkillsRoot, { recursive: true });
   const normalized = [...new Set(names.map(name => name.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const target = join(workSkillsRoot, workDisabledFileName);
-  const temp = `${target}.tmp`;
-  await writeFile(temp, `${JSON.stringify({ disabled: normalized }, null, 2)}\n`, 'utf8');
-  await rename(temp, target);
+  const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, `${JSON.stringify({ disabled: normalized }, null, 2)}\n`, 'utf8');
+    await rename(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
-export async function setWorkSkillEnabled(workSkillsRoot: string, name: string, enabled: boolean): Promise<boolean> {
+export function writeWorkDisabledSkills(workSkillsRoot: string, names: readonly string[]): Promise<void> {
+  return serializeWorkSkillWrite(workSkillsRoot, () => writeWorkDisabledSkillsUnlocked(workSkillsRoot, names));
+}
+
+export function setWorkSkillEnabled(workSkillsRoot: string, name: string, enabled: boolean): Promise<boolean> {
   const trimmed = name.trim();
-  if (!trimmed) throw new Error('技能名称不能为空');
-  const current = await readWorkDisabledSkills(workSkillsRoot);
-  const set = new Set(current);
-  const changed = enabled ? set.delete(trimmed) : !set.has(trimmed) && Boolean(set.add(trimmed));
-  if (!changed) return false;
-  await writeWorkDisabledSkills(workSkillsRoot, [...set]);
-  return true;
+  if (!trimmed) return Promise.reject(new Error('技能名称不能为空'));
+  return serializeWorkSkillWrite(workSkillsRoot, async () => {
+    const current = await readWorkDisabledSkills(workSkillsRoot);
+    const set = new Set(current);
+    const changed = enabled ? set.delete(trimmed) : !set.has(trimmed) && Boolean(set.add(trimmed));
+    if (!changed) return false;
+    await writeWorkDisabledSkillsUnlocked(workSkillsRoot, [...set]);
+    return true;
+  });
 }

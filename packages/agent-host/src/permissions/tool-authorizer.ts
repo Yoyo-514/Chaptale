@@ -15,8 +15,10 @@ import type { ToolPermissionDraft } from './rules.ts';
 /** 作者记住的放行规则；由本机设置保存。 */
 export interface ToolPermissionStore {
   permissionsFor(sessionId: string, workId: string | null): ToolPermission[];
-  /** 已有相同规则时返回 false。 */
-  addToolPermission(draft: ToolPermissionDraft): Promise<boolean>;
+  /** 新增规则后返回其 ID；已有相同规则或提交前放弃时返回 null。 */
+  addToolPermission(draft: ToolPermissionDraft, options?: { shouldCommit?: () => boolean }): Promise<string | null>;
+  /** 撤销已写入的规则；用于持久化期间调用已取消时回滚。 */
+  revokeToolPermission(id: string): Promise<void>;
 }
 
 export interface ToolAuthorizerOptions {
@@ -84,47 +86,58 @@ export class ToolAuthorizer {
     );
   }
 
-  /** 处理作者对一条授权请求的决定；选择记住时先保存规则，再放行其他已被这条规则覆盖的等待请求。 */
+  /** 处理作者对一条授权请求的决定；选择记住时先保存规则，仍在等待时才生效并放行其他匹配请求。 */
   async approve(input: {
     id: string;
     allow: boolean;
     scope?: ApprovalScope;
     mcpTarget?: McpApprovalRememberTarget;
   }): Promise<void> {
-    const pending = this.approvals.peek(input.id);
-    if (!pending) throw new Error('授权请求已结束，请查看当前状态');
     if (!input.allow) {
-      this.approvals.finish(input.id, { allow: false });
+      if (!this.approvals.finish(input.id, { allow: false })) throw new Error('授权请求已结束，请查看当前状态');
       return;
     }
     const scope = input.scope ?? 'once';
     if (scope === 'once') {
-      this.approvals.finish(input.id, { allow: true });
+      if (!this.approvals.finish(input.id, { allow: true })) throw new Error('授权请求已结束，请查看当前状态');
       return;
     }
-    const remember = pending.value.remember;
-    if (!remember) throw new Error('该调用仅支持单次允许');
-    let ruleScope: ToolPermissionScope = { kind: 'session', sessionId: pending.value.sessionId };
-    if (scope === 'work') {
-      if (!remember.allowWork || !pending.workId || !this.options.workExists(pending.workId)) {
-        throw new Error('当前会话不支持保存作品级授权');
+    const claimed = this.approvals.beginCommit(input.id);
+    if (claimed === 'missing') throw new Error('授权请求已结束，请查看当前状态');
+    if (claimed === 'committing') throw new Error('授权请求正在处理，请稍候');
+    const pending = claimed;
+    try {
+      const remember = pending.value.remember;
+      if (!remember) throw new Error('该调用仅支持单次允许');
+      let ruleScope: ToolPermissionScope = { kind: 'session', sessionId: pending.value.sessionId };
+      if (scope === 'work') {
+        if (!remember.allowWork || !pending.workId || !this.options.workExists(pending.workId)) {
+          throw new Error('当前会话不支持保存作品级授权');
+        }
+        ruleScope = { kind: 'work', workId: pending.workId };
       }
-      ruleScope = { kind: 'work', workId: pending.workId };
+      const addedId = await this.options.rules.addToolPermission(
+        remember.capability === 'fs_read'
+          ? { scope: ruleScope, capability: 'fs_read', path: remember.path, pathKind: remember.pathKind }
+          : {
+              scope: ruleScope,
+              // SAFETY: MCP 的记住选项只由 authorizeMcp 生成，同时带有调用目标。
+              ...mcpServerIdentity(pending.mcp!.server),
+              ...(input.mcpTarget !== 'server' && { toolName: pending.mcp!.toolName })
+            },
+        { shouldCommit: () => this.approvals.has(input.id) }
+      );
+      // 规则写入期间请求被取消或结束：撤销本次新增的规则，不通知界面也不放行其他等待项。
+      if (!this.approvals.has(input.id)) {
+        if (addedId !== null) await this.options.rules.revokeToolPermission(addedId).catch(() => undefined);
+        throw new Error('授权请求已结束，请查看当前状态');
+      }
+      this.approvals.finish(input.id, { allow: true });
+      if (addedId !== null) this.options.onRulesChanged();
+      this.approvals.allowMatching(entry => this.permitted({ ...entry, sessionId: entry.value.sessionId }));
+    } finally {
+      this.approvals.endCommit(input.id);
     }
-    const saved = await this.options.rules.addToolPermission(
-      remember.capability === 'fs_read'
-        ? { scope: ruleScope, capability: 'fs_read', path: remember.path, pathKind: remember.pathKind }
-        : {
-            scope: ruleScope,
-            // SAFETY: MCP 的记住选项只由 authorizeMcp 生成，同时带有调用目标。
-            ...mcpServerIdentity(pending.mcp!.server),
-            ...(input.mcpTarget !== 'server' && { toolName: pending.mcp!.toolName })
-          }
-    );
-    if (saved) this.options.onRulesChanged();
-    const resolved = this.approvals.finish(input.id, { allow: true });
-    this.approvals.allowMatching(entry => this.permitted({ ...entry, sessionId: entry.value.sessionId }));
-    if (!resolved) throw new Error('授权请求已结束，请查看当前状态');
   }
 
   /** 本机会话／作品规则是否已放行这次调用。 */

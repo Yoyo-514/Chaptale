@@ -8,7 +8,10 @@ export interface EmbeddingRequest {
   dimensions: number | undefined;
 }
 
-type Reply = { status: number; body: unknown; headers?: Record<string, string> };
+type Reply =
+  | { status: number; body: unknown; headers?: Record<string, string> }
+  | { status: number; partialBody: string; disconnect: true; headers?: Record<string, string> }
+  | { status: number; partialBody: string; hang: true; headers?: Record<string, string> };
 
 /** 没有指定 dimensions 时返回的向量长度。 */
 export const defaultWidth = 8;
@@ -61,6 +64,26 @@ export async function startEmbeddingServer() {
                 .reverse()
             }
           };
+    if ('disconnect' in reply) {
+      response.writeHead(reply.status, {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(reply.partialBody) + 64),
+        ...reply.headers
+      });
+      response.write(reply.partialBody, () => {
+        response.destroy();
+      });
+      return;
+    }
+    if ('hang' in reply) {
+      response.writeHead(reply.status, {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(reply.partialBody) + 64),
+        ...reply.headers
+      });
+      response.write(reply.partialBody);
+      return;
+    }
     response.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers });
     response.end(typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body));
   });

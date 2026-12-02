@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 
 import { normalizeInstructions, normalizeMode } from '../instructions/instructions.ts';
 import {
@@ -107,6 +107,7 @@ export class AppSettingsStore {
   private readonly file: string;
   private readonly builtin: AgentInstructions;
   private value: AppSettings;
+  private queue: Promise<void> = Promise.resolve();
 
   private constructor(file: string, builtin: AgentInstructions, value: AppSettings) {
     this.file = file;
@@ -132,14 +133,18 @@ export class AppSettingsStore {
     return this.value.disabledGlobalSkills;
   }
 
-  async setGlobalSkillEnabled(name: string, enabled: boolean): Promise<boolean> {
+  setGlobalSkillEnabled(name: string, enabled: boolean): Promise<boolean> {
     const trimmed = name.trim();
-    if (!trimmed) throw new Error('技能名称不能为空');
-    const set = new Set(this.value.disabledGlobalSkills);
-    const changed = enabled ? set.delete(trimmed) : !set.has(trimmed) && Boolean(set.add(trimmed));
-    if (!changed) return false;
-    await this.save({ ...this.value, disabledGlobalSkills: [...set].sort((a, b) => a.localeCompare(b)) });
-    return true;
+    if (!trimmed) return Promise.reject(new Error('技能名称不能为空'));
+    return this.update(current => {
+      const set = new Set(current.disabledGlobalSkills);
+      const changed = enabled ? set.delete(trimmed) : !set.has(trimmed) && Boolean(set.add(trimmed));
+      if (!changed) return { result: false };
+      return {
+        next: { ...current, disabledGlobalSkills: [...set].sort((a, b) => a.localeCompare(b)) },
+        result: true
+      };
+    });
   }
 
   /** 新会话复制的指令：省略名称时为全局默认，否则为同名命名指令。 */
@@ -159,74 +164,128 @@ export class AppSettingsStore {
   }
 
   setDefaultInstructions(entries: AgentInstructions): Promise<void> {
-    return this.save({ ...this.value, defaultInstructions: normalizeInstructions(entries) });
+    const normalized = normalizeInstructions(entries);
+    return this.update(current => ({
+      next: { ...current, defaultInstructions: normalized },
+      result: undefined
+    }));
   }
 
   /** 同名时原位覆盖，否则追加到末尾。 */
   saveNamed(value: NamedInstructions): Promise<void> {
     const named = normalizeNamed(value);
-    const list = this.value.namedInstructions;
-    const namedInstructions = list.some(item => item.name === named.name)
-      ? list.map(item => (item.name === named.name ? named : item))
-      : [...list, named];
-    return this.save({ ...this.value, namedInstructions });
+    return this.update(current => {
+      const list = current.namedInstructions;
+      const namedInstructions = list.some(item => item.name === named.name)
+        ? list.map(item => (item.name === named.name ? named : item))
+        : [...list, named];
+      return { next: { ...current, namedInstructions }, result: undefined };
+    });
   }
 
   deleteNamed(name: string): Promise<void> {
-    const list = this.value.namedInstructions;
-    if (!list.some(item => item.name === name)) throw new Error('命名指令不存在');
-    return this.save({ ...this.value, namedInstructions: list.filter(item => item.name !== name) });
+    return this.update(current => {
+      const list = current.namedInstructions;
+      if (!list.some(item => item.name === name)) throw new Error('命名指令不存在');
+      return { next: { ...current, namedInstructions: list.filter(item => item.name !== name) }, result: undefined };
+    });
   }
 
   setDefaultMode(mode: EditMode): Promise<void> {
-    return this.save({ ...this.value, defaultMode: normalizeMode(mode) });
+    const normalized = normalizeMode(mode);
+    return this.update(current => ({
+      next: { ...current, defaultMode: normalized },
+      result: undefined
+    }));
   }
 
   /** 与已记录的模型相同时不写文件。 */
-  async setLastModel(model: ModelRef): Promise<boolean> {
+  setLastModel(model: ModelRef): Promise<boolean> {
     const next = normalizeModel(model);
-    const last = this.value.lastModel;
-    if (last?.provider === next.provider && last.id === next.id) return false;
-    await this.save({ ...this.value, lastModel: next });
-    return true;
+    return this.update(current => {
+      const last = current.lastModel;
+      if (last?.provider === next.provider && last.id === next.id) return { result: false };
+      return { next: { ...current, lastModel: next }, result: true };
+    });
   }
 
-  /** 已存在完全相同的放行规则时不重复写盘。 */
-  async addToolPermission(draft: ToolPermissionDraft): Promise<boolean> {
+  /** 已存在完全相同的放行规则或提交前放弃时不写盘；新增时返回新规则 ID。 */
+  addToolPermission(draft: ToolPermissionDraft, options?: { shouldCommit?: () => boolean }): Promise<string | null> {
     const normalized = normalizeToolPermission({ id: randomUUID(), ...draft });
-    if (this.value.toolPermissions.some(item => samePermission(item, normalized))) return false;
-    await this.save({ ...this.value, toolPermissions: [...this.value.toolPermissions, normalized] });
-    return true;
+    return this.update(
+      current => {
+        if (options?.shouldCommit && !options.shouldCommit()) return { result: null };
+        if (current.toolPermissions.some(item => samePermission(item, normalized))) return { result: null };
+        return {
+          next: { ...current, toolPermissions: [...current.toolPermissions, normalized] },
+          result: normalized.id
+        };
+      },
+      options?.shouldCommit ? { shouldCommit: options.shouldCommit, abortedResult: null } : undefined
+    );
   }
 
-  async revokeToolPermission(id: string): Promise<void> {
-    const list = this.value.toolPermissions;
-    if (!list.some(item => item.id === id)) throw new Error('授权规则不存在');
-    await this.save({ ...this.value, toolPermissions: list.filter(item => item.id !== id) });
+  revokeToolPermission(id: string): Promise<void> {
+    return this.update(current => {
+      const list = current.toolPermissions;
+      if (!list.some(item => item.id === id)) throw new Error('授权规则不存在');
+      return { next: { ...current, toolPermissions: list.filter(item => item.id !== id) }, result: undefined };
+    });
   }
 
   /** 删除会话时清掉它们的规则。 */
   clearSessionPermissions(sessionIds: Iterable<string>): Promise<boolean> {
-    return this.replacePermissions(withoutPermissions(this.value.toolPermissions, new Set(sessionIds)));
+    const ids = new Set(sessionIds);
+    return this.update(current => this.replacePermissions(current, withoutPermissions(current.toolPermissions, ids)));
   }
 
   /** 永久清空作品时清掉作品规则和它名下会话的规则。 */
   clearWorkPermissions(workId: string, sessionIds: Iterable<string> = []): Promise<boolean> {
-    return this.replacePermissions(withoutPermissions(this.value.toolPermissions, new Set(sessionIds), workId));
+    const ids = new Set(sessionIds);
+    return this.update(current =>
+      this.replacePermissions(current, withoutPermissions(current.toolPermissions, ids, workId))
+    );
   }
 
   /** 没有规则被去掉时不写文件。 */
-  private async replacePermissions(next: ToolPermission[]): Promise<boolean> {
-    if (next.length === this.value.toolPermissions.length) return false;
-    await this.save({ ...this.value, toolPermissions: next });
-    return true;
+  private replacePermissions(current: AppSettings, next: ToolPermission[]): { next?: AppSettings; result: boolean } {
+    if (next.length === current.toolPermissions.length) return { result: false };
+    return { next: { ...current, toolPermissions: next }, result: true };
   }
 
-  /** 先写临时文件再替换，中断时保留上一次完整设置。 */
-  private async save(next: AppSettings): Promise<void> {
-    const temporary = `${this.file}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-    await rename(temporary, this.file);
-    this.value = next;
+  /** 串行执行“基于最新值计算 → 原子落盘 → 更新内存”，避免并发修改互相覆盖。 */
+  private update<T>(
+    mutate: (current: AppSettings) => { next?: AppSettings; result: T },
+    commitCheck?: { shouldCommit: () => boolean; abortedResult: T }
+  ): Promise<T> {
+    const operation = this.queue.then(async () => {
+      const previous = this.value;
+      const { next, result } = mutate(previous);
+      if (next === undefined) return result;
+      await this.writeFileAtomic(next);
+      if (commitCheck && !commitCheck.shouldCommit()) {
+        await this.writeFileAtomic(previous);
+        return commitCheck.abortedResult;
+      }
+      this.value = next;
+      return result;
+    });
+    this.queue = operation.then(
+      () => undefined,
+      () => undefined
+    );
+    return operation;
+  }
+
+  /** 先写独立临时文件再替换，中断时保留上一次完整设置。 */
+  private async writeFileAtomic(next: AppSettings): Promise<void> {
+    const temporary = `${this.file}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+      await rename(temporary, this.file);
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 }

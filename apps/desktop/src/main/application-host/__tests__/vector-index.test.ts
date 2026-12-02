@@ -276,3 +276,36 @@ it('宿主停止时结束正在进行的建立', async () => {
   expect(server.requests).toHaveLength(1);
   expect(events).toEqual([]);
 });
+
+it('S15: 响应包含重复、越界或缺失的 index 时在写入缓存前拒绝', async () => {
+  await save({ dimensions: 4 });
+  chapters(1);
+  const sample = [0.5, 0.5, 0.5, 0.5];
+
+  for (const data of [
+    // 重复 index: 0
+    [
+      { index: 0, embedding: sample },
+      { index: 0, embedding: sample }
+    ],
+    // 越界 index: 2
+    [
+      { index: 0, embedding: sample },
+      { index: 2, embedding: sample }
+    ],
+    // 缺失 index
+    [{ embedding: sample }, { index: 1, embedding: sample }]
+  ]) {
+    server.replyWith({ status: 200, body: { data } });
+    await build();
+    const failed = await finished();
+    expect(failed.indexed).toBe(0);
+    expect(failed.error).toContain('检索服务返回的向量位置无效或重复');
+  }
+
+  // 正常倒序响应仍按 index 归位并成功建立索引。
+  await build();
+  const ok = await finished();
+  expect(ok).toMatchObject({ state: 'ready', total: 2, indexed: 2 });
+  expect(ok.error).toBeUndefined();
+});
