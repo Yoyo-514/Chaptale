@@ -1,5 +1,5 @@
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
@@ -40,8 +40,9 @@ it('全局默认指令只影响之后创建的会话并写入设置文件，会�
 
 it('设置写入失败时不更新内存设置或已有会话', async () => {
   const id = await create();
-  // 临时文件位置被目录占用，之后的设置写入都会失败。
-  await mkdir(`${options.settingsFile}.tmp`);
+  // 目标设置路径被目录占用，无论临时文件名如何，原子替换都会失败。
+  await rm(options.settingsFile, { force: true });
+  await mkdir(options.settingsFile);
   await expect(
     app.execute({ method: 'defaultInstructions', input: { entries: [entry('不能保存', 'system', '内容')] } })
   ).rejects.toThrow();
