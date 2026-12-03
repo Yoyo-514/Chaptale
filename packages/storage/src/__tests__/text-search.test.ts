@@ -236,16 +236,21 @@ it('搜到事件的文字、关系的类型和两端称呼；回收站里的文�
   expect(value(search('徒弟')).relations[0]!.matches).toMatchObject([{ field: 'secondTitle' }]);
 });
 
-it('命中超过上限时只返回前两千处，total 仍是全部命中数', () => {
+it('命中超过上限时只展示前两千处，计数和替换范围仍包含全部命中', () => {
   const first = entry('第一章', Array.from({ length: 1500 }, () => '雪落。').join('\n'));
   const second = entry('第二章', Array.from({ length: 1500 }, () => '雪停。').join('\n'));
-  entry('第三章', '雪化了。');
+  const third = entry('第三章', '雪化了。');
 
   const result = value(search('雪'));
   expect(result).toMatchObject({ total: 3001, documentCount: 3, recordCount: 0, truncated: true });
   expect(result.entries.map(({ entryId, matches }) => [entryId, matches.length])).toEqual([
     [first.id, 1500],
     [second.id, 500]
+  ]);
+  expect(result.targets).toMatchObject([
+    { kind: 'entry', id: first.id },
+    { kind: 'entry', id: second.id },
+    { kind: 'entry', id: third.id }
   ]);
   expect(value(search('雪落'))).toMatchObject({ total: 1500, truncated: false });
 });

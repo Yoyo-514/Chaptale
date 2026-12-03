@@ -6,7 +6,7 @@ import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { CreationApplication } from '@chaptale/creation/application';
-import type { CreationResult, Document } from '@chaptale/creation/contracts';
+import type { CreationResult, Document, TextSearchResult } from '@chaptale/creation/contracts';
 import type { ChaptaleDesktopApi } from '@chaptale/desktop/bridge';
 import { openCreationStorage } from '@chaptale/storage';
 
@@ -88,7 +88,14 @@ beforeEach(async () => {
     ChaptaleDesktopApi['creation'],
     'selectPaths' | 'selectPackageSavePath' | 'fileAction' | 'readFile' | 'pathForFile' | 'addFileData'
   > = {
-    request: (method, input) => author.execute({ method, input: structuredClone(input) }),
+    request: async (method, input) => {
+      const result = await author.execute({ method, input: structuredClone(input) });
+      if (method === 'searchText' && result.ok) {
+        // 保留真实的命中数、截断状态与替换目标，只缩小面板要挂载的命中列表。
+        for (const entry of (result.value as TextSearchResult).entries) entry.matches.splice(1);
+      }
+      return result;
+    },
     subscribe: listener => author.subscribe(listener),
     onDisconnected: () => () => {}
   };
@@ -129,7 +136,7 @@ it('超过 2000 处展示上限时，全部替换会先保存隐藏命中的脏�
     props: { workId, visible: true },
     global: {
       plugins: [pinia],
-      stubs: { AppTooltip: { template: '<slot />' } }
+      stubs: { AppTooltip: { props: ['text'], template: '<slot />' } }
     }
   });
   await wrapper.get('input[aria-label="搜索当前作品"]').setValue('雪');
