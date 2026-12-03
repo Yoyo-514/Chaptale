@@ -14,12 +14,12 @@ Capacitor 壳。界面来自 `apps/mobile-ui`，业务跑在应用进程内的 N
 
 ## 构建
 
-需要 JDK 21、Android SDK（platform 36、build-tools、NDK 27.3.13750724）。在 `android/local.properties` 里写 `sdk.dir`，命令行里给出 `JAVA_HOME`。
+Capacitor 9 最低支持 Android 8.0（API 26）。构建需要 JDK 21、Android SDK Platform 37、Build-Tools 和 NDK 27.3.13750724。在 `android/local.properties` 里写 `sdk.dir`，运行 Gradle 前为当前终端设置 `JAVA_HOME`。
 
 ```sh
 pnpm --filter @chaptale/mobile android:prepare --abi x86_64   # 模拟器；真机用 arm64-v8a
 pnpm --filter @chaptale/mobile android:sync
-cd apps/mobile/android && ./gradlew assembleDebug
+cd apps/mobile/android && sh ./gradlew assembleDebug
 ```
 
 `android:prepare` 做四件事，产物在 `android/app/src/main/jniLibs` 和 `assets/host`：
