@@ -20,6 +20,7 @@ const KNOWN_SERVER_EXTRA_KEYS = new Set([
   'url',
   'headers',
   'oauth',
+  'protocol',
   'description',
   'enabled',
   'timeout',

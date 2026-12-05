@@ -410,6 +410,78 @@ describe('HostMcpService 进程级连接共享、即时断连与 OAuth 2.1 登�
     expect(await slowOutcome).toBeInstanceOf(Error);
   });
 
+  it('按显式协议发现无状态服务，会话可调用工具并收到工具清单变化', async () => {
+    const fx = await setupFixture();
+    const script = join(fx.root, 'stateless-fixture.cjs');
+    await writeFile(
+      script,
+      `
+const readline = require('node:readline');
+const version = '2026-07-28';
+const tool = name => ({ name, inputSchema: { type: 'object' } });
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+let subscription;
+let updated = false;
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'legacy', version: '1' } } });
+    return;
+  }
+  if (params?._meta?.['io.modelcontextprotocol/protocolVersion'] !== version) {
+    send({ id, error: { code: -32602, message: '需要直接使用无状态协议' } });
+    return;
+  }
+  if (method === 'server/discover') {
+    send({ id, result: { supportedVersions: [version], capabilities: { tools: { listChanged: true } } } });
+  } else if (method === 'tools/list') {
+    send({ id, result: { tools: updated ? [tool('refresh'), tool('new_tool')] : [tool('refresh')] } });
+  } else if (method === 'subscriptions/listen') {
+    subscription = { 'io.modelcontextprotocol/subscriptionId': id };
+    send({ method: 'notifications/subscriptions/acknowledged', params: { _meta: subscription, notifications: params.notifications } });
+  } else if (method === 'tools/call' && params.name === 'refresh') {
+    updated = true;
+    send({ id, result: { content: [{ type: 'text', text: '已更新' }] } });
+    if (subscription) send({ method: 'notifications/tools/list_changed', params: { _meta: subscription } });
+  }
+});
+`
+    );
+    await saveValidatedMcpConfig(
+      globalMcpConfigFile(fx.agentDir),
+      'global',
+      JSON.stringify({
+        mcpServers: { stateless: { command: process.execPath, args: [script], protocol: '2026-07-28' } }
+      })
+    );
+    const service = new HostMcpService({
+      agentDir: fx.agentDir,
+      defaultGlobalCwd: fx.globalCwd,
+      resolveWorkFilesDir: () => null
+    });
+    const client = new McpClient({ name: 'session', version: '1.0.0' });
+    cleanups.push(
+      () => service.close(),
+      () => client.close()
+    );
+
+    await client.connect(await service.createSessionTransport(null, 'stateless'));
+    expect((await client.listTools()).map(tool => tool.name)).toEqual(['refresh']);
+    const notifications: unknown[] = [];
+    client.onNotification('notifications/tools/list_changed', params => notifications.push(params));
+    expect((await client.callTool('refresh', {})).content).toEqual([{ type: 'text', text: '已更新' }]);
+    await waitFor(
+      () => notifications.length,
+      count => count === 1
+    );
+    expect((await client.listTools()).map(tool => tool.name)).toEqual(['refresh', 'new_tool']);
+    const snapshot = await waitFor(
+      () => service.getSnapshot(null),
+      value => value.servers[0]?.tools.some(tool => tool.name === 'new_tool') === true
+    );
+    expect(snapshot.servers[0]?.tools.map(tool => tool.name)).toEqual(['refresh', 'new_tool']);
+  });
   it('支持远程 HTTP MCP 的 OAuth 2.1 本机回环回调、手动粘贴重定向地址及登出清理', async () => {
     const fx = await setupFixture();
     const oauthSrv = await startLocalOAuthMcpServer();

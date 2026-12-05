@@ -36,7 +36,7 @@
 `HostApplication` 还装配以下能力，各自的命令与事件见 `/protocol`：
 
 - Skills（`src/skills/`）：全局的在 `<agentDir>/skills/`，作品的在 `works/<workId>/skills/`，同名时由作品级接管这个名称；未归属作品的会话只加载全局级。
-- MCP（`src/mcp/`）：配置在 `<agentDir>/mcp.json` 和 `works/<workId>/mcp.json`，同一服务在进程内共用一条连接，OAuth 凭据在 `<agentDir>/mcp-auth.json`。接入 pi MCP 的注意事项见根目录 `AGENTS.md` 踩坑第 13 条。
+- MCP（`src/mcp/`）：配置在 `<agentDir>/mcp.json` 和 `works/<workId>/mcp.json`，同一服务在进程内共用一条连接，OAuth 凭据在 `<agentDir>/mcp-auth.json`。需要直接使用无状态协议的服务，在对应的 `mcpServers` 条目里填 `"protocol": "2026-07-28"`。接入 pi MCP 的注意事项见根目录 `AGENTS.md` 踩坑第 13 条。
 - 检索（`src/retrieval/`）：embedding 服务的设置保存在 `configDir/embedding.json`，向量索引由 storage 写入作品目录的 `vectors.sqlite`；`work_search` 合并关键词与语义两路结果。
 - 会话压缩（`src/session/compaction.ts`）：沿用 pi 的切分与记录，追加写作向的总结说明，并按中日韩字符占比调整保留量。
 

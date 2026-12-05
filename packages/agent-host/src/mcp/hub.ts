@@ -6,6 +6,7 @@ import {
   JSON_RPC_ERROR_CODES,
   type JsonRpcId,
   type JsonRpcMessage,
+  LATEST_PROTOCOL_VERSION,
   McpAuthRequiredError,
   McpClient,
   McpConnectionClosedError,
@@ -15,6 +16,7 @@ import {
   type McpTransportErrorListener,
   type McpTransportMessageListener,
   type McpTransportSendOptions,
+  STATELESS_PROTOCOL_VERSION,
   StdioTransport,
   StreamableHttpTransport,
   type Tool
@@ -109,7 +111,12 @@ class VirtualSessionMcpTransport implements McpTransport {
     if (!isJsonRpcRequest(message)) return;
 
     if (message.method === 'initialize') {
-      const result = this.initResult ?? (await this.node.ensureConnected());
+      const upstream = this.initResult ?? (await this.node.ensureConnected());
+      // 上游协议由共享客户端处理；会话桥仍使用初始化握手和现有通知。
+      const result =
+        upstream.protocolVersion === STATELESS_PROTOCOL_VERSION
+          ? { ...upstream, protocolVersion: LATEST_PROTOCOL_VERSION }
+          : upstream;
       queueMicrotask(() => {
         if (!this.closed) {
           this.emitMessage({ jsonrpc: '2.0', id: message.id, result });
@@ -359,6 +366,7 @@ export class SharedMcpNode {
   private async connectInternal(gen: number): Promise<InitializeResult> {
     const client = new McpClient({
       ...CLIENT_INFO,
+      protocol: this.config.protocol,
       requestTimeoutMs: this.requestTimeoutMs()
     });
     const transport = this.buildUpstreamTransport();
@@ -436,6 +444,15 @@ export class SharedMcpNode {
         this.onChange();
       });
 
+      const toolsListChanged = init.capabilities.tools?.listChanged;
+      const resourcesListChanged = init.capabilities.resources?.listChanged;
+      if (client.protocolVersion === STATELESS_PROTOCOL_VERSION && (toolsListChanged || resourcesListChanged)) {
+        // 每条上游连接只订阅一次，由 SDK 在关闭客户端时结束订阅。
+        void client
+          .listen({ toolsListChanged, resourcesListChanged })
+          .then(subscription => subscription.closed)
+          .catch(() => {});
+      }
       this.onChange();
       return init;
     } catch (cause) {
