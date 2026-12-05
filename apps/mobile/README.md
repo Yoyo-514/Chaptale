@@ -22,6 +22,8 @@ pnpm --filter @chaptale/mobile android:sync
 cd apps/mobile/android && sh ./gradlew assembleDebug
 ```
 
+升级 Capacitor 后，运行 `android:sync` 并将生成的 `android/capacitor.settings.gradle` 与锁文件一起提交。Gradle 通过这个文件找到 pnpm 安装的 Android 包。
+
 `android:prepare` 做四件事，产物在 `android/app/src/main/jniLibs` 和 `assets/host`：
 
 1. 下载并校验 nodejs-mobile，取出 `libnode.so` 和头文件。
