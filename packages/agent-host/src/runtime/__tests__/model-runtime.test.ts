@@ -4,9 +4,14 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ModelRuntimeProcessInput, ModelRuntimeProcessResult } from './fixtures/model-runtime-process.ts';
+
+const CHILD_TIMEOUT_MS = 30_000;
+const exec = promisify(execFile);
+// 先由 execFile 终止超时的子进程，为退出和断言留出时间。
+vi.setConfig({ testTimeout: CHILD_TIMEOUT_MS + 5_000 });
 
 const modelsConfig = {
   providers: {
@@ -24,8 +29,10 @@ const testModel = { provider: 'chaptale-test', id: 'test-model' };
 
 let root: string;
 let input: ModelRuntimeProcessInput;
+let childExit: Promise<unknown> | undefined;
 
 beforeEach(async () => {
+  childExit = undefined;
   root = await mkdtemp(join(tmpdir(), 'chaptale-model-runtime-'));
   input = {
     configDir: join(root, '配置 目录'),
@@ -40,6 +47,8 @@ afterEach(async () => {
   if (dirname(resolve(root)) !== resolve(tmpdir()) || !basename(root).startsWith('chaptale-model-runtime-')) {
     throw new Error('拒绝清理测试临时目录以外的路径');
   }
+  // execFile 在子进程关闭后回调；超时也等它释放工作目录再清理。
+  await childExit?.catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
@@ -54,13 +63,16 @@ async function writeAuthConfig(value: string | object = authConfig): Promise<voi
 async function run(overrides: Partial<ModelRuntimeProcessInput> = {}): Promise<ModelRuntimeProcessResult> {
   const options = { ...input, ...overrides };
   const fixture = fileURLToPath(new URL('./fixtures/model-runtime-process.ts', import.meta.url));
-  const { stdout } = await promisify(execFile)(process.execPath, [fixture, JSON.stringify(options)], {
+  const completion = exec(process.execPath, [fixture, JSON.stringify(options)], {
     cwd: root,
-    timeout: 30_000,
+    encoding: 'utf8',
+    timeout: CHILD_TIMEOUT_MS,
     // 输出包含 SDK 内置模型目录，保留超出默认的缓冲以覆盖目录随版本增长。
     maxBuffer: 4 * 1024 * 1024,
     windowsHide: true
   });
+  childExit = completion;
+  const { stdout } = await completion;
   return JSON.parse(stdout.trim().split('\n').pop()!) as ModelRuntimeProcessResult;
 }
 
