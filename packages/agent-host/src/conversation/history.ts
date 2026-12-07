@@ -1,7 +1,7 @@
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 
 import type { AgentInstructions, ChatMessage, EditMode, ReadonlyHistory } from '../protocol/index.ts';
-import { type DamagedHistory, readDamagedHistory } from '../session/session-storage.ts';
+import { type DamagedHistory, isWellFormedMessage, readDamagedHistory } from '../session/session-storage.ts';
 import { messageView, type SdkMessage, transcriptView } from './message-view.ts';
 import { sessionRecords } from './session-tree.ts';
 
@@ -22,16 +22,9 @@ function damagedMessages(history: DamagedHistory): { messages: ChatMessage[]; li
   const lines = [...history.damagedLines];
   for (const { line, value } of history.entries) {
     if (value.type !== 'message') continue;
-    // SAFETY: 下面确认 role 与 content 的形状后才交给 messageView；它只读取这些字段及可选的 toolName/isError/stopReason/errorMessage。
-    const message = value.message as SdkMessage | null;
-    const content: unknown = message && 'content' in message ? message.content : undefined;
-    const valid =
-      typeof message?.role === 'string' &&
-      (content === undefined ||
-        typeof content === 'string' ||
-        (Array.isArray(content) && content.every(block => typeof block?.type === 'string')));
-    if (valid) {
-      const view = messageView(message);
+    if (isWellFormedMessage(value.message)) {
+      // SAFETY: isWellFormedMessage 已确认 role 与 content 的形状；messageView 只读取这些字段及可选的 toolName/isError/stopReason/errorMessage。
+      const view = messageView(value.message as SdkMessage);
       // 会话搜索按记录 ID 定位命中的消息。
       if (typeof value.id === 'string') view.entryId = value.id;
       messages.push(view);

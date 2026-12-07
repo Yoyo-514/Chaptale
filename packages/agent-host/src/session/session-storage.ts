@@ -75,15 +75,24 @@ function inspectHistory(bytes: Uint8Array): string {
       (entry.parentId !== null && (typeof entry.parentId !== 'string' || !ids.has(entry.parentId)))
     )
       throw new HostSessionOpenError('recovery-required');
-    if (entry.type === 'message') {
-      const message = entry.message;
-      if (!message || typeof message !== 'object' || !('role' in message) || typeof message.role !== 'string') {
-        throw new HostSessionOpenError('recovery-required');
-      }
-    }
+    if (entry.type === 'message' && !isWellFormedMessage(entry.message))
+      throw new HostSessionOpenError('recovery-required');
     ids.add(entry.id);
   }
   return header.id;
+}
+
+/**
+ * 消息记录的形状：role 是字符串；作者消息和回复必须带正文，其他角色（如压缩总结）可以没有；
+ * 正文是字符串，或每块都标明类型的数组。打开历史的预检和读取损坏历史共用这条规则。
+ */
+export function isWellFormedMessage(message: unknown): boolean {
+  if (!message || typeof message !== 'object' || !('role' in message) || typeof message.role !== 'string') return false;
+  if (!('content' in message)) return message.role !== 'user' && message.role !== 'assistant';
+  const { content } = message;
+  return (
+    typeof content === 'string' || (Array.isArray(content) && content.every(block => typeof block?.type === 'string'))
+  );
 }
 
 /** 先做无写入预检，再交给原生 SDK；不提供历史修复、版本迁移或跨进程锁。 */

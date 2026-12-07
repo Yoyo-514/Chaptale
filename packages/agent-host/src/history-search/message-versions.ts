@@ -33,13 +33,11 @@ export async function readMessageVersions(file: string): Promise<Map<string, His
       if (entry.type === 'message') {
         // 分叉处可能先补写指令或模式；真正标识版本的是随后发出的作者消息。
         if (pending && entry.message.role === 'user') {
-          const message = historyMessage(entry);
-          // 分叉消息无法读取时，保留索引命中，不向界面返回不完整的版本分组。
-          if (!message) return new Map();
           version = {
             ...pending,
             entryId: entry.id,
-            text: message.text,
+            // SAFETY: 打开历史的预检要求作者消息带正文，historyMessage 读得出这条消息。
+            text: historyMessage(entry)!.text,
             current: current.has(entry.id)
           };
           pending = undefined;

@@ -95,7 +95,16 @@ describe('严格会话打开', () => {
     { name: '非对象条目', change: (text: string) => text + 'null\n' },
     { name: '重复条目 ID', change: (text: string) => text + text.trimEnd().split('\n').at(-1) + '\n' },
     { name: '断开的父条目', change: (text: string) => mutateEntry(text, 1, { parentId: 'missing-parent' }) },
-    { name: '无效消息', change: (text: string) => mutateEntry(text, 1, { message: null }) }
+    { name: '无效消息', change: (text: string) => mutateEntry(text, 1, { message: null }) },
+    {
+      name: '作者消息缺少正文',
+      change: (text: string) => mutateEntry(text, 1, { message: { role: 'user', timestamp: 1 } })
+    },
+    {
+      name: '正文格式无效',
+      change: (text: string) =>
+        mutateEntry(text, 1, { message: { role: 'user', content: [{ text: '无类型' }], timestamp: 1 } })
+    }
   ])('拒绝 $name 并完整保留原文件', async ({ change }) => {
     const file = createHistory().getSessionFile()!;
     await writeFile(file, change(await readFile(file, 'utf8')));

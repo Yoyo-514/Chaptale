@@ -65,6 +65,23 @@ it('损坏的 JSONL 只读打开，标出坏行位置并显示可解析的消息
   expect(await readFile(input.file, 'utf8')).toBe(damaged);
 });
 
+it('作者消息缺少正文时按损坏历史只读打开，标出这一行，原件保持不变', async () => {
+  const input = history(['第一段', '第二段']);
+  const lines = (await readFile(input.file, 'utf8')).trimEnd().split('\n');
+  const index = lines.findIndex(line => line.includes('第二段'));
+  const record = JSON.parse(lines[index]!);
+  delete record.message.content;
+  lines[index] = JSON.stringify(record);
+  const damaged = `${lines.join('\n')}\n`;
+  await writeFile(input.file, damaged, 'utf8');
+  const id = await open(input);
+  expect(view(id)).toMatchObject({
+    readonly: { reason: 'damaged', lines: [index + 1] },
+    messages: [{ text: '第一段' }]
+  });
+  expect(await readFile(input.file, 'utf8')).toBe(damaged);
+});
+
 it('无效的指令记录按损坏历史只读打开', async () => {
   const id = await open(history(['记录无效'], { entries: [entry('空', 'system', ' ')], mode: 'review' }));
   expect(view(id).readonly).toMatchObject({ reason: 'damaged', lines: [] });
