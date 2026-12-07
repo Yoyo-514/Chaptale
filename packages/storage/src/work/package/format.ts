@@ -171,33 +171,13 @@ function parseWork(raw: string): Work {
   };
 }
 
-function parseSummary(raw: string): WorkPackageSummary {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    throw new Error('作品包元数据已损坏', { cause: error });
-  }
-  const summary = parsed as Record<string, unknown> | null;
-  if (
-    !summary ||
-    typeof summary !== 'object' ||
-    typeof summary.manuscripts !== 'number' ||
-    typeof summary.resources !== 'number' ||
-    typeof summary.images !== 'number'
-  ) {
-    throw new Error('作品包内容无效：条目统计不合法');
-  }
-  return { manuscripts: summary.manuscripts, resources: summary.resources, images: summary.images };
-}
-
 /** 读取包里的作品信息与条目数。 */
 export function readWorkPackage(file: string): Omit<WorkPackageInfo, 'exists'> {
   const database = new Database(file, { readonly: true, fileMustExist: true });
   try {
     const meta = readMeta(database);
     const work = parseWork(meta.work);
-    const summary = meta.summary === undefined ? summarize(database) : parseSummary(meta.summary);
+    const summary = meta.summary === undefined ? summarize(database) : (JSON.parse(meta.summary) as WorkPackageSummary);
     return { work, summary };
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'SQLITE_NOTADB')
