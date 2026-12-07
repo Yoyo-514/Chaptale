@@ -34,12 +34,7 @@ export function messageHits(messages: readonly ChatMessage[], terms: readonly st
 
 /** 作者消息依赖选区原文才覆盖全部关键词：正文未覆盖全部词且存在选区。只对命中的消息调用。 */
 export function hitInSelection(message: ChatMessage, terms: readonly string[]): boolean {
-  return (
-    message.role === 'user' &&
-    terms.length > 0 &&
-    Boolean(message.editorContext?.selection) &&
-    !containsAllTerms(message.text, terms)
-  );
+  return message.role === 'user' && Boolean(message.editorContext?.selection) && !containsAllTerms(message.text, terms);
 }
 
 /**
@@ -73,23 +68,14 @@ export const useHistorySearchStore = defineStore('history-search', () => {
     clearTimeout(timer);
     const current = ++version;
     error.value = '';
-    if (!terms.value.length) {
-      result.value = undefined;
-      searching.value = false;
-      return;
-    }
     result.value = undefined;
     searching.value = true;
     try {
       const found = await getDesktopApi().agentHost.request('searchHistory', { query: query.value, scope: scope() });
       if (current !== version) return;
       result.value = found;
-      error.value = '';
     } catch (cause) {
-      if (current === version) {
-        result.value = undefined;
-        error.value = toErrorMessage(cause);
-      }
+      if (current === version) error.value = toErrorMessage(cause);
     } finally {
       if (current === version) searching.value = false;
     }
