@@ -6,6 +6,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { HistoryMessageVersion, HistorySearchHit, HistorySearchSession } from '@chaptale/agent-host/protocol';
 import { containsAllTerms } from '@chaptale/creation/text';
 
+import { AppBadge } from '@/components/AppBadge';
 import { AppButton } from '@/components/AppButton';
 import { AppCheckbox } from '@/components/AppCheckbox';
 import { AppContextMenu, type AppContextMenuItem } from '@/components/AppContextMenu';
@@ -95,6 +96,11 @@ const summary = computed(() => {
 });
 function owner(entry: SessionEntry) {
   return entry.workId === null ? '独立会话' : (workTitles.value.get(entry.workId) ?? '已删除的作品');
+}
+/** 标题下一行：只有「全部会话」里归属各不相同，才写作品名；正在生成或只读时写出状态。 */
+function details(entry: SessionEntry) {
+  const state = entry.live?.running ? '生成中' : entry.live?.readonly ? '只读' : '';
+  return [filter.value === 'all' ? owner(entry) : '', state].filter(Boolean).join(' · ');
 }
 function time(value: string) {
   if (!value) return '新会话';
@@ -233,80 +239,81 @@ async function assign(entry: SessionEntry) {
         aria-label="会话历史"
         @keydown="onKeydown"
       >
-        <div
-          v-for="{ entry, match } in rows"
-          :key="entry.key"
-          class="session-history-row"
-          :class="{ 'is-selected': selected.has(entry.key), 'is-selecting': selected.size > 0 }"
-          :data-session-key="entry.key"
-        >
-          <AppCheckbox
-            v-if="sessionId(entry)"
-            class="session-check"
-            size="sm"
-            :model-value="selected.has(entry.key)"
-            :aria-label="`选择${entry.title}`"
-            @update:model-value="toggle(entry)"
-          />
-          <button
-            type="button"
-            class="agent-session-link session-history-link"
-            :aria-current="entry.live && entry.live.id === agent.activeId ? 'page' : undefined"
-            :aria-selected="selected.size ? selected.has(entry.key) : undefined"
-            @click="click(entry, $event)"
+        <div v-for="{ entry, match } in rows" :key="entry.key">
+          <div
+            class="session-history-head"
+            :class="{ 'is-selected': selected.has(entry.key), 'is-selecting': selected.size > 0 }"
+            :data-session-key="entry.key"
           >
-            <HighlightedText class="session-history-title" :text="entry.title" :terms="terms" />
-            <span class="session-history-meta">
-              <span class="truncate">{{ owner(entry) }}</span>
-              <span v-if="entry.live?.running">· 生成中</span>
-              <span v-else-if="entry.live?.readonly">· 只读</span>
-              <time v-if="entry.modified" :datetime="entry.modified">{{ time(entry.modified) }}</time>
-              <span v-else>{{ time(entry.modified) }}</span>
+            <span class="session-check">
+              <AppCheckbox
+                v-if="sessionId(entry)"
+                size="sm"
+                :model-value="selected.has(entry.key)"
+                :aria-label="`选择${entry.title}`"
+                @update:model-value="toggle(entry)"
+              />
             </span>
-          </button>
-          <PopoverRoot
-            v-if="creation.work && entry.workId === null && entry.item"
-            :open="confirming === entry.key"
-            @update:open="
-              open => {
-                if (!open && !assigning) agent.error = '';
-                confirming = open ? entry.key : assigning ? confirming : undefined;
-              }
-            "
-          >
-            <PopoverTrigger as-child>
-              <AppButton variant="ghost" size="xs" :aria-label="`将${entry.title}归入当前作品`">归入</AppButton>
-            </PopoverTrigger>
-            <PopoverPortal>
-              <PopoverContent class="session-assign-popover" side="bottom" align="end" :side-offset="4">
-                <p>归入《{{ creation.work.title }}》后不能改回。</p>
-                <p v-if="agent.error" role="alert" class="agent-error">{{ agent.error }}</p>
-                <div class="session-assign-actions">
-                  <PopoverClose as-child><AppButton size="xs" :disabled="assigning">取消</AppButton></PopoverClose>
-                  <AppButton size="xs" variant="primary" :disabled="assigning" @click="assign(entry)">{{
-                    assigning ? '归入中…' : '归入'
-                  }}</AppButton>
-                </div>
-                <PopoverArrow class="session-assign-arrow" />
-              </PopoverContent>
-            </PopoverPortal>
-          </PopoverRoot>
-          <AppTooltip v-if="sessionId(entry)" :text="running(entry) ? '运行中，停止后才能删除' : '删除会话'">
-            <AppButton
-              variant="ghost"
-              size="xs"
-              class="session-delete"
-              :disabled="running(entry)"
-              :aria-label="`删除${entry.title}`"
-              @click="askRemove(targetsOf(entry))"
-              ><span class="i-mingcute-delete-2-line size-3.5" aria-hidden="true"
-            /></AppButton>
-          </AppTooltip>
+            <button
+              type="button"
+              class="session-history-link"
+              :aria-current="entry.live && entry.live.id === agent.activeId ? 'page' : undefined"
+              :aria-selected="selected.size ? selected.has(entry.key) : undefined"
+              @click="click(entry, $event)"
+            >
+              <span class="session-history-line">
+                <HighlightedText class="session-history-title" :text="entry.title" :terms="terms" />
+                <time v-if="entry.modified" class="session-history-time" :datetime="entry.modified">{{
+                  time(entry.modified)
+                }}</time>
+                <span v-else class="session-history-time">{{ time(entry.modified) }}</span>
+              </span>
+              <span v-if="details(entry)" class="session-history-meta">{{ details(entry) }}</span>
+            </button>
+            <PopoverRoot
+              v-if="creation.work && entry.workId === null && entry.item"
+              :open="confirming === entry.key"
+              @update:open="
+                open => {
+                  if (!open && !assigning) agent.error = '';
+                  confirming = open ? entry.key : assigning ? confirming : undefined;
+                }
+              "
+            >
+              <PopoverTrigger as-child>
+                <AppButton variant="ghost" size="xs" :aria-label="`将${entry.title}归入当前作品`">归入</AppButton>
+              </PopoverTrigger>
+              <PopoverPortal>
+                <PopoverContent class="session-assign-popover" side="bottom" align="end" :side-offset="4">
+                  <p>归入《{{ creation.work.title }}》后不能改回。</p>
+                  <p v-if="agent.error" role="alert" class="agent-error">{{ agent.error }}</p>
+                  <div class="session-assign-actions">
+                    <PopoverClose as-child><AppButton size="xs" :disabled="assigning">取消</AppButton></PopoverClose>
+                    <AppButton size="xs" variant="primary" :disabled="assigning" @click="assign(entry)">{{
+                      assigning ? '归入中…' : '归入'
+                    }}</AppButton>
+                  </div>
+                  <PopoverArrow class="session-assign-arrow" />
+                </PopoverContent>
+              </PopoverPortal>
+            </PopoverRoot>
+            <AppTooltip v-if="sessionId(entry)" :text="running(entry) ? '运行中，停止后才能删除' : '删除会话'">
+              <AppButton
+                variant="ghost"
+                size="xs"
+                class="session-delete"
+                :disabled="running(entry)"
+                :aria-label="`删除${entry.title}`"
+                @click="askRemove(targetsOf(entry))"
+                ><span class="i-mingcute-delete-2-line size-3.5" aria-hidden="true"
+              /></AppButton>
+            </AppTooltip>
+          </div>
           <ul v-if="match" class="session-hits" :aria-label="`${entry.title}中的命中消息`">
             <li v-for="group in match.groups" :key="group.version?.entryId ?? ''">
               <div v-if="group.version" class="session-hit-group">
-                <span v-if="group.version.current" class="session-hit-current">当前</span>
                 <span>消息版本 {{ group.version.index }}/{{ group.version.total }}</span>
+                <AppBadge v-if="group.version.current">当前</AppBadge>
                 <span class="truncate" :title="group.version.text">{{ group.version.text }}</span>
               </div>
               <div v-else-if="match.hasVersions" class="session-hit-group">共同历史</div>
@@ -318,8 +325,10 @@ async function assign(entry: SessionEntry) {
                 @click="locate(entry, hit)"
               >
                 <span class="session-hit-role">{{ hit.role === 'assistant' ? 'Agent' : '作者' }}</span>
-                <span v-if="hit.inSelection" class="session-hit-role">选区</span>
-                <HighlightedText class="session-hit-text" :text="hit.snippet" :terms="terms" />
+                <span class="session-hit-text">
+                  <AppBadge v-if="hit.inSelection" class="session-hit-badge">选区</AppBadge>
+                  <HighlightedText :text="hit.snippet" :terms="terms" />
+                </span>
               </button>
             </li>
             <li v-if="match.hidden">
@@ -356,37 +365,101 @@ async function assign(entry: SessionEntry) {
   grid-template-columns: minmax(0, 1fr) minmax(0, 132px);
   gap: 6px;
 }
-.session-history-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  border-radius: var(--radius-control);
-}
 .session-search-summary {
   margin: 0;
   padding: 2px 16px;
   color: var(--muted-foreground);
   font-size: var(--ui-caption-size);
 }
+.session-history-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-control);
+}
+.session-history-head.is-selected {
+  background: var(--accent);
+}
+/* 复选框占固定一列，与搜索框左缘对齐；没有复选框的会话标题也不错位。 */
+.session-check {
+  display: flex;
+  width: 16px;
+  flex-shrink: 0;
+  margin-left: 8px;
+}
+/* 悬停或聚焦会话行时才显示复选框与删除；已有选择时复选框常显。 */
+.session-history-head:not(:hover, :focus-within, .is-selecting) .session-check,
+.session-history-head:not(:hover, :focus-within) .session-delete {
+  opacity: 0;
+}
+.session-history-link {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-control-sm);
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--ui-font-size);
+  text-align: left;
+  cursor: pointer;
+}
+.session-history-link:hover {
+  background: var(--surface-hover);
+}
+.session-history-link[aria-current='page'] {
+  background: var(--secondary);
+  color: var(--primary-solid);
+}
+.session-history-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.session-history-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-weight: 500;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-history-time,
+.session-history-meta {
+  color: var(--muted-foreground);
+  font-size: var(--ui-caption-size);
+}
+.session-history-time {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.session-history-meta {
+  overflow: hidden;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 命中与会话标题左缘对齐：复选框列 8px + 16px，再加 4px 间距。 */
 .session-hits {
   display: flex;
-  width: 100%;
   flex-direction: column;
   margin: 0 0 4px;
-  padding: 0 0 0 24px;
+  padding: 0 0 0 28px;
   list-style: none;
 }
 .session-hit-group {
   display: flex;
+  align-items: center;
   gap: 6px;
-  padding: 5px 8px 1px 0;
+  padding: 6px 8px 2px;
+  color: var(--muted-foreground);
   font-size: var(--ui-caption-size);
-  font-weight: 600;
+  line-height: 18px;
   white-space: nowrap;
-}
-.session-hit-current {
-  color: var(--primary);
 }
 .session-hit,
 .session-hit-more {
@@ -409,8 +482,9 @@ async function assign(entry: SessionEntry) {
 .session-hit-more:is(button):hover {
   background: var(--surface-hover);
 }
+/* 角色占固定宽度，摘录都从同一列开始。 */
 .session-hit-role {
-  flex-shrink: 0;
+  flex: 0 0 3em;
   color: var(--muted-foreground);
 }
 .session-hit-text {
@@ -421,28 +495,14 @@ async function assign(entry: SessionEntry) {
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
 }
+.session-hit-badge {
+  margin-right: 4px;
+}
 .session-hit-more {
   color: var(--muted-foreground);
 }
 .session-hit-more:is(button) {
   cursor: pointer;
-}
-.session-history-row.is-selected {
-  background: var(--accent);
-}
-.session-check {
-  margin-left: 6px;
-}
-.session-delete,
-.session-check {
-  opacity: 0;
-}
-.session-history-row:hover .session-delete,
-.session-history-row:focus-within .session-delete,
-.session-history-row:hover .session-check,
-.session-history-row:focus-within .session-check,
-.session-history-row.is-selecting .session-check {
-  opacity: 1;
 }
 .session-selection-bar {
   display: flex;
@@ -451,34 +511,6 @@ async function assign(entry: SessionEntry) {
   padding: 2px 8px;
   color: var(--muted-foreground);
   font-size: var(--ui-caption-size);
-}
-.session-history-link {
-  height: auto;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-  padding: 6px 8px;
-}
-.session-history-title {
-  line-height: 20px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.session-history-meta {
-  display: flex;
-  min-width: 0;
-  gap: 4px;
-  color: var(--muted-foreground);
-  font-size: var(--ui-caption-size);
-  line-height: 16px;
-}
-.session-history-meta > time,
-.session-history-meta > span:last-child {
-  margin-left: auto;
-  flex-shrink: 0;
 }
 </style>
 
@@ -513,13 +545,6 @@ async function assign(entry: SessionEntry) {
 </style>
 
 <style lang="scss">
-.agent-session-link:hover {
-  background: var(--surface-hover);
-}
-.agent-session-link[aria-current='page'] {
-  background: var(--secondary);
-  color: var(--primary-solid);
-}
 .agent-subpage-toolbar {
   flex-shrink: 0;
   padding: 12px 16px 4px;
@@ -531,40 +556,5 @@ async function assign(entry: SessionEntry) {
 .agent-history {
   box-sizing: border-box;
   padding: 4px 8px 16px;
-}
-.agent-history h4 {
-  margin: 16px 8px 4px;
-  color: var(--muted-foreground);
-  font-size: var(--ui-caption-size);
-  font-weight: 600;
-}
-.agent-session-link {
-  display: flex;
-  width: 100%;
-  height: 32px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius-control-sm);
-  background: transparent;
-  color: var(--foreground);
-  font-size: var(--ui-font-size);
-  text-align: left;
-  cursor: pointer;
-}
-.agent-session-link > span:first-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-session-link > time,
-.agent-session-link > span + span {
-  flex-shrink: 0;
-  color: var(--muted-foreground);
-  font-size: var(--ui-caption-size);
-  font-variant-numeric: tabular-nums;
 }
 </style>
