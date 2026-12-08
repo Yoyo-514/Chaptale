@@ -5,21 +5,33 @@
   "type": "module",
   "scripts": {
     "build": "golar tsc -b tsconfig.json && vite build",
-    "typecheck": "golar tsc -b tsconfig.json"
+    "typecheck": "golar tsc -b tsconfig.json",
+    "test": "cd ../.. && vitest run --config vitest.config.ts --project mobile-ui"
   },
   "dependencies": {
+    "@capacitor/app": "catalog:",
     "@capacitor/core": "catalog:",
+    "@capacitor/keyboard": "catalog:",
     "@chaptale/agent-host": "workspace:*",
     "@chaptale/app-host": "workspace:*",
     "@chaptale/creation": "workspace:*",
     "@chaptale/ui": "workspace:*",
+    "marked": "catalog:",
+    "pinia": "catalog:",
     "vue": "catalog:"
   },
   "devDependencies": {
     "@golar/vue": "catalog:",
+    "@iconify-json/mingcute": "catalog:",
+    "@unocss/reset": "catalog:",
     "@vitejs/plugin-vue": "catalog:",
+    "@vue/test-utils": "catalog:",
     "golar": "catalog:",
+    "happy-dom": "catalog:",
+    "sass": "catalog:",
     "typescript": "catalog:",
-    "vite": "catalog:"
+    "unocss": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
   }
 }

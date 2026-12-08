@@ -1,0 +1,115 @@
+:root,
+.theme-light,
+.theme-warm {
+  color-scheme: light;
+  --background: #f4f6f8;
+  --foreground: #343b45;
+  --surface: #f9fafb;
+  --surface-elevated: #ffffff;
+  --surface-muted: #eceff3;
+  --surface-hover: #e4e9ef;
+  --primary: #7bc4e8;
+  --primary-solid: #146a94;
+  --primary-solid-foreground: #ffffff;
+  --secondary: #e4f0f6;
+  --secondary-foreground: #24546d;
+  --muted-foreground: #596270;
+  --warning-background: #fbf4e4;
+  --warning-foreground: #7a5210;
+  --destructive: #b82e43;
+  --destructive-foreground: #ffffff;
+  --destructive-background: #fbecef;
+  --destructive-background-foreground: #8e2637;
+  --border: #d5dae1;
+  --border-subtle: #dfe4ea;
+  --border-strong: #7c8795;
+  --overlay-scrim: rgb(25 32 42 / 0.42);
+  --shadow-sheet: 0 -8px 28px rgb(20 29 41 / 0.14);
+  --shadow-drawer: 8px 0 28px rgb(20 29 41 / 0.16);
+  --ui-font-size: 15px;
+  --editor-font-size: 16px;
+  --keyboard-height: 0px;
+}
+
+.theme-warm {
+  --background: #f8f3e7;
+  --surface: #fdf9f0;
+  --surface-elevated: #fffcf5;
+  --surface-muted: #eee9dc;
+  --surface-hover: #e7e2d8;
+  --warning-background: #f5ebd2;
+  --warning-foreground: #6f490c;
+  --border: #d8d4ca;
+  --border-subtle: #e2ded4;
+  --border-strong: #817d74;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #1c1f24;
+  --foreground: #dcdfe4;
+  --surface: #23272e;
+  --surface-elevated: #2b303a;
+  --surface-muted: #2f3540;
+  --surface-hover: #363d49;
+  --primary: #7bc4e8;
+  --primary-solid: #5bb0dc;
+  --primary-solid-foreground: #142129;
+  --secondary: #263946;
+  --secondary-foreground: #b8ddf0;
+  --muted-foreground: #9aa3b2;
+  --warning-background: #3b311d;
+  --warning-foreground: #ebd08f;
+  --destructive: #e06c75;
+  --destructive-foreground: #1c1f24;
+  --destructive-background: #3d2428;
+  --destructive-background-foreground: #f2b4ba;
+  --border: #3a414d;
+  --border-subtle: #313742;
+  --border-strong: #677285;
+  --overlay-scrim: rgb(0 0 0 / 0.58);
+  --shadow-sheet: 0 -10px 30px rgb(0 0 0 / 0.42);
+  --shadow-drawer: 10px 0 30px rgb(0 0 0 / 0.45);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans SC', sans-serif;
+  font-size: var(--ui-font-size);
+  line-height: 1.5;
+  -webkit-tap-highlight-color: transparent;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input,
+textarea {
+  caret-color: var(--primary-solid);
+}
+
+.touch-target {
+  min-width: 48px;
+  min-height: 48px;
+}
