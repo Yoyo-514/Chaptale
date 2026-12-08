@@ -36,7 +36,6 @@ const editor = ref<InstanceType<typeof AppTextarea>>();
 const rawPrompt = computed(() => formatSkillPrompt(props.text, props.skill));
 
 async function startEdit() {
-  if (!props.entryId || props.readonly || props.busy) return;
   draft.value = rawPrompt.value;
   await nextTick();
   editor.value?.focus();
@@ -62,8 +61,7 @@ function onEditKeydown(event: KeyboardEvent) {
 }
 
 function retry() {
-  if (!props.entryId || props.busy) return;
-  emit('editMessage', { entryId: props.entryId, text: rawPrompt.value, editorContext: props.editorContext });
+  emit('editMessage', { entryId: props.entryId!, text: rawPrompt.value, editorContext: props.editorContext });
 }
 </script>
 
@@ -99,7 +97,8 @@ function retry() {
         :branch="branch"
         :can-edit="!readonly && Boolean(entryId)"
         :can-retry="!readonly && Boolean(entryId)"
-        :disabled="busy || readonly"
+        :readonly="readonly"
+        :disabled="busy"
         :always-visible="alwaysShowActions"
         @edit="startEdit"
         @retry="retry"

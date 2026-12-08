@@ -75,11 +75,11 @@ const renaming = ref(false);
 const nameDraft = ref('');
 const nameInput = ref<{ $el: HTMLElement }>();
 const renamable = computed(() => agent.connected && Boolean(agent.active) && !agent.active?.readonly);
-/** 重命名从更多菜单进入；菜单关闭时由标题输入框接管焦点，取代默认的触发器焦点恢复。 */
+/** 重命名从更多菜单进入，子页里先回到会话视图；菜单关闭时由标题输入框接管焦点，取代默认的触发器焦点恢复。 */
 function startRename() {
-  if (!renamable.value) return;
   nameDraft.value = title.value;
   renaming.value = true;
+  navigation.agentView = 'chat';
 }
 function focusRename(event: Event) {
   if (!renaming.value) return;
@@ -167,41 +167,48 @@ async function switchBranch(leafId: string, discardPending: boolean, locate?: st
   if (search.terms.length) void search.run();
 }
 function confirmBranchAction() {
-  const action = pendingBranchAction.value;
-  if (!action) return;
+  const action = pendingBranchAction.value!;
   if (action.kind === 'edit') void agent.editMessage(action.entryId, action.text, action.editorContext, true);
   else void switchBranch(action.leafId, true, action.locate);
 }
 
-/** 从搜索结果点开、定位在当前会话里的命中；这时会话顶部显示搜索栏。 */
+/**
+ * 从搜索结果点开、定位在当前会话里的命中，会话顶部显示搜索栏：
+ * 命中在会话显示的分支上时直接定位，在另一分支上时进只读子页。
+ */
 const located = computed(() => {
   const location = search.located;
-  return location && !location.branch && location.id === agent.activeId && search.terms.length ? location : undefined;
+  if (!location || location.id !== agent.active?.id || !search.terms.length) return undefined;
+  return Boolean(location.branch) === (navigation.agentView === 'branch') ? location : undefined;
 });
-/** 当前显示的分支里命中的消息，按显示顺序。 */
-const hits = computed(() => (located.value && agent.active ? messageHits(agent.active.messages, search.terms) : []));
+/** 命中在另一分支时的只读子页。 */
+const branch = computed(() => located.value?.branch);
+/** 显示的分支里命中的消息，按显示顺序。 */
+const hits = computed(() =>
+  located.value ? messageHits(branch.value?.messages ?? agent.active!.messages, search.terms) : []
+);
 const position = computed(() => (located.value ? hits.value.indexOf(located.value.entryId) : -1));
 const transcriptSearch = computed(
   () => located.value && { terms: search.terms, hits: hits.value, target: located.value }
 );
-/** 上一处、下一处首尾相接；定位的消息已不在显示的分支上时，从头或从尾开始。 */
+/** 上一条、下一条首尾相接；定位的消息已不在显示的分支上时，从头或从尾开始。 */
 function step(delta: 1 | -1) {
   const list = hits.value;
   const from = position.value === -1 ? (delta === 1 ? -1 : 0) : position.value;
-  search.locate(agent.activeId!, list[(from + delta + list.length) % list.length]!);
+  search.locate(agent.activeId!, list[(from + delta + list.length) % list.length]!, branch.value);
 }
-/** 命中在另一分支时的只读子页。 */
-const branch = computed(() => (navigation.agentView === 'branch' ? search.located?.branch : undefined));
+/** 关闭搜索栏；另一分支的子页随之关闭，回到会话。 */
+function closeSearch() {
+  search.close();
+  navigation.agentView = 'chat';
+}
+/** 另一分支与会话显示的分支分叉后的第一条作者消息；提示条写明它的版本，逐条查看时不变。 */
 const branchMessage = computed(() => {
-  let version;
-  for (const message of branch.value?.messages ?? []) {
-    if (message.role === 'user' && message.branch) version = { ...message.branch, text: message.text };
-    if (message.entryId === search.located?.entryId) return version;
-  }
-  return undefined;
+  const shown = new Set(agent.active!.messages.map(message => message.entryId));
+  return branch.value!.messages.find(message => message.role === 'user' && !shown.has(message.entryId));
 });
 function switchToBranch() {
-  requestSwitchBranch(branch.value!.leafId, search.located!.entryId);
+  requestSwitchBranch(branch.value!.leafId, located.value!.entryId);
 }
 // 切换会话后搜索高亮消失；正在查看的另一分支属于原来的会话，回到会话视图。
 watch(
@@ -213,39 +220,23 @@ watch(
   }
 );
 const subtitles = { history: '全部历史', settings: '会话设置' } as const;
-/** 另一分支的子页从搜索结果进入，返回时回到结果。 */
-function back() {
-  navigation.agentView = navigation.agentView === 'branch' ? 'history' : 'chat';
-}
 </script>
 
 <template>
   <section class="agent-panel" aria-label="会话视图">
     <header class="agent-header">
-      <template v-if="navigation.agentView !== 'chat'">
+      <h2 v-if="navigation.agentView === 'branch'" class="agent-header-subtitle" :title="title">{{ title }}</h2>
+      <template v-else-if="navigation.agentView !== 'chat'">
         <AppButton
           size="xs"
           variant="ghost"
           class="agent-back"
-          :aria-label="navigation.agentView === 'branch' ? '返回结果' : '返回会话'"
-          @click="back"
+          aria-label="返回会话"
+          @click="navigation.agentView = 'chat'"
         >
           <span class="i-mingcute-left-line size-4" aria-hidden="true" />
         </AppButton>
-        <h2 v-if="navigation.agentView === 'branch'" class="agent-header-subtitle" :title="title">{{ title }}</h2>
-        <h2 v-else class="agent-header-subtitle">{{ subtitles[navigation.agentView] }}</h2>
-        <AppTooltip
-          v-if="branch && !agent.active?.readonly"
-          :text="agent.active?.running ? '生成结束后才能切换分支' : undefined"
-        >
-          <AppButton
-            size="xs"
-            variant="ghost"
-            :disabled="!agent.connected || agent.active?.running"
-            @click="switchToBranch"
-            >切到这个分支</AppButton
-          >
-        </AppTooltip>
+        <h2 class="agent-header-subtitle">{{ subtitles[navigation.agentView] }}</h2>
       </template>
       <template v-else>
         <AppInput
@@ -341,13 +332,6 @@ function back() {
         </AppDropdownMenuItem>
       </AppDropdownMenu>
     </header>
-    <div v-if="branch" class="agent-branch-caption">
-      <span>只读分支</span>
-      <template v-if="branchMessage">
-        <span>消息版本 {{ branchMessage.index }}/{{ branchMessage.total }}</span>
-        <span class="agent-title-text" :title="branchMessage.text">{{ branchMessage.text }}</span>
-      </template>
-    </div>
     <div v-if="!agent.connected" class="agent-body agent-start">
       <p>{{ agent.connecting ? '正在连接会话服务…' : '会话服务已断开' }}</p>
       <AppButton v-if="!agent.connecting" variant="ghost" @click="agent.connect">重新连接</AppButton>
@@ -358,15 +342,27 @@ function back() {
       @branch="navigation.agentView = 'branch'"
     />
     <SessionSettings v-else-if="navigation.agentView === 'settings'" />
-    <BranchPreview
-      v-else-if="branch && agent.active"
-      :session="agent.active"
-      :branch="branch"
-      :entry-id="search.located!.entryId"
-      :terms="search.terms"
-      :visible="props.visible"
-    />
     <template v-else>
+      <div v-if="branch" role="status" class="agent-branch-caption">
+        <div class="agent-branch-caption-head">
+          <span class="i-mingcute-git-branch-line size-3.5 shrink-0" aria-hidden="true" />
+          <span class="agent-branch-caption-label">另一分支，只读</span>
+          <span class="flex-1" />
+          <AppTooltip
+            v-if="!agent.active!.readonly"
+            :text="agent.active!.running ? '生成结束后才能切换分支' : undefined"
+          >
+            <AppButton size="xs" variant="outline" :disabled="agent.active!.running" @click="switchToBranch"
+              >切到这个分支</AppButton
+            >
+          </AppTooltip>
+        </div>
+        <div v-if="branchMessage?.branch" class="agent-branch-caption-meta">
+          <span>消息版本 {{ branchMessage.branch.index }}/{{ branchMessage.branch.total }}</span>
+          <span aria-hidden="true">·</span>
+          <span class="agent-title-text" :title="branchMessage.text">{{ branchMessage.text }}</span>
+        </div>
+      </div>
       <SessionSearchBar
         v-if="located"
         :query="search.query.trim()"
@@ -374,77 +370,86 @@ function back() {
         :total="hits.length"
         @step="step"
         @back="navigation.agentView = 'history'"
-        @close="search.close"
+        @close="closeSearch"
       />
-      <div ref="body" class="agent-body agent-message-scroll">
-        <div class="agent-column">
-          <p v-if="agent.active?.readonly" role="status" class="agent-readonly">
-            <span class="i-mingcute-lock-line size-4 shrink-0" aria-hidden="true" />
-            <span>只读历史：{{ agent.active.readonly.message }}</span>
-          </p>
-          <div
-            v-if="!agent.active?.messages.length && !agent.activeOutgoing.length && !agent.active?.queued?.length"
-            class="agent-start"
-          >
-            <h3>从一个想法开始</h3>
-            <p>讨论情节、推敲人物，或继续眼前这一章。</p>
-            <AppButton
-              v-if="agent.connected && !agent.state?.models.length"
-              variant="primary"
-              size="sm"
-              @click="settings.openPanel('llm')"
-              >配置模型</AppButton
+      <BranchPreview
+        v-if="branch"
+        :session="agent.active!"
+        :branch="branch"
+        :search="transcriptSearch!"
+        :visible="props.visible"
+      />
+      <template v-else>
+        <div ref="body" class="agent-body agent-message-scroll">
+          <div class="agent-column">
+            <p v-if="agent.active?.readonly" role="status" class="agent-readonly">
+              <span class="i-mingcute-lock-line size-4 shrink-0" aria-hidden="true" />
+              <span>只读历史：{{ agent.active.readonly.message }}</span>
+            </p>
+            <div
+              v-if="!agent.active?.messages.length && !agent.activeOutgoing.length && !agent.active?.queued?.length"
+              class="agent-start"
             >
+              <h3>从一个想法开始</h3>
+              <p>讨论情节、推敲人物，或继续眼前这一章。</p>
+              <AppButton
+                v-if="agent.connected && !agent.state?.models.length"
+                variant="primary"
+                size="sm"
+                @click="settings.openPanel('llm')"
+                >配置模型</AppButton
+              >
+            </div>
+            <MessageList
+              v-if="agent.active"
+              :key="agent.active.id"
+              :session="agent.active"
+              :visible="props.visible"
+              :viewport="body"
+              :memory="transcriptMemory(agent.active.id)"
+              :approvals="approvals"
+              :outgoing="agent.activeOutgoing"
+              :search="transcriptSearch"
+              @approve="approve"
+              @retry="agent.retryOutgoing"
+              @discard="agent.discardOutgoing"
+              @recall-queued="agent.recallQueued"
+              @edit-message="requestEditMessage"
+              @switch-branch="requestSwitchBranch"
+              @open-model-settings="openModelSettings"
+            />
           </div>
-          <MessageList
-            v-if="agent.active"
-            :key="agent.active.id"
-            :session="agent.active"
-            :visible="props.visible"
-            :viewport="body"
-            :memory="transcriptMemory(agent.active.id)"
-            :approvals="approvals"
-            :outgoing="agent.activeOutgoing"
-            :search="transcriptSearch"
-            @approve="approve"
-            @retry="agent.retryOutgoing"
-            @discard="agent.discardOutgoing"
-            @recall-queued="agent.recallQueued"
-            @edit-message="requestEditMessage"
-            @switch-branch="requestSwitchBranch"
-            @open-model-settings="openModelSettings"
-          />
         </div>
-      </div>
-      <PendingReviewCard v-if="agent.active" />
-      <div v-if="banner" class="agent-banner-dock">
-        <div
-          class="agent-banner agent-column"
-          :class="banner.level === 'info' ? 'is-info' : 'is-error'"
-          :role="banner.level === 'info' ? 'status' : 'alert'"
-        >
-          <span
-            :class="banner.level === 'info' ? 'i-mingcute-information-line' : 'i-mingcute-warning-line'"
-            class="agent-banner-icon shrink-0"
-            aria-hidden="true"
-          />
-          <span class="agent-banner-text">{{ banner.formatted.summary }}</span>
-          <AppButton
-            v-if="banner.formatted.needsModelSettings"
-            type="button"
-            size="xs"
-            variant="ghost"
-            @click="openModelSettings"
-            >模型设置</AppButton
+        <PendingReviewCard v-if="agent.active" />
+        <div v-if="banner" class="agent-banner-dock">
+          <div
+            class="agent-banner agent-column"
+            :class="banner.level === 'info' ? 'is-info' : 'is-error'"
+            :role="banner.level === 'info' ? 'status' : 'alert'"
           >
-          <AppTooltip text="关闭提示">
-            <AppButton type="button" icon size="xs" variant="ghost" aria-label="关闭提示" @click="agent.dismissError">
-              <span class="i-mingcute-close-line size-3.5" aria-hidden="true" />
-            </AppButton>
-          </AppTooltip>
+            <span
+              :class="banner.level === 'info' ? 'i-mingcute-information-line' : 'i-mingcute-warning-line'"
+              class="agent-banner-icon shrink-0"
+              aria-hidden="true"
+            />
+            <span class="agent-banner-text">{{ banner.formatted.summary }}</span>
+            <AppButton
+              v-if="banner.formatted.needsModelSettings"
+              type="button"
+              size="xs"
+              variant="ghost"
+              @click="openModelSettings"
+              >模型设置</AppButton
+            >
+            <AppTooltip text="关闭提示">
+              <AppButton type="button" icon size="xs" variant="ghost" aria-label="关闭提示" @click="agent.dismissError">
+                <span class="i-mingcute-close-line size-3.5" aria-hidden="true" />
+              </AppButton>
+            </AppTooltip>
+          </div>
         </div>
-      </div>
-      <MessageComposer />
+        <MessageComposer />
+      </template>
     </template>
     <AppAlertDialog
       v-model:open="branchConfirmOpen"
@@ -549,12 +554,32 @@ function back() {
 }
 .agent-branch-caption {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px 6px 12px;
   border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-muted);
   color: var(--muted-foreground);
   font-size: var(--ui-caption-size);
+}
+.agent-branch-caption-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.agent-branch-caption-label {
+  color: var(--foreground);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.agent-branch-caption-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 20px;
   white-space: nowrap;
 }
 .agent-menu-heading {

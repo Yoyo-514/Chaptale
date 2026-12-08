@@ -11,6 +11,7 @@ const props = defineProps<{
   branch?: MessageBranch;
   canEdit?: boolean;
   canRetry?: boolean;
+  readonly?: boolean;
   disabled?: boolean;
   alwaysVisible?: boolean;
   align?: 'start' | 'end';
@@ -26,8 +27,7 @@ const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
 async function copy() {
-  if (!props.copyText) return;
-  await navigator.clipboard?.writeText(props.copyText);
+  await navigator.clipboard.writeText(props.copyText!);
   copied.value = true;
   clearTimeout(copyTimer);
   copyTimer = setTimeout(() => {
@@ -86,7 +86,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer));
       </AppTooltip>
     </div>
     <div v-if="branch && branch.total > 1" class="agent-branch-switcher" role="group" aria-label="分支切换">
-      <AppTooltip text="上一分支">
+      <AppTooltip v-if="!readonly" text="上一分支">
         <AppButton
           type="button"
           icon
@@ -100,7 +100,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer));
         </AppButton>
       </AppTooltip>
       <span class="agent-branch-count">{{ branch.index }} / {{ branch.total }}</span>
-      <AppTooltip text="下一分支">
+      <AppTooltip v-if="!readonly" text="下一分支">
         <AppButton
           type="button"
           icon

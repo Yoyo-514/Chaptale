@@ -285,7 +285,7 @@ test('真实宿主保存模型、创建独立会话，刷新界面后读取同�
   expect(await readFile(file, 'utf8')).toBe(original);
 });
 
-test('界面管理多个模型、直接聊天与切换会话，各会话草稿独立，长指令可滚动', async () => {
+test('界面管理多个模型、直接聊天、切换与重命名会话，各会话草稿独立，长指令可滚动', async () => {
   await createWork();
   /** 标题即会话切换入口；其余会话操作在「更多」菜单里。 */
   async function switchSession(title: string) {
@@ -358,6 +358,15 @@ test('界面管理多个模型、直接聊天与切换会话，各会话草稿�
   expect(after.sessions[0].mode).toBe('discuss');
   expect(after.sessions[1].instructions[0].text).not.toBe('只修改第一个会话的指令');
   await page.getByRole('button', { name: '返回会话', exact: true }).click();
+  // 子页里点重命名：先回到会话视图，焦点交给标题处的输入框。
+  await sessionAction('会话设置');
+  await sessionAction('重命名');
+  const name = page.getByRole('textbox', { name: '会话名称', exact: true });
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue('会话 1');
+  await name.fill('渡口重逢');
+  await name.press('Enter');
+  await expect(page.getByRole('button', { name: '切换会话', exact: true })).toHaveText('渡口重逢');
   await page.getByRole('button', { name: '打开设置', exact: true }).click();
   await settings.getByRole('button', { name: '写作指令', exact: true }).click();
   const long = '写作要求需要明确，重要决定先与作者确认。\n'.repeat(200);

@@ -4,12 +4,12 @@ import { computed } from 'vue';
 import { AppButton } from '@/components/AppButton';
 import { AppTooltip } from '@/components/AppTooltip';
 
-/** position 是当前命中在 total 处里的序号，从 0 开始；定位的消息已不在显示的分支上时为 -1。 */
+/** position 是当前命中在 total 条里的序号，从 0 开始；定位的消息已不在显示的分支上时为 -1。 */
 const props = defineProps<{ query: string; position: number; total: number }>();
 const emit = defineEmits<{ step: [delta: 1 | -1]; back: []; close: [] }>();
 const count = computed(() => {
   if (!props.total) return '没有命中';
-  return props.position === -1 ? `共 ${props.total} 处` : `第 ${props.position + 1}/${props.total} 处`;
+  return props.position === -1 ? `共 ${props.total} 条` : `第 ${props.position + 1}/${props.total} 条`;
 });
 </script>
 
@@ -18,13 +18,13 @@ const count = computed(() => {
     <span class="i-mingcute-search-line size-3.5 shrink-0" aria-hidden="true" />
     <span class="session-search-query">{{ query }}</span>
     <span class="session-search-count" role="status">{{ count }}</span>
-    <AppTooltip text="上一处">
-      <AppButton icon size="xs" variant="ghost" aria-label="上一处" :disabled="!total" @click="emit('step', -1)">
+    <AppTooltip text="上一条">
+      <AppButton icon size="xs" variant="ghost" aria-label="上一条" :disabled="!total" @click="emit('step', -1)">
         <span class="i-mingcute-arrow-up-line size-3.5" aria-hidden="true" />
       </AppButton>
     </AppTooltip>
-    <AppTooltip text="下一处">
-      <AppButton icon size="xs" variant="ghost" aria-label="下一处" :disabled="!total" @click="emit('step', 1)">
+    <AppTooltip text="下一条">
+      <AppButton icon size="xs" variant="ghost" aria-label="下一条" :disabled="!total" @click="emit('step', 1)">
         <span class="i-mingcute-arrow-down-line size-3.5" aria-hidden="true" />
       </AppButton>
     </AppTooltip>

@@ -93,7 +93,7 @@ async function seed(workbench: Workbench) {
   );
 }
 
-test('搜索历史消息：定位命中并逐处查看，选区命中展开引用，另一分支只读查看后可以切过去', async () => {
+test('搜索历史消息：定位命中并逐条查看，选区命中展开引用，另一分支只读查看后可以切过去', async () => {
   test.setTimeout(90_000);
   const workbench = await Workbench.start('session-search');
   const { page } = workbench;
@@ -149,31 +149,31 @@ test('搜索历史消息：定位命中并逐处查看，选区命中展开引�
     await expect(oldVersion).toContainText('让她在桥上等');
     await expect(oldVersion.getByRole('button')).toHaveCount(1);
 
-    // 打开会话，命中的关键词滚到视口中间；会话顶部的搜索栏按显示的分支计数，上一处、下一处首尾相接。
+    // 打开会话，命中的关键词滚到视口中间；会话顶部的搜索栏按显示的分支计数，上一条、下一条首尾相接。
     await hit('让林婉回头').click();
-    await expect(count).toHaveText('第 3/5 处');
+    await expect(count).toHaveText('第 3/5 条');
     await expect(viewport.getByText('作者消息 18：让林婉回头', { exact: true })).toBeInViewport();
     await expect.poll(offCenter).toBeLessThan(0.1);
     await expect.poll(() => highlighted('search-hit-current')).toEqual(['林婉']);
     await expect.poll(() => highlighted('search-hit')).toContain('林婉');
     expect(new Set(await highlighted('search-hit'))).toEqual(new Set(['林婉']));
-    // 下一处就在屏幕里：高亮移过去，位置不动。
+    // 下一条就在屏幕里：高亮移过去，位置不动。
     const top = await scrollTop();
-    await bar.getByRole('button', { name: '下一处' }).click();
-    await expect(count).toHaveText('第 4/5 处');
+    await bar.getByRole('button', { name: '下一条' }).click();
+    await expect(count).toHaveText('第 4/5 条');
     await expect(viewport.getByText('林婉没有回头', { exact: true })).toBeInViewport();
     await settled();
     expect(await scrollTop()).toBe(top);
-    await bar.getByRole('button', { name: '下一处' }).click();
-    await expect(count).toHaveText('第 5/5 处');
+    await bar.getByRole('button', { name: '下一条' }).click();
+    await expect(count).toHaveText('第 5/5 条');
     await expect(viewport.getByText('林婉把信藏进袖口', { exact: true })).toBeInViewport();
     await expect.poll(offCenter).toBeLessThan(0.1);
-    await bar.getByRole('button', { name: '下一处' }).click();
-    await expect(count).toHaveText('第 1/5 处');
+    await bar.getByRole('button', { name: '下一条' }).click();
+    await expect(count).toHaveText('第 1/5 条');
     await expect(viewport.getByText('林婉推开木门', { exact: true })).toBeInViewport();
     await expect.poll(offCenter).toBeLessThan(0.1);
-    await bar.getByRole('button', { name: '上一处' }).click();
-    await expect(count).toHaveText('第 5/5 处');
+    await bar.getByRole('button', { name: '上一条' }).click();
+    await expect(count).toHaveText('第 5/5 条');
     await expect.poll(offCenter).toBeLessThan(0.1);
 
     // 返回结果时搜索词、范围和展开状态都在；只在选区里命中时展开引用块。
@@ -182,7 +182,7 @@ test('搜索历史消息：定位命中并逐处查看，选区命中展开引�
     await expect(page.getByRole('combobox', { name: '会话范围' })).toContainText('雨夜');
     await expect(hits).toHaveCount(6);
     await hit('站在桥上').click();
-    await expect(count).toHaveText('第 2/5 处');
+    await expect(count).toHaveText('第 2/5 条');
     const quote = viewport.locator('details.agent-editor-context');
     await expect(quote).toHaveAttribute('open', '');
     await expect(quote.getByText('林婉站在桥上，看着河灯。')).toBeInViewport();
@@ -197,20 +197,42 @@ test('搜索历史消息：定位命中并逐处查看，选区命中展开引�
       )
       .toBe(true);
 
-    // 命中在另一分支：标题写明所属会话，只读查看那条分支，会话显示的分支不变；切过去后回到会话并定位。
+    // 命中在另一分支：标题写明所属会话，只读查看那条分支，会话显示的分支不变；搜索栏按这条分支计数。
     await bar.getByRole('button', { name: '返回结果' }).click();
     await hit('在雨里等').click();
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
     const caption = page.locator('.agent-branch-caption');
-    await expect(caption).toContainText('只读分支');
+    await expect(caption).toContainText('另一分支，只读');
     await expect(caption).toContainText('消息版本 1/2');
     await expect(caption.getByTitle('让她在桥上等')).toBeVisible();
+    await expect(count).toHaveText('第 6/6 条');
     await expect(viewport.getByText('旧分支：林婉在雨里等', { exact: true })).toBeInViewport();
     await expect(viewport.getByRole('button', { name: '编辑消息' })).toHaveCount(0);
+    await expect(viewport.getByRole('button', { name: '上一分支' })).toHaveCount(0);
+    await expect(viewport.getByRole('button', { name: '下一分支' })).toHaveCount(0);
     await expect.poll(() => highlighted('search-hit-current')).toEqual(['林婉']);
+    await bar.getByRole('button', { name: '上一条' }).click();
+    await expect(count).toHaveText('第 5/6 条');
+    await expect(viewport.getByText('林婉把信藏进袖口', { exact: true })).toBeInViewport();
+    await expect.poll(offCenter).toBeLessThan(0.1);
+    // 这条消息两条分支都有，提示条仍写明这条分支分出来的那个版本。
+    await expect(caption).toContainText('消息版本 1/2');
+    await expect(caption.getByTitle('让她在桥上等')).toBeVisible();
+    // 关闭搜索栏回到会话，会话仍在原来的分支上。
+    await bar.getByRole('button', { name: '关闭搜索' }).click();
+    await expect(caption).toHaveCount(0);
+    await expect(bar).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '切换会话' })).toBeVisible();
     expect(await lastReply()).toMatch(/^助手回复 30/);
-    await page.getByRole('button', { name: '切到这个分支' }).click();
-    await expect(count).toHaveText('第 6/6 处');
+
+    // 切到这个分支：回到会话视图并定位到这条消息。
+    await menu(page, '会话', '历史会话');
+    await query.fill('林婉');
+    await page.getByRole('button', { name: '还有 3 条' }).click();
+    await hit('在雨里等').click();
+    await expect(count).toHaveText('第 6/6 条');
+    await caption.getByRole('button', { name: '切到这个分支' }).click();
+    await expect(count).toHaveText('第 6/6 条');
     await expect(viewport.getByText('旧分支：林婉在雨里等', { exact: true })).toBeInViewport();
     await expect.poll(lastReply).toMatch(/^旧分支：林婉在雨里等/);
 
@@ -224,7 +246,7 @@ test('搜索历史消息：定位命中并逐处查看，选区命中展开引�
     // 切换会话同样清掉高亮。
     await query.fill('林婉');
     await hit('推开木门').click();
-    await expect(count).toHaveText('第 1/6 处');
+    await expect(count).toHaveText('第 1/6 条');
     await menu(page, '会话', '历史会话');
     await page.locator('.session-history-link').filter({ hasText: sideTitle }).click();
     await expect(page.locator('.agent-title-text')).toHaveText(sideTitle);
