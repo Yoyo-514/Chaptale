@@ -4,6 +4,8 @@ import { createInterface } from 'node:readline';
 
 import { serveApplication } from '@chaptale/app-host';
 
+import { withMobileFileCleanup } from './cleanup.ts';
+
 // 原生层传入一条 Unix 套接字的描述符和应用私有目录；每行一个 JSON 包。
 const [descriptor, rootDir] = process.argv.slice(2);
 const socket = new Socket({ fd: Number(descriptor) });
@@ -22,8 +24,8 @@ void serveApplication(
       settingsFile: join(hostRoot, 'settings.json')
     }
   },
-  {
+  withMobileFileCleanup({
     send: packet => void socket.write(`${JSON.stringify(packet)}\n`),
     receive: listener => void createInterface({ input: socket }).on('line', line => listener(JSON.parse(line)))
-  }
+  })
 ).catch((error: unknown) => console.error(error));

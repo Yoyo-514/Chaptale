@@ -5,12 +5,15 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
+    "test": "cd ../.. && vitest run --config vitest.config.ts --project mobile",
     "android:prepare": "node scripts/prepare-android.mjs",
     "android:sync": "pnpm --filter @chaptale/mobile-ui build && cap sync android"
   },
   "dependencies": {
     "@capacitor/android": "catalog:",
+    "@capacitor/app": "catalog:",
     "@capacitor/core": "catalog:",
+    "@capacitor/keyboard": "catalog:",
     "@chaptale/app-host": "workspace:*",
     "@earendil-works/pi-coding-agent": "catalog:",
     "@earendil-works/pi-mcp": "catalog:",
@@ -20,6 +23,7 @@
     "@capacitor/cli": "catalog:",
     "@types/node": "catalog:",
     "typescript": "catalog:",
-    "vite": "catalog:"
+    "vite": "catalog:",
+    "vitest": "catalog:"
   }
 }

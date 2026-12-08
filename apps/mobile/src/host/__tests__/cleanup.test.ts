@@ -1,0 +1,83 @@
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import type { ApplicationPacket, ApplicationRequest } from '@chaptale/app-host/protocol';
+
+import { withMobileFileCleanup } from '../cleanup.ts';
+
+describe('withMobileFileCleanup', () => {
+  const dirs: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of dirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('删除会话成功后移除宿主返回的历史文件再转发回执', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'chaptale-mobile-cleanup-'));
+    dirs.push(dir);
+    const sessionFile = join(dir, 'session.jsonl');
+    await writeFile(sessionFile, '{"type":"session"}\n', 'utf8');
+
+    const sent: ApplicationPacket[] = [];
+    let onRequest: ((request: ApplicationRequest) => void) | undefined;
+    const wrapped = withMobileFileCleanup({
+      send: packet => sent.push(packet),
+      receive: listener => {
+        onRequest = listener;
+      }
+    });
+    wrapped.receive(() => {});
+
+    onRequest!({
+      type: 'agent',
+      request: { id: 'req-1', command: { method: 'deleteSessions', input: { sessionIds: ['s1'] } } }
+    });
+    wrapped.send({
+      type: 'agent',
+      packet: { type: 'reply', reply: { id: 'req-1', ok: true, value: { files: [sessionFile] } } }
+    });
+
+    await expect.poll(() => sent.length).toBe(1);
+    await expect(access(sessionFile)).rejects.toThrow();
+    expect(sent[0]).toEqual({
+      type: 'agent',
+      packet: { type: 'reply', reply: { id: 'req-1', ok: true, value: { files: [sessionFile] } } }
+    });
+  });
+
+  it('删除文件失败时向界面返回错误回执而不是假装成功', async () => {
+    const sent: ApplicationPacket[] = [];
+    let onRequest: ((request: ApplicationRequest) => void) | undefined;
+    const wrapped = withMobileFileCleanup(
+      {
+        send: packet => sent.push(packet),
+        receive: listener => {
+          onRequest = listener;
+        }
+      },
+      async () => {
+        throw new Error('磁盘只读');
+      }
+    );
+    wrapped.receive(() => {});
+
+    onRequest!({
+      type: 'agent',
+      request: { id: 'req-2', command: { method: 'deleteSessions', input: { sessionIds: ['s2'] } } }
+    });
+    wrapped.send({
+      type: 'agent',
+      packet: { type: 'reply', reply: { id: 'req-2', ok: true, value: { files: ['/tmp/a.jsonl'] } } }
+    });
+
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0]).toEqual({
+      type: 'agent',
+      packet: { type: 'reply', reply: { id: 'req-2', ok: false, error: '磁盘只读' } }
+    });
+  });
+});

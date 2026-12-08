@@ -17,8 +17,10 @@ allowBuilds:
 
 catalog:
   '@capacitor/android': ^9.1.0
+  '@capacitor/app': ^9.0.2
   '@capacitor/cli': ^9.1.0
   '@capacitor/core': ^9.1.0
+  '@capacitor/keyboard': ^9.0.0
   '@earendil-works/pi-agent-core': ^1.8.0
   '@earendil-works/pi-ai': ^1.8.0
   '@earendil-works/pi-coding-agent': ^1.8.0

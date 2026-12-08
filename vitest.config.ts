@@ -59,6 +59,28 @@ export const vitestProjects = [
       sequence: { groupOrder: 1 },
       include: ['src/**/*.test.ts']
     }
+  }),
+  defineProject({
+    test: {
+      name: 'mobile',
+      root: './apps/mobile',
+      environment: 'node',
+      include: ['src/**/*.test.ts']
+    }
+  }),
+  defineProject({
+    plugins: [vue()],
+    resolve: {
+      alias: {
+        '@': path.resolve(import.meta.dirname, './apps/mobile-ui/src')
+      }
+    },
+    test: {
+      name: 'mobile-ui',
+      root: './apps/mobile-ui',
+      environment: 'happy-dom',
+      include: ['src/**/*.test.ts']
+    }
   })
 ];
 
