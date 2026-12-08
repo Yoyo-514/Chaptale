@@ -23,7 +23,7 @@ let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
 async function copyDetail() {
   if (!formatted.value.detail) return;
-  await navigator.clipboard?.writeText(formatted.value.detail);
+  await navigator.clipboard.writeText(formatted.value.detail);
   copied.value = true;
   clearTimeout(copyTimer);
   copyTimer = setTimeout(() => {
