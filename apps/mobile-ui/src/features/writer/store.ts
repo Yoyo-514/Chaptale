@@ -444,11 +444,23 @@ export const useWriterStore = defineStore('mobile-writer', () => {
     }
   }
 
+  async function reloadActiveWork(): Promise<void> {
+    resetEditor();
+    await refreshEntries(activeWorkId.value, true);
+  }
+
   async function init(): Promise<void> {
     if (!unsubscribeCreation) {
       unsubscribeCreation = getHost().creation.subscribe(event => {
         const workId = activeWorkId.value;
-        if (!workId || event.cursor.workId !== workId) return;
+        if (!workId) return;
+        if (event.change.kind === 'library') {
+          if (event.change.work.id === workId) {
+            void reloadActiveWork();
+          }
+          return;
+        }
+        if (event.cursor.workId !== workId) return;
         const kind = event.change.kind;
         if (kind === 'entry' || kind === 'entries' || kind === 'move' || kind === 'textReplacement') {
           void refreshEntries(workId, false);
@@ -511,6 +523,7 @@ export const useWriterStore = defineStore('mobile-writer', () => {
     init,
     dispose,
     refreshEntries,
+    reloadActiveWork,
     openEntry,
     updateContent,
     updateTitle,

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue';
+import { computed, onMounted, onUnmounted } from 'vue';
+
+import type { Work } from '@chaptale/creation/contracts';
 
 import { ApprovalSheet, ChatView, useAgentStore } from '@/features/agent';
 import { SettingsView } from '@/features/settings';
 import { useWorksStore } from '@/features/works';
-import { WriterView } from '@/features/writer';
+import { WriterView, useWriterStore } from '@/features/writer';
 import { useBackHandler } from '@/platform';
 
 import { useShellStore } from './store.ts';
@@ -13,7 +15,28 @@ const appIconUrl = `${import.meta.env.BASE_URL}icon.png`;
 
 const shell = useShellStore();
 const works = useWorksStore();
+const writer = useWriterStore();
 const agent = useAgentStore();
+
+const runningModels = computed(() =>
+  agent.snapshot.sessions
+    .filter(session => session.running && session.model)
+    .map(session => `${session.model!.provider}/${session.model!.id}`)
+);
+
+async function handleWorkImported({ work, replaced }: { work: Work; replaced: boolean }) {
+  const hadNoWorks = works.works.length === 0;
+  const sameActiveWork = works.activeWorkId === work.id;
+  await works.refresh();
+  works.selectWork(work.id);
+  if (replaced && sameActiveWork) {
+    await writer.reloadActiveWork();
+  }
+  await agent.refreshHistory();
+  if (hadNoWorks && shell.returnOverlay === 'chat') {
+    shell.returnOverlay = 'none';
+  }
+}
 
 useBackHandler(
   () => shell.overlay === 'chat' && works.works.length > 0,
@@ -49,7 +72,15 @@ onUnmounted(() => {
       </div>
 
       <div v-else-if="shell.overlay === 'settings'" class="shell-overlay">
-        <SettingsView :initial-page="shell.settingsInitialPage" @close="shell.closeSettings()" />
+        <SettingsView
+          :initial-page="shell.settingsInitialPage"
+          :works="works.works"
+          :active-work-id="works.activeWorkId"
+          :active-work-dirty="writer.dirty"
+          :running-models="runningModels"
+          @close="shell.closeSettings()"
+          @work-imported="handleWorkImported"
+        />
       </div>
 
       <ApprovalSheet />

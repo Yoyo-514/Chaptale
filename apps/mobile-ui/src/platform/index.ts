@@ -15,3 +15,11 @@ export {
   useKeyboard
 } from './keyboard.ts';
 export { usePrefsStore, type MobileTheme } from './prefs.ts';
+export {
+  getWorkPackageBridge,
+  setWorkPackageBridgeForTest,
+  type PickWorkPackageResult,
+  type PreparedWorkPackageExport,
+  type SaveWorkPackageResult,
+  type WorkPackageBridge
+} from './work-package.ts';

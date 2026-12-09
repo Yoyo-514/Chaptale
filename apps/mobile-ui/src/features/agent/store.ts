@@ -162,6 +162,8 @@ export const useAgentStore = defineStore('mobile-agent', () => {
       unsubscribeCreation = getHost().creation.subscribe(event => {
         if (event.change.kind === 'review' || event.change.kind === 'reviewBatch') {
           void refreshPendingReviews();
+        } else if (event.change.kind === 'library') {
+          void refreshHistory();
         }
       });
     }

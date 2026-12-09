@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 
 import type { EditMode, ProviderSave, ProviderView } from '@chaptale/agent-host/protocol';
+import type { Work } from '@chaptale/creation/contracts';
 
 import { getHost, useBackHandler, usePrefsStore } from '@/platform';
 
@@ -10,20 +11,30 @@ import LogsPage from './LogsPage.vue';
 import ProviderEditPage from './ProviderEditPage.vue';
 import ProvidersPage from './ProvidersPage.vue';
 import SettingsHome from './SettingsHome.vue';
+import WorkPackagePage from './WorkPackagePage.vue';
 
-type SubPage = 'home' | 'providers' | 'provider-edit' | 'appearance' | 'logs';
+type SubPage = 'home' | 'providers' | 'provider-edit' | 'appearance' | 'packages' | 'logs';
 
 const props = withDefaults(
   defineProps<{
     initialPage?: 'home' | 'providers';
+    works?: Work[];
+    activeWorkId?: string | null;
+    activeWorkDirty?: boolean;
+    runningModels?: string[];
   }>(),
   {
-    initialPage: 'home'
+    initialPage: 'home',
+    works: () => [],
+    activeWorkId: null,
+    activeWorkDirty: false,
+    runningModels: undefined
   }
 );
 
 const emit = defineEmits<{
   close: [];
+  workImported: [payload: { work: Work; replaced: boolean }];
 }>();
 
 const prefs = usePrefsStore();
@@ -31,10 +42,13 @@ const prefs = usePrefsStore();
 const page = ref<SubPage>(props.initialPage);
 const providers = ref<ProviderView[]>([]);
 const defaultMode = ref<EditMode>('review');
+const stateRunningModels = ref<string[]>([]);
 const editingProvider = ref<ProviderView | null>(null);
 const savingProvider = ref(false);
 const notice = ref('');
 const editorRef = ref<InstanceType<typeof ProviderEditPage> | null>(null);
+
+const effectiveRunningModels = computed(() => props.runningModels ?? stateRunningModels.value);
 
 const title = computed(() => {
   switch (page.value) {
@@ -46,6 +60,8 @@ const title = computed(() => {
       return editingProvider.value?.id || '添加供应商';
     case 'appearance':
       return '外观与阅读';
+    case 'packages':
+      return '作品包导入与导出';
     default:
       return '本地运行日志';
   }
@@ -64,6 +80,9 @@ async function load() {
       getHost().agent.request('providers', undefined)
     ]);
     defaultMode.value = state.settings.defaultMode;
+    stateRunningModels.value = state.sessions
+      .filter(session => session.running && session.model)
+      .map(session => `${session.model!.provider}/${session.model!.id}`);
     providers.value = list;
   } catch (error) {
     report(error);
@@ -176,8 +195,10 @@ onMounted(() => {
       v-if="page === 'home'"
       :providers="providers"
       :default-mode="defaultMode"
+      :work-count="works.length"
       @open-providers="page = 'providers'"
       @open-appearance="page = 'appearance'"
+      @open-packages="page = 'packages'"
       @open-logs="page = 'logs'"
       @update-default-mode="handleUpdateDefaultMode"
     />
@@ -194,12 +215,22 @@ onMounted(() => {
       ref="editorRef"
       :provider="editingProvider"
       :saving="savingProvider"
+      :running-models="effectiveRunningModels"
       @save="handleSaveProvider"
       @delete="handleDeleteProvider"
       @notice="notice = $event"
     />
 
     <AppearancePage v-else-if="page === 'appearance'" />
+
+    <WorkPackagePage
+      v-else-if="page === 'packages'"
+      :works="works"
+      :active-work-id="activeWorkId"
+      :active-work-dirty="activeWorkDirty"
+      @notice="notice = $event"
+      @imported="emit('workImported', $event)"
+    />
 
     <LogsPage v-else />
   </section>

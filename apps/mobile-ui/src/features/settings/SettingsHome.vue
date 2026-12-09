@@ -5,14 +5,21 @@ import type { EditMode, ProviderView } from '@chaptale/agent-host/protocol';
 
 import { type MobileTheme, usePrefsStore } from '@/platform';
 
-const props = defineProps<{
-  providers: ProviderView[];
-  defaultMode: EditMode;
-}>();
+const props = withDefaults(
+  defineProps<{
+    providers: ProviderView[];
+    defaultMode: EditMode;
+    workCount?: number;
+  }>(),
+  {
+    workCount: 0
+  }
+);
 
 const emit = defineEmits<{
   openProviders: [];
   openAppearance: [];
+  openPackages: [];
   openLogs: [];
   updateDefaultMode: [mode: EditMode];
 }>();
@@ -49,6 +56,13 @@ const currentModeLabel = computed(() => MODES.find(item => item.value === props.
         <span class="i-mingcute-palette-line size-5 row-accent" aria-hidden="true" />
         <span class="row-label">外观与阅读</span>
         <span class="row-value">{{ currentThemeLabel }} · {{ prefs.fontSize }}px</span>
+        <span class="i-mingcute-right-line size-4 row-arrow" aria-hidden="true" />
+      </button>
+
+      <button type="button" class="nav-row" @click="emit('openPackages')">
+        <span class="i-mingcute-transfer-line size-5 row-accent" aria-hidden="true" />
+        <span class="row-label">作品包导入与导出</span>
+        <span class="row-value">{{ workCount }} 部作品</span>
         <span class="i-mingcute-right-line size-4 row-arrow" aria-hidden="true" />
       </button>
     </div>
