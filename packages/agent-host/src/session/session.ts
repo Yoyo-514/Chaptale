@@ -39,6 +39,8 @@ export interface CreateHostSessionOptions {
   toolAccess?: HostToolAccess;
   /** 仅注入应用全局与作品目录中已启用的技能；省略时不加载任何技能。 */
   skills?: () => Skill[];
+  /** 由宿主显式装配的原生扩展工厂（如会话附件上下文展开）。 */
+  extensions?: ExtensionFactory[] | ((sessionManager: SessionManager) => ExtensionFactory[]);
 }
 
 /**
@@ -73,6 +75,10 @@ export async function createHostSession(options: CreateHostSessionOptions): Prom
   const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off' });
   const extensionFactories: ExtensionFactory[] = [writingCompaction(settingsManager, sessionManager, modelRuntime)];
   if (bindings) extensionFactories.push(...bindings.extensions);
+  if (options.extensions) {
+    const extra = typeof options.extensions === 'function' ? options.extensions(sessionManager) : options.extensions;
+    extensionFactories.push(...extra);
+  }
   const { prefixMessages } = options;
   if (prefixMessages) {
     extensionFactories.push(pi => {

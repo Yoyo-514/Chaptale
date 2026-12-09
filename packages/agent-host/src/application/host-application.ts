@@ -144,7 +144,9 @@ export class HostApplication {
   }
 
   private models(): ModelChoice[] {
-    return this.options.modelRuntime.getAvailableSnapshot().map(({ provider, id, name }) => ({ provider, id, name }));
+    return this.options.modelRuntime
+      .getAvailableSnapshot()
+      .map(({ provider, id, name, input }) => ({ provider, id, name, supportsImages: input.includes('image') }));
   }
 
   snapshot(): HostState {
@@ -182,7 +184,11 @@ export class HostApplication {
           .prompt(
             command.input.text,
             command.input.editorContext && structuredClone(command.input.editorContext),
-            command.input.delivery
+            command.input.delivery,
+            {
+              references: command.input.references && structuredClone(command.input.references),
+              attachments: command.input.attachments
+            }
           );
       case 'dequeue':
         return this.sessions.live(command.input.id).dequeue(command.input.delivery, command.input.index);
@@ -193,8 +199,14 @@ export class HostApplication {
             command.input.entryId,
             command.input.text,
             command.input.editorContext && structuredClone(command.input.editorContext),
-            command.input.discardPending
+            command.input.discardPending,
+            {
+              references: command.input.references && structuredClone(command.input.references),
+              attachments: command.input.attachments
+            }
           );
+      case 'locateAttachment':
+        return this.sessions.locateAttachment(command.input.id, command.input.attachmentId);
       case 'switchBranch':
         return this.sessions.live(command.input.id).switchBranch(command.input.leafId, command.input.discardPending);
       case 'cancel':

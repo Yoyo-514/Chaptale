@@ -83,12 +83,23 @@ export class HistorySearch {
     for (const hit of hits) {
       // SAFETY: 索引只记可搜索的消息行，历史文件只在末尾追加，按记下的位置读回的仍是这一行。
       const message = historyMessage(await readLine(hit.path, hit.offset, hit.length))!;
-      const missing = terms.filter(term => !containsAllTerms(message.text, [term]));
-      const inSelection = missing.length > 0 && message.selection.length > 0;
-      const source = inSelection ? message.selection : message.text;
-      const index = Math.max(0, source.search(inSelection ? termPattern(missing) : pattern));
+      const missingFromText = terms.filter(term => !containsAllTerms(message.text, [term]));
+      const inSelection =
+        missingFromText.length > 0 &&
+        message.selection.length > 0 &&
+        containsAllTerms(message.selection, missingFromText);
+      const meta = message.meta ?? '';
+      const inMeta = !inSelection && missingFromText.length > 0 && meta.length > 0;
+      const source = inSelection ? message.selection : inMeta ? meta : message.text;
+      const index = Math.max(0, source.search(inSelection || inMeta ? termPattern(missingFromText) : pattern));
       const list = listed.get(hit.path) ?? [];
-      list.push({ entryId: hit.entryId, role: hit.role, snippet: snippet(source, index), inSelection });
+      list.push({
+        entryId: hit.entryId,
+        role: hit.role,
+        snippet: snippet(source, index),
+        inSelection,
+        ...(inMeta && { inMeta: true })
+      });
       listed.set(hit.path, list);
     }
     const results: HistorySearchSession[] = [];

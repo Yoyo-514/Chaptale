@@ -1,14 +1,22 @@
 import { SessionManager, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, rename } from 'node:fs/promises';
+import { mkdir, open as openFileHandle, readdir, rename } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 
 import type { CreationApplication } from '@chaptale/creation/application';
 
+import {
+  existingSessionAttachmentsDir,
+  isInsideSessionAttachments,
+  locateSessionAttachment,
+  moveSessionAttachments,
+  sessionAttachmentContextExtension
+} from '../attachments/index.ts';
 import type { HostMcpService, SessionMcpBridge } from '../mcp/index.ts';
 import type { ToolAuthorizer } from '../permissions/tool-authorizer.ts';
 import {
   type BranchView,
+  type ChatAttachment,
   type HistoryItem,
   type HostChange,
   instructionsEntryType,
@@ -39,8 +47,31 @@ const archiveId = (workId: string, file: string) => `backup:${workId}:${basename
 /** 已打开的会话；只读历史只有视图，没有可继续的会话。 */
 interface OpenSession {
   view: SessionView;
+  /** JSONL 头里真正的原生会话 ID（备份历史显示 ID 带 backup: 前缀，附件目录仍用原生 ID）。 */
+  storageSessionId: string | null;
   live?: LiveSession;
   mcp?: SessionMcpBridge;
+}
+
+/** 读取 JSONL 首行头记录中的原生会话 ID；读不到或损坏时返回 null。 */
+async function readHeaderSessionId(file: string): Promise<string | null> {
+  try {
+    const handle = await openFileHandle(file, 'r');
+    try {
+      const buffer = Buffer.alloc(4096);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      const chunk = buffer.subarray(0, bytesRead).toString('utf8');
+      const newline = chunk.indexOf('\n');
+      const firstLine = (newline === -1 ? chunk : chunk.slice(0, newline)).trim();
+      if (!firstLine) return null;
+      const parsed = JSON.parse(firstLine) as { type?: unknown; id?: unknown };
+      return parsed.type === 'session' && typeof parsed.id === 'string' && parsed.id ? parsed.id : null;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
 }
 
 export interface HostSessionsOptions {
@@ -130,7 +161,14 @@ export class HostSessions {
       skills: skillsState,
       mcp
     });
-    return this.attach({ view: live.view, live, mcp });
+    return this.attach({ view: live.view, storageSessionId: session.sessionId, live, mcp });
+  }
+
+  /** 定位已打开会话（含只读与备份历史）中的附件原件路径。 */
+  async locateAttachment(id: string, attachmentId: string): Promise<ChatAttachment & { path: string }> {
+    const record = this.get(id);
+    if (!record.storageSessionId) throw new Error('当前会话历史缺少会话标识，无法定位附件');
+    return locateSessionAttachment(record.view.file, record.storageSessionId, attachmentId);
   }
 
   /** 同一历史文件只打开一次；正在打开时共用同一次操作。 */
@@ -236,6 +274,7 @@ export class HostSessions {
     const target = join(this.options.sessionDir, workId, basename(item.file));
     await mkdir(dirname(target), { recursive: true });
     await rename(item.file, target);
+    await moveSessionAttachments(item.file, target, sessionId);
     // SAFETY: 能找到作品说明作品应用已装配。
     const forgotten = this.options.creation!.executeAuthor({
       method: 'forgetSessions',
@@ -250,7 +289,14 @@ export class HostSessions {
     const ids = new Set(sessionIds);
     const open = [...this.open].filter(([, { view }]) => view.sessionId !== null && ids.has(view.sessionId));
     if (open.some(([, { view }]) => view.running || view.compacting)) throw new Error('有会话正在运行，停止后才能删除');
-    const files = (await this.history()).filter(item => ids.has(item.id)).map(item => item.file);
+    const matched = (await this.history()).filter(item => ids.has(item.id));
+    const files: string[] = [];
+    for (const item of matched) {
+      files.push(item.file);
+      const realSessionId = item.id.startsWith('backup:') ? await readHeaderSessionId(item.file) : item.id;
+      const attachmentsDir = await existingSessionAttachmentsDir(item.file, realSessionId);
+      if (attachmentsDir) files.push(attachmentsDir);
+    }
     const { creation } = this.options;
     if (creation) {
       for (const id of ids) rejectPendingChanges(creation, id);
@@ -359,6 +405,7 @@ export class HostSessions {
       // 只读视图使用新的随机 id，避免与同一会话 id 的可写副本冲突。
       const { readonly, messages, sessionId, name } = history;
       return this.attach({
+        storageSessionId: sessionId,
         view: {
           id: randomUUID(),
           sessionId: archived ? archiveId(workId!, file) : sessionId,
@@ -379,7 +426,7 @@ export class HostSessions {
       skills: opened.skills,
       mcp: opened.mcp
     });
-    return this.attach({ view: live.view, live, mcp: opened.mcp });
+    return this.attach({ view: live.view, storageSessionId: live.session.sessionId, live, mcp: opened.mcp });
   }
 
   private tools(cwd: string): ToolDefinition[] {
@@ -413,6 +460,10 @@ export class HostSessions {
         systemPrompt: () => `${callbacks.systemPrompt()}\n\n${deferredWorkToolsPrompt}${works.prompt(work)}`
       }),
       skills: () => skillsState.currentSkills(),
+      extensions: (manager: SessionManager) => {
+        const file = manager.getSessionFile();
+        return file ? [sessionAttachmentContextExtension(file, manager.getSessionId())] : [];
+      },
       toolAccess: {
         tools: this.tools(cwd),
         mcpExtensions: mcp.extensions,
@@ -422,7 +473,16 @@ export class HostSessions {
           const workId = work && works.find(work.id) ? work.id : null;
           return authorizer.authorize(
             request,
-            { workId, mcp, allowsSkillTarget: target => skillsState.allowsTarget(target) },
+            {
+              workId,
+              mcp,
+              allowsSkillTarget: target => skillsState.allowsTarget(target),
+              allowsAttachmentTarget: target => {
+                const record = this.open.get(request.sessionId);
+                if (!record?.storageSessionId) return false;
+                return isInsideSessionAttachments(record.view.file, record.storageSessionId, target);
+              }
+            },
             signal
           );
         },

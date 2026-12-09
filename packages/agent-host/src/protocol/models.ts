@@ -5,6 +5,8 @@ export interface ModelRef {
 
 export interface ModelChoice extends ModelRef {
   name: string;
+  /** 模型是否声明支持图片输入（来自原生模型 `input` 能力列表）。 */
+  supportsImages?: boolean;
 }
 
 /** models.json 中的模型条目；界面未展示的原生字段原样保留。 */

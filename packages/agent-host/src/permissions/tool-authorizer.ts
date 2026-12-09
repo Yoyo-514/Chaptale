@@ -35,6 +35,8 @@ export interface ToolCallScope {
   mcp: SessionMcpBridge;
   /** 目标是否落在已启用技能的目录内。 */
   allowsSkillTarget: (target: string) => boolean;
+  /** 目标是否落在当前会话自己的附件目录内（仅自动放行原生只读工具）。 */
+  allowsAttachmentTarget?: (target: string) => Promise<boolean> | boolean;
 }
 
 /**
@@ -66,10 +68,14 @@ export class ToolAuthorizer {
     const { workId } = scope;
     const mcpDecision = await this.authorizeMcp(request, workId, scope.mcp, signal);
     if (mcpDecision) return mcpDecision;
-    // 原生文件工具在工作目录与已启用技能目录内不逐次询问，目录外先匹配本机规则，未命中则由作者授权。
+    // 原生文件工具在工作目录、已启用技能目录及当前会话附件目录内不逐次询问，其余路径先匹配本机规则，未命中则由作者授权。
     const fsRead = await inspectFsReadTarget(request.toolName, request.input, request.cwd);
     if (fsRead) {
-      if (fsRead.inCwd || (fsRead.target !== undefined && scope.allowsSkillTarget(fsRead.target)))
+      if (
+        fsRead.inCwd ||
+        (fsRead.target !== undefined &&
+          (scope.allowsSkillTarget(fsRead.target) || (await scope.allowsAttachmentTarget?.(fsRead.target))))
+      )
         return { allow: true };
       if (this.permitted({ sessionId: request.sessionId, workId, target: fsRead.target })) return { allow: true };
     }

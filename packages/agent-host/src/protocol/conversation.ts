@@ -18,6 +18,21 @@ export interface ReadonlyHistory {
   lines: number[];
 }
 
+/** 单条消息最多附带的会话附件个数。 */
+export const maxMessageAttachments = 10;
+/** 单个会话附件的最大体积（25 MiB）。 */
+export const maxAttachmentBytes = 25 * 1024 * 1024;
+/** 单文件超过附件上限时的引导提示。 */
+export const attachmentSizeLimitHint =
+  '单个附件不能超过 25 MB；若需 Agent 读取大文件，可直接把文件路径发给它，由它通过只读工具按需读取';
+
+/** 统一格式化附件体积，前后端展示与提示词共用。 */
+export function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 /** 发送消息时附带的当前打开标签定位与可选框选原文；正文由 Agent 按需调用 work_read 读取。 */
 export interface EditorContext {
   workId: string;
@@ -26,6 +41,31 @@ export interface EditorContext {
   section: 'manuscript' | 'resource';
   selection?: string;
 }
+
+/** 作者通过 @ 引用的当前作品条目；正文仍由 Agent 按需调用 work_read / work_ls 读取。 */
+export interface ChatEntryReference {
+  workId: string;
+  entryId: string;
+  title: string;
+  section: 'manuscript' | 'resource';
+  kind: 'document' | 'directory' | 'file';
+  fileName?: string;
+}
+
+/** 会话内已落盘的附件元数据；原件存放在会话附件目录，不随流式事件传输。 */
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: 'image' | 'file';
+}
+
+/** 发送或编辑消息时提交的附件输入：新建来自本机路径或内存字节，复用则携带会话中已有附件 ID。 */
+export type MessageAttachmentInput =
+  | { source: 'path'; path: string; name?: string; mimeType?: string }
+  | { source: 'bytes'; name: string; mimeType: string; data: Uint8Array }
+  | { source: 'existing'; attachmentId: string };
 
 /** 工具结果中用于阅读摘要的元数据，正文只通过原始结果传输一次。 */
 export interface ToolResultInfo {
@@ -88,6 +128,10 @@ export interface ChatMessage {
   nestedToolsComplete?: boolean;
   /** 作者消息关联的编辑上下文（仅在有选区时在气泡上方显示引用块）。 */
   editorContext?: EditorContext;
+  /** 作者通过 @ 引用的作品条目。 */
+  references?: ChatEntryReference[];
+  /** 作者随消息附带的会话附件元数据。 */
+  attachments?: ChatAttachment[];
   /** 作者手动通过 /skill:名称 触发的技能标识，气泡按紧凑标签展示。 */
   skill?: SkillInvocationView;
   /** 该条消息所在分叉点的兄弟分支信息。 */
@@ -130,6 +174,8 @@ export interface QueuedMessage {
   delivery: QueuedDelivery;
   text: string;
   editorContext?: EditorContext;
+  references?: ChatEntryReference[];
+  attachments?: ChatAttachment[];
   skill?: SkillInvocationView;
 }
 
@@ -183,12 +229,13 @@ export interface HistoryMessageVersion {
   current: boolean;
 }
 
-/** 一条命中的消息：摘录取自命中处前后；正文里没有、只在作者消息的选区原文里命中时 inSelection 为 true，摘录取自选区。 */
+/** 一条命中的消息：摘录取自命中处前后；正文未命中而在选区或引用/附件名称命中时分别标记。 */
 export interface HistorySearchHit {
   entryId: string;
   role: 'user' | 'assistant';
   snippet: string;
   inSelection: boolean;
+  inMeta?: boolean;
   versionId?: string;
 }
 

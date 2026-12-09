@@ -2,13 +2,16 @@ import type { AgentSession, AgentSessionEvent, ToolCallEvent, ToolResultEvent } 
 
 import type { CreationApplication } from '@chaptale/creation/application';
 
+import { materializeAttachments } from '../attachments/index.ts';
 import { prefixMessages, systemPrompt } from '../instructions/instructions.ts';
 import type { SessionMcpBridge } from '../mcp/index.ts';
 import {
   type AgentInstructions,
+  type ChatEntryReference,
   type EditMode,
   type EditorContext,
   type HostChange,
+  type MessageAttachmentInput,
   type NestedToolView,
   type QueuedDelivery,
   type QueuedMessage,
@@ -27,6 +30,24 @@ import { decodeUserPrompt, encodeUserPrompt } from './user-prompt.ts';
 /** 当前请求使用的指令；创建会话前交给 SDK 回调，之后在每次发送前更新。 */
 export interface AppliedInstructions {
   entries: AgentInstructions;
+}
+
+export interface PromptPayloadOptions {
+  references?: readonly ChatEntryReference[];
+  attachments?: readonly MessageAttachmentInput[];
+}
+
+function dedupeReferences(references?: readonly ChatEntryReference[]): ChatEntryReference[] | undefined {
+  if (!references?.length) return undefined;
+  const seen = new Set<string>();
+  const result: ChatEntryReference[] = [];
+  for (const item of references) {
+    const key = `${item.workId}\0${item.entryId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ ...item });
+  }
+  return result.length ? result : undefined;
 }
 
 /** 把指令接到 SDK：system 条目经 reload 生效，user/assistant 条目在每次请求时读取。 */
@@ -96,18 +117,35 @@ export class LiveSession {
     this.unsubscribe = session.subscribe(event => this.onEvent(event));
   }
 
-  async prompt(text: string, context?: EditorContext, delivery: QueuedDelivery = 'steer'): Promise<void> {
+  async prompt(
+    text: string,
+    context?: EditorContext,
+    delivery: QueuedDelivery = 'steer',
+    options?: PromptPayloadOptions
+  ): Promise<void> {
     const { view } = this;
-    if (!text.trim()) throw new Error('消息不能为空');
+    const attachmentInputs = options?.attachments ?? [];
+    const references = dedupeReferences(options?.references);
+    if (!text.trim() && attachmentInputs.length === 0) throw new Error('消息不能为空');
     if (view.compacting) throw new Error('该会话正在运行压缩，请等待结束或停止后再发送');
     if (view.running) {
       // 重载与停止尚未进入可插话的生成阶段，拒收后由界面把该消息标为发送失败。
       if (this.cancelled || !this.session.isStreaming) throw new Error('会话正在启动或停止，请稍后再发送');
-      const encoded = await encodeUserPrompt(text, context, view.workId, this.skills?.currentSkills() ?? []);
-      const results = this.reviewResults?.prepare();
-      if (results) await this.session.sendCustomMessage(results, { triggerTurn: false, deliverAs: delivery });
-      if (delivery === 'followUp') await this.session.followUp(encoded);
-      else await this.session.steer(encoded);
+      const materialized = await materializeAttachments(view.file, this.session.sessionId, attachmentInputs);
+      try {
+        this.assertImageSupport(materialized.attachments);
+        const encoded = await encodeUserPrompt(text, context, view.workId, this.skills?.currentSkills() ?? [], {
+          references,
+          attachments: materialized.attachments
+        });
+        const results = this.reviewResults?.prepare();
+        if (results) await this.session.sendCustomMessage(results, { triggerTurn: false, deliverAs: delivery });
+        if (delivery === 'followUp') await this.session.followUp(encoded);
+        else await this.session.steer(encoded);
+      } catch (error) {
+        await materialized.rollback();
+        throw error;
+      }
       return;
     }
     const model = this.session.model;
@@ -118,9 +156,21 @@ export class LiveSession {
     if (!hasAuth) {
       throw new Error(`未配置供应商“${model.provider}”的 API 密钥，请在模型设置中填写后重试`);
     }
-    await this.skills?.refresh();
-    const encoded = await encodeUserPrompt(text, context, view.workId, this.skills?.currentSkills() ?? []);
-    const results = this.reviewResults?.prepare();
+    const materialized = await materializeAttachments(view.file, this.session.sessionId, attachmentInputs);
+    let encoded: string;
+    let results: ReturnType<SessionReviewResults['prepare']>;
+    try {
+      this.assertImageSupport(materialized.attachments);
+      await this.skills?.refresh();
+      encoded = await encodeUserPrompt(text, context, view.workId, this.skills?.currentSkills() ?? [], {
+        references,
+        attachments: materialized.attachments
+      });
+      results = this.reviewResults?.prepare();
+    } catch (error) {
+      await materialized.rollback();
+      throw error;
+    }
     this.launch(async () => {
       if (results) {
         await this.session.sendCustomMessage(results, { triggerTurn: false });
@@ -128,6 +178,13 @@ export class LiveSession {
       }
       await this.session.prompt(encoded, { expandPromptTemplates: false });
     });
+  }
+
+  private assertImageSupport(attachments: readonly { kind: 'image' | 'file' }[]): void {
+    const model = this.session.model;
+    if (model && !model.input.includes('image') && attachments.some(item => item.kind === 'image')) {
+      throw new Error('当前模型不支持图片，请切换支持读图的模型或移除图片后再发送');
+    }
   }
 
   clearError(): void {
@@ -162,24 +219,50 @@ export class LiveSession {
   }
 
   /** 基于目标作者消息在原生会话树原地分叉并重发。 */
-  async editMessage(entryId: string, text: string, context?: EditorContext, discardPending = false): Promise<void> {
-    if (!text.trim()) throw new Error('消息不能为空');
+  async editMessage(
+    entryId: string,
+    text: string,
+    context?: EditorContext,
+    discardPending = false,
+    options?: PromptPayloadOptions
+  ): Promise<void> {
+    const attachmentInputs = options?.attachments ?? [];
+    if (!text.trim() && attachmentInputs.length === 0) throw new Error('消息不能为空');
     if (this.view.running || this.view.compacting) throw new Error('请在当前操作结束后再编辑或重发消息');
     const manager = this.session.sessionManager;
     const entry = manager.getEntry(entryId);
     if (!entry || entry.type !== 'message' || entry.message.role !== 'user') throw new Error('目标作者消息不存在');
-    if (this.creation) {
-      withdrawBranchPendingChanges(this.creation, this.session.sessionId, discardPending);
-      this.reviewResults?.reset();
+    const model = this.session.model;
+    if (!model) throw new Error('请先选择模型');
+    const runtime = this.session.modelRuntime;
+    const hasAuth =
+      runtime.hasConfiguredAuth(model.provider) || (await runtime.checkAuth(model.provider)) !== undefined;
+    if (!hasAuth) {
+      throw new Error(`未配置供应商“${model.provider}”的 API 密钥，请在模型设置中填写后重试`);
     }
-    await rewindForMessageEdit(this.session, entryId, this.view.instructions, this.view.mode!);
-    this.syncWorkTools();
-    this.view.messages = transcriptView(manager, this.toolTargets());
-    this.view.usage = this.usage();
-    delete this.view.error;
-    delete this.view.noticeLevel;
-    this.emit({ kind: 'session', session: this.view });
-    await this.prompt(text, context);
+    // 在撤回待审修改与回退会话树之前先完成附件落盘与读图能力校验，避免校验失败导致分支误回退。
+    const materialized = await materializeAttachments(this.view.file, this.session.sessionId, attachmentInputs);
+    try {
+      this.assertImageSupport(materialized.attachments);
+      if (this.creation) {
+        withdrawBranchPendingChanges(this.creation, this.session.sessionId, discardPending);
+        this.reviewResults?.reset();
+      }
+      await rewindForMessageEdit(this.session, entryId, this.view.instructions, this.view.mode!);
+      this.syncWorkTools();
+      this.view.messages = transcriptView(manager, this.toolTargets());
+      this.view.usage = this.usage();
+      delete this.view.error;
+      delete this.view.noticeLevel;
+      this.emit({ kind: 'session', session: this.view });
+      await this.prompt(text, context, 'steer', {
+        references: options?.references,
+        attachments: materialized.attachments.map(item => ({ source: 'existing' as const, attachmentId: item.id }))
+      });
+    } catch (error) {
+      await materialized.rollback();
+      throw error;
+    }
   }
 
   /** 切换到原生会话树的另一分支叶子，并落盘记录当前活动分支。 */

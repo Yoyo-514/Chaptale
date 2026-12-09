@@ -5,10 +5,12 @@ import type { IndexedSessionFile, IndexedSessionMessage } from '@chaptale/creati
 
 import { decodeUserPrompt } from '../conversation/user-prompt.ts';
 
-type HistoryMessage = Pick<IndexedSessionMessage, 'entryId' | 'role' | 'text' | 'selection'> & { time: number };
+type HistoryMessage = Pick<IndexedSessionMessage, 'entryId' | 'role' | 'text' | 'selection' | 'meta'> & {
+  time: number;
+};
 
 /**
- * 一行历史里的作者消息或 Agent 回复：可搜索的正文，作者消息另带选区原文；思考、工具调用与工具结果不搜。
+ * 一行历史里的作者消息或 Agent 回复：可搜索的正文，作者消息另带选区原文与引用/附件名称；思考、工具调用与工具结果不搜。
  * time 与 pi 列出历史时的“最近活动”取法一致：用消息自带的时间，没有时用记录时间。
  */
 export function historyMessage(value: unknown): HistoryMessage | null {
@@ -31,9 +33,17 @@ export function historyMessage(value: unknown): HistoryMessage | null {
       : Array.isArray(content)
         ? content.map(block => (block?.type === 'text' && typeof block.text === 'string' ? block.text : '')).join('')
         : '';
-  if (role === 'assistant') return { entryId: entry.id, role, text: raw, selection: '', time };
-  const { text, editorContext } = decodeUserPrompt(raw);
-  return { entryId: entry.id, role, text, selection: editorContext?.selection ?? '', time };
+  if (role === 'assistant') return { entryId: entry.id, role, text: raw, selection: '', meta: '', time };
+  const { text, editorContext, references, attachments } = decodeUserPrompt(raw);
+  const metaParts = [...(references?.map(item => item.title) ?? []), ...(attachments?.map(item => item.name) ?? [])];
+  return {
+    entryId: entry.id,
+    role,
+    text,
+    selection: editorContext?.selection ?? '',
+    meta: metaParts.join('\n'),
+    time
+  };
 }
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -93,7 +103,8 @@ export async function readAppended(
       if (!message) continue;
       const { time, ...searchable } = message;
       modified = Math.max(modified, time);
-      if (searchable.text || searchable.selection) messages.push({ ...searchable, offset, length: line.length });
+      if (searchable.text || searchable.selection || searchable.meta)
+        messages.push({ ...searchable, offset, length: line.length });
     }
     if (previous && tail.end === previous.size) return null;
     // 走到这里时 tail 是这次读到的行（或整份重读时还没有完整的行），都在 bytes 范围内。

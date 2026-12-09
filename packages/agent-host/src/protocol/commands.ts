@@ -3,11 +3,14 @@ import type { CleanupFailure, ImportWorkPackageInput, Work, WorkReplacement } fr
 
 import type {
   BranchView,
+  ChatAttachment,
+  ChatEntryReference,
   ChatMessage,
   EditorContext,
   HistoryItem,
   HistorySearchScope,
   HistorySearchSession,
+  MessageAttachmentInput,
   NestedToolView,
   QueuedDelivery,
   QueuedMessage,
@@ -58,15 +61,35 @@ export interface HostCommands {
    */
   assignSession: { input: { sessionId: string; workId: string }; output: string | null };
   prompt: {
-    input: { id: string; text: string; editorContext?: EditorContext; delivery?: QueuedDelivery };
+    input: {
+      id: string;
+      text: string;
+      editorContext?: EditorContext;
+      references?: ChatEntryReference[];
+      attachments?: MessageAttachmentInput[];
+      delivery?: QueuedDelivery;
+    };
     output: void;
   };
   /** 撤回一条尚未被模型读取的排队消息；若已被模型消费则返回 null。 */
   dequeue: { input: { id: string; delivery: QueuedDelivery; index: number }; output: QueuedMessage | null };
   /** 基于目标作者消息在原生会话树原地分叉并重发；有未处理待审修改时需 discardPending 确认撤回。 */
   editMessage: {
-    input: { id: string; entryId: string; text: string; editorContext?: EditorContext; discardPending?: boolean };
+    input: {
+      id: string;
+      entryId: string;
+      text: string;
+      editorContext?: EditorContext;
+      references?: ChatEntryReference[];
+      attachments?: MessageAttachmentInput[];
+      discardPending?: boolean;
+    };
     output: void;
+  };
+  /** 定位已打开会话（含只读与备份历史）中的附件原件路径，供平台读取预览或打开。 */
+  locateAttachment: {
+    input: { id: string; attachmentId: string };
+    output: ChatAttachment & { path: string };
   };
   /** 切换到原生会话树的另一分支叶子；有未处理待审修改时需 discardPending 确认撤回。 */
   switchBranch: { input: { id: string; leafId: string; discardPending?: boolean }; output: void };

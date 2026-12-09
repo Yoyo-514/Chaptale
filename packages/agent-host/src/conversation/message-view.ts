@@ -15,6 +15,8 @@ function applyUserText(view: ChatMessage, raw: string) {
   const decoded = decodeUserPrompt(raw);
   view.text = decoded.text;
   if (decoded.editorContext) view.editorContext = decoded.editorContext;
+  if (decoded.references?.length) view.references = decoded.references;
+  if (decoded.attachments?.length) view.attachments = decoded.attachments;
   if (decoded.skill) view.skill = decoded.skill;
 }
 
