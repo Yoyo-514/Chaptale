@@ -40,10 +40,31 @@ export function toPlainPackage(file: string): Promise<void> {
   return rewriteContent(
     file,
     content => {
+      content.exec('DROP TABLE IF EXISTS package_session_attachments');
       content.exec('CREATE TABLE package_meta (format INTEGER NOT NULL, work TEXT NOT NULL) STRICT');
       content.prepare('INSERT INTO package_meta VALUES (3, ?)').run(JSON.stringify(work));
     },
     content => copyFileSync(content, file)
+  );
+}
+
+/** 改写成格式 4 的压缩作品包（不含会话附件表），用于验证向后兼容。 */
+export async function toFormat4Package(file: string): Promise<void> {
+  const { work } = readWorkPackage(file);
+  await rewriteContent(
+    file,
+    content => {
+      content.exec('DROP TABLE IF EXISTS package_session_attachments');
+    },
+    async content => {
+      await writePackage(file, content, work);
+      const database = new Database(file);
+      try {
+        database.exec('UPDATE package_meta SET format = 4');
+      } finally {
+        database.close();
+      }
+    }
   );
 }
 

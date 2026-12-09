@@ -267,7 +267,7 @@ export interface IndexedSessionFile {
   hasBranches: boolean;
 }
 
-/** 历史文件里一条可搜索的消息：作者消息或 Agent 回复的正文，作者消息附带的选区原文另存。offset、length 是这一行的字节位置。 */
+/** 历史文件里一条可搜索的消息：作者消息或 Agent 回复的正文，作者消息另带选区原文与引用/附件名称。offset、length 是这一行的字节位置。 */
 export interface IndexedSessionMessage {
   entryId: string;
   role: 'user' | 'assistant';
@@ -275,9 +275,10 @@ export interface IndexedSessionMessage {
   length: number;
   text: string;
   selection: string;
+  meta?: string;
 }
 
-export type SessionMessageHit = Omit<IndexedSessionMessage, 'text' | 'selection'> & { path: string };
+export type SessionMessageHit = Omit<IndexedSessionMessage, 'text' | 'selection' | 'meta'> & { path: string };
 
 /** 本机会话索引 session-index.sqlite：不存文字，可以删掉重建，不进作品包和备份。 */
 export interface SessionIndexRepository {

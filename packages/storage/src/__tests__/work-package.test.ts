@@ -10,7 +10,13 @@ import { CreationApplication } from '@chaptale/creation/application';
 import type { CreationResult, Entry, Work } from '@chaptale/creation/contracts';
 
 import { openCreationStorage } from '../index.ts';
-import { damagePackage, editPackageContent, packageSegments, toPlainPackage } from './fixtures/package.ts';
+import {
+  damagePackage,
+  editPackageContent,
+  packageSegments,
+  toFormat4Package,
+  toPlainPackage
+} from './fixtures/package.ts';
 import { application, value } from './fixtures/review.ts';
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -447,7 +453,7 @@ it('非作品包、旧格式与版本更新的作品包拒绝导入，作品库�
   });
   const later = await exportPackage(app, work.id);
   const newer = new Database(later);
-  newer.exec('UPDATE package_meta SET format = 5');
+  newer.exec('UPDATE package_meta SET format = 6');
   newer.close();
   expect(await target.execute({ method: 'inspectWorkPackage', input: { path: later } })).toMatchObject({
     ok: false,
@@ -602,4 +608,73 @@ it('单作品按 ID 查询与导出只读取目标作品，不打开作品库中
   ok(await app.execute({ method: 'exportWorkPackage', input: { workId: workA.id, path: out } }));
   const inspected = ok(await app.execute({ method: 'inspectWorkPackage', input: { path: out } }));
   expect(inspected.work).toMatchObject({ id: workA.id, title: workA.title, kind: workA.kind });
+});
+
+it('会话附件随作品包导出与恢复；本机已有该会话时跳过，格式 4 旧包与越界附件路径处理正确', async () => {
+  const { rootDir, app, work } = await source();
+  const liveHeader = `${JSON.stringify({ type: 'session', id: 'sess-live' })}\n`;
+  const archivedHeader = `${JSON.stringify({ type: 'session', id: 'sess-archived' })}\n`;
+  await mkdir(join(rootDir, 'sessions', work.id, 'attachments', 'sess-live', 'att-1'), { recursive: true });
+  await writeFile(join(rootDir, 'sessions', work.id, '2026_sess-live.jsonl'), liveHeader);
+  await writeFile(
+    join(rootDir, 'sessions', work.id, 'attachments', 'sess-live', 'att-1', '参考图.png'),
+    Buffer.from([1, 2, 3, 4])
+  );
+  await mkdir(join(rootDir, 'works', work.id, 'history', 'attachments', 'sess-archived', 'att-2'), { recursive: true });
+  await writeFile(join(rootDir, 'works', work.id, 'history', '2025_sess-archived.jsonl'), archivedHeader);
+  await writeFile(
+    join(rootDir, 'works', work.id, 'history', 'attachments', 'sess-archived', 'att-2', '大纲.txt'),
+    '故事大纲'
+  );
+
+  const path = await exportPackage(app, work.id);
+
+  // 导入到干净作品库：两份会话与各自附件都恢复到 history/attachments/。
+  const targetDir = await temp();
+  const target = await open(targetDir);
+  ok(await importPackage(target, path));
+  expect([
+    ...(await readFile(join(targetDir, 'works', work.id, 'history', 'attachments', 'sess-live', 'att-1', '参考图.png')))
+  ]).toEqual([1, 2, 3, 4]);
+  expect(
+    await readFile(
+      join(targetDir, 'works', work.id, 'history', 'attachments', 'sess-archived', 'att-2', '大纲.txt'),
+      'utf8'
+    )
+  ).toBe('故事大纲');
+
+  // 本机已有 sess-live 会话文件时，覆盖导入跳过该会话及其附件，只恢复缺席的 sess-archived。
+  const sameMachineDir = await temp();
+  const sameMachine = await open(sameMachineDir);
+  await mkdir(join(sameMachineDir, 'sessions', work.id), { recursive: true });
+  await writeFile(join(sameMachineDir, 'sessions', work.id, '2026_sess-live.jsonl'), liveHeader);
+  ok(await importPackage(sameMachine, path));
+  expect(existsSync(join(sameMachineDir, 'works', work.id, 'history', 'attachments', 'sess-live'))).toBe(false);
+  expect(
+    await readFile(
+      join(sameMachineDir, 'works', work.id, 'history', 'attachments', 'sess-archived', 'att-2', '大纲.txt'),
+      'utf8'
+    )
+  ).toBe('故事大纲');
+
+  // 格式 4 旧作品包（不含 package_session_attachments 表）照常导入。
+  const format4Path = await exportPackage(app, work.id);
+  await toFormat4Package(format4Path);
+  const compatDir = await temp();
+  const compat = await open(compatDir);
+  ok(await importPackage(compat, format4Path));
+  expect(await readFile(join(compatDir, 'works', work.id, 'history', '2026_sess-live.jsonl'), 'utf8')).toBe(liveHeader);
+
+  // 非法会话附件路径在写入前拒绝，不留残留目录。
+  const badPath = await exportPackage(app, work.id);
+  await editPackageContent(badPath, content =>
+    content.prepare('UPDATE package_session_attachments SET fileName = ?').run('../逃逸.png')
+  );
+  const badDir = await temp();
+  const badTarget = await open(badDir);
+  expect(await importPackage(badTarget, badPath)).toMatchObject({
+    ok: false,
+    error: { message: '作品包内容无效：会话附件路径不合法' }
+  });
+  expect(readdirSync(join(badDir, 'works'))).toEqual([]);
 });

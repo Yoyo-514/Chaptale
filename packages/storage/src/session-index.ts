@@ -10,7 +10,7 @@ import type {
 } from '@chaptale/creation';
 
 /** 结构变了直接删掉重建：索引只是会话历史的派生数据。 */
-const indexVersion = 2;
+const indexVersion = 3;
 
 /**
  * 不存文字：命中后按 offset、length 回历史文件读出那一行。
@@ -37,7 +37,7 @@ const schema = `
   ) STRICT;
   CREATE INDEX messages_file ON messages(fileId, offset);
   CREATE VIRTUAL TABLE message_search USING fts5(
-    text, selection, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 0'
+    text, selection, meta, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 0'
   );
 `;
 
@@ -100,10 +100,10 @@ export class SqliteSessionIndex implements SessionIndexRepository {
       const insert = database.prepare(
         'INSERT INTO messages (fileId, entryId, role, offset, length) VALUES (?, ?, ?, ?, ?)'
       );
-      const index = database.prepare('INSERT INTO message_search (rowid, text, selection) VALUES (?, ?, ?)');
+      const index = database.prepare('INSERT INTO message_search (rowid, text, selection, meta) VALUES (?, ?, ?, ?)');
       for (const message of messages) {
         const { lastInsertRowid } = insert.run(id, message.entryId, message.role, message.offset, message.length);
-        index.run(lastInsertRowid, indexed(message.text), indexed(message.selection));
+        index.run(lastInsertRowid, indexed(message.text), indexed(message.selection), indexed(message.meta ?? ''));
       }
     })();
   }

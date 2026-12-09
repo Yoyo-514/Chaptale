@@ -16,6 +16,23 @@ function stagingDir(rootDir: string, workId: string): string {
   return `${workDir(rootDir, workId)}.importing`;
 }
 
+function isSafeSegment(value: string): boolean {
+  return Boolean(value) && value !== '.' && value !== '..' && path.basename(value) === value && !/[\\/:]/.test(value);
+}
+
+/** 从 JSONL 首行头记录提取会话 ID；无法识别时返回 undefined。 */
+function sessionHeaderId(data: Buffer): string | undefined {
+  const newline = data.indexOf(0x0a);
+  const firstLine = (newline === -1 ? data : data.subarray(0, newline)).toString('utf8').trim();
+  if (!firstLine) return undefined;
+  try {
+    const parsed = JSON.parse(firstLine) as { type?: unknown; id?: unknown };
+    return parsed.type === 'session' && typeof parsed.id === 'string' && parsed.id ? parsed.id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 在作品目录旁展开作品包：内容库留作作品库，写出资料文件、会话历史与技能后升级结构；换上目录由 installStagedWork 完成。 */
 export async function stageWorkPackage(rootDir: string, file: string, workId: string): Promise<void> {
   const staging = stagingDir(rootDir, workId);
@@ -38,16 +55,43 @@ export async function stageWorkPackage(rootDir: string, file: string, workId: st
         mkdirSync(dir, { recursive: true });
         writeFileSync(path.join(dir, row.fileName), row.data);
       }
+      const skippedSessions = new Set<string>();
       for (const row of staged.prepare('SELECT name, data FROM package_sessions').iterate() as Iterable<{
         name: string;
         data: Buffer;
       }>) {
         if (!row.name.endsWith('.jsonl') || /[\\/:]/.test(row.name)) throw new Error('作品包内容无效：历史名称不合法');
         // 本机会话只追加，已经包含备份时刻的全部记录；同名副本不再恢复。
-        if (existsSync(path.join(rootDir, 'sessions', workId, row.name))) continue;
+        if (existsSync(path.join(rootDir, 'sessions', workId, row.name))) {
+          const id = sessionHeaderId(row.data);
+          if (id) skippedSessions.add(id);
+          continue;
+        }
         const dir = path.join(staging, 'history');
         mkdirSync(dir, { recursive: true });
         writeFileSync(path.join(dir, row.name), row.data);
+      }
+      const hasSessionAttachments = Boolean(
+        staged
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'package_session_attachments'")
+          .get()
+      );
+      if (hasSessionAttachments) {
+        for (const row of staged
+          .prepare('SELECT sessionId, attachmentId, fileName, data FROM package_session_attachments')
+          .iterate() as Iterable<{
+          sessionId: string;
+          attachmentId: string;
+          fileName: string;
+          data: Buffer;
+        }>) {
+          if (!isSafeSegment(row.sessionId) || !isSafeSegment(row.attachmentId) || !isSafeSegment(row.fileName))
+            throw new Error('作品包内容无效：会话附件路径不合法');
+          if (skippedSessions.has(row.sessionId)) continue;
+          const dir = path.join(staging, 'history', 'attachments', row.sessionId, row.attachmentId);
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(path.join(dir, row.fileName), row.data);
+        }
       }
       for (const skill of staged.prepare('SELECT path, data FROM package_skills').iterate() as Iterable<{
         path: string;
@@ -60,7 +104,9 @@ export async function stageWorkPackage(rootDir: string, file: string, workId: st
         mkdirSync(path.dirname(filePath), { recursive: true });
         writeFileSync(filePath, skill.data);
       }
-      staged.exec('DROP TABLE package_sessions; DROP TABLE package_skills; DROP TABLE package_files; VACUUM');
+      staged.exec(
+        'DROP TABLE package_sessions; DROP TABLE IF EXISTS package_session_attachments; DROP TABLE package_skills; DROP TABLE package_files; VACUUM'
+      );
       staged.pragma('foreign_keys = ON');
       prepareSchema(staged, stagedFile, workSchema);
     } finally {

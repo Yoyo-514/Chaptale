@@ -54,17 +54,39 @@ function archiveSkills(database: Database.Database, root: string): void {
   visit('');
 }
 
-/** 会话历史逐个归档，返回归档的会话数。恢复时跳过仍在本机的会话，两个目录里没有同名历史。 */
+/** 会话历史及其附件逐个归档，返回归档的会话数。恢复时跳过仍在本机的会话，两个目录里没有同名历史。 */
 function archiveSessions(database: Database.Database, dirs: readonly string[]): number {
-  const insert = database.prepare('INSERT INTO package_sessions VALUES (?, ?)');
+  const insertSession = database.prepare('INSERT INTO package_sessions VALUES (?, ?)');
+  const insertAttachment = database.prepare(
+    'INSERT OR IGNORE INTO package_session_attachments (sessionId, attachmentId, fileName, data) VALUES (?, ?, ?, ?)'
+  );
   let count = 0;
   for (const dir of dirs) {
     if (!existsSync(dir)) continue;
     for (const item of readdirSync(dir, { withFileTypes: true }))
       if (item.isFile() && item.name.endsWith('.jsonl')) {
-        insert.run(item.name, readFileSync(path.join(dir, item.name)));
+        insertSession.run(item.name, readFileSync(path.join(dir, item.name)));
         count++;
       }
+    const attachmentsRoot = path.join(dir, 'attachments');
+    if (!existsSync(attachmentsRoot)) continue;
+    for (const sessionDir of readdirSync(attachmentsRoot, { withFileTypes: true })) {
+      if (!sessionDir.isDirectory()) continue;
+      const sessionPath = path.join(attachmentsRoot, sessionDir.name);
+      for (const attachmentDir of readdirSync(sessionPath, { withFileTypes: true })) {
+        if (!attachmentDir.isDirectory()) continue;
+        const attachmentPath = path.join(sessionPath, attachmentDir.name);
+        for (const file of readdirSync(attachmentPath, { withFileTypes: true })) {
+          if (!file.isFile()) continue;
+          insertAttachment.run(
+            sessionDir.name,
+            attachmentDir.name,
+            file.name,
+            readFileSync(path.join(attachmentPath, file.name))
+          );
+        }
+      }
+    }
   }
   return count;
 }

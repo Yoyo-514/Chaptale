@@ -37,14 +37,15 @@ let offset = 0;
 const message = (
   entryId: string,
   text: string,
-  options: { role?: 'user' | 'assistant'; selection?: string } = {}
+  options: { role?: 'user' | 'assistant'; selection?: string; meta?: string } = {}
 ): IndexedSessionMessage => ({
   entryId,
   role: options.role ?? 'assistant',
   offset: (offset += 10),
   length: 10,
   text,
-  selection: options.selection ?? ''
+  selection: options.selection ?? '',
+  ...(options.meta !== undefined && { meta: options.meta })
 });
 
 function search(repository: CreationRepository, query: string, paths: string[], limit = 200) {
@@ -62,7 +63,8 @@ it('汉字按字面包含匹配，英文不分大小写按词首匹配，所有�
       message('3', 'Linda 回信了'),
       message('4', 'Berlin 的雪'),
       message('5', '沈霁站在城门外', { role: 'user', selection: '林婉的回信' }),
-      message('6', 'café 里')
+      message('6', 'café 里'),
+      message('7', '请参考这份资料', { role: 'user', meta: '人物卡-沈霁\n城门草图.png' })
     ],
     false
   );
@@ -70,6 +72,8 @@ it('汉字按字面包含匹配，英文不分大小写按词首匹配，所有�
   expect(search(repository, '林婉 嫁', ['a']).hits).toEqual(['a:1']);
   expect(search(repository, 'lin', ['a']).hits).toEqual(['a:3']);
   expect(search(repository, '城门 回信', ['a']).hits).toEqual(['a:5']);
+  expect(search(repository, '城门草图', ['a']).hits).toEqual(['a:7']);
+  expect(search(repository, '参考 沈霁', ['a']).hits).toEqual(['a:7']);
   expect(search(repository, 'cafe', ['a']).hits).toEqual([]);
   expect(search(repository, 'CAFÉ', ['a']).hits).toEqual(['a:6']);
 });

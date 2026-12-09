@@ -20,7 +20,7 @@ import { workSchema } from '../database.ts';
  * 作品包是一个 SQLite 文件。外层 package_meta 明文记录包格式、作品信息和条目数，user_version 记录作品库结构版本，
  * 读包信息不用解压；内容库整体压成一个 zstd 帧，按顺序分段存在 package_content。
  */
-const packageFormat = 4;
+const packageFormat = 5;
 /** v0.2.0 导出的未压缩格式：文件本身就是内容库，另带只有格式和作品信息的 package_meta。 */
 const plainFormat = 3;
 /**
@@ -41,9 +41,16 @@ const packageSchema = `
   CREATE TABLE package_content (part INTEGER PRIMARY KEY, data BLOB NOT NULL) STRICT;
 `;
 
-/** 内容库是作品库的一致快照，另加会话历史、作品技能和资料文件三张表；导入时写出文件后删除。 */
+/** 内容库是作品库的一致快照，另加会话历史、会话附件、作品技能和资料文件四张表；导入时写出文件后删除。 */
 export const contentSchema = `
   CREATE TABLE package_sessions (name TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;
+  CREATE TABLE package_session_attachments (
+    sessionId TEXT NOT NULL,
+    attachmentId TEXT NOT NULL,
+    fileName TEXT NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (sessionId, attachmentId, fileName)
+  ) STRICT;
   CREATE TABLE package_skills (path TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;
   CREATE TABLE package_files (entryId TEXT NOT NULL, fileName TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (entryId, fileName)) STRICT;
 `;
@@ -188,7 +195,7 @@ export function readWorkPackage(file: string): Omit<WorkPackageInfo, 'exists'> {
   }
 }
 
-/** 把内容库写到 target：格式 4 流式解压；格式 3 的包本身就是内容库，取一致副本后去掉包信息。 */
+/** 把内容库写到 target：格式 4/5 流式解压；格式 3 的包本身就是内容库，取一致副本后去掉包信息。 */
 export async function extractContent(file: string, target: string): Promise<void> {
   const database = new Database(file, { readonly: true, fileMustExist: true });
   try {
