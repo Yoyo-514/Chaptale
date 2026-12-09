@@ -18,7 +18,11 @@ const desktopApi: ChaptaleDesktopApi = {
   agentHost: {
     ...createHostApi<HostCommands, HostEvent>(APPLICATION_HOST_CHANNELS.agent),
     selectSkillSource: kind => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.selectSkillSource, kind),
-    revealSkillPath: input => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.revealSkillPath, input)
+    revealSkillPath: input => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.revealSkillPath, input),
+    selectAttachments: () => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.selectAttachments),
+    readAttachment: target => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.readAttachment, target),
+    openAttachment: target => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.openAttachment, target),
+    pathForFile: file => webUtils.getPathForFile(file)
   },
   creation: {
     ...createHostApi<CreationCommands, CreationEvent>(APPLICATION_HOST_CHANNELS.creation),

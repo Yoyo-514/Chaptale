@@ -275,3 +275,26 @@ it('出错后撤出上下文、又有后续消息的回复仍能搜到，查看�
     '这条消息已不在对话中显示'
   );
 });
+
+it('历史搜索索引 @ 引用标题与附件文件名并标注 inMeta', async () => {
+  const manager = host.liveSession(id)!.sessionManager;
+  const refs = [{ workId, entryId: documentId, title: '山海经异兽考', section: 'resource', kind: 'document' }];
+  const atts = [{ id: 'att-1', name: '青铜器纹样.png', mimeType: 'image/png', size: 1024, kind: 'image' }];
+  const entryId = manager.appendMessage({
+    role: 'user',
+    content: `<referenced_entries>\n<!--${JSON.stringify(refs)}-->\n作者引用的作品条目：\n- 资料《山海经异兽考》\n</referenced_entries>\n\n<attachments>\n<!--${JSON.stringify(atts)}-->\n作者附带的会话附件：\n- 青铜器纹样.png\n</attachments>\n\n帮我润色这段描写`,
+    timestamp: Date.now()
+  });
+
+  const byRef = await search('异兽考');
+  expect(byRef[0]!.hits).toEqual([
+    expect.objectContaining({ entryId, role: 'user', inSelection: false, inMeta: true })
+  ]);
+  expect(byRef[0]!.hits[0]!.snippet).toContain('山海经异兽考');
+
+  const byAttachment = await search('青铜器纹样');
+  expect(byAttachment[0]!.hits).toEqual([
+    expect.objectContaining({ entryId, role: 'user', inSelection: false, inMeta: true })
+  ]);
+  expect(byAttachment[0]!.hits[0]!.snippet).toContain('青铜器纹样.png');
+});

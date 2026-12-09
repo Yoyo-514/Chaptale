@@ -4,7 +4,10 @@ export const APPLICATION_HOST_CHANNELS = {
     request: 'agent-host:request',
     event: 'agent-host:event',
     selectSkillSource: 'agent-host:select-skill-source',
-    revealSkillPath: 'agent-host:reveal-skill-path'
+    revealSkillPath: 'agent-host:reveal-skill-path',
+    selectAttachments: 'agent-host:select-attachments',
+    readAttachment: 'agent-host:read-attachment',
+    openAttachment: 'agent-host:open-attachment'
   },
   creation: {
     request: 'creation:request',

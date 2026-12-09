@@ -1,26 +1,59 @@
-import { BrowserWindow, dialog, shell, type OpenDialogOptions } from 'electron';
+import { BrowserWindow, dialog, nativeImage, shell, type OpenDialogOptions } from 'electron';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 
+import { maxAttachmentBytes } from '@chaptale/agent-host/protocol';
 import type { CommandDefinitions, RpcClient, RpcCommand } from '@chaptale/contracts';
 
 import { APPLICATION_HOST_CHANNELS, type HostChannels } from '../../bridge/channels';
 import type {
   AddFileDataInput,
+  AttachmentTarget,
   DesktopAgentClient,
   DesktopCreationClient,
   FileAction,
   FileReadTarget,
-  FileTarget
+  FileTarget,
+  SelectedAttachmentFile
 } from '../../bridge/contracts';
 import { showOpenDialog } from '../infra/electron/dialog';
 import { openPathOrThrow } from '../infra/electron/shell';
 import { handleTrustedIpc } from '../infra/security/trusted-ipc';
 import type { DesktopApplicationProcess } from './process';
 import { resolveAuthorizedSkillRevealPath } from './skill-paths';
+
+const previewableImageExts = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico']);
+
+function buildThumbnailDataUrl(filePath: string, size: number): string | undefined {
+  if (size <= 0 || size > maxAttachmentBytes) return undefined;
+  if (!previewableImageExts.has(extname(filePath).toLowerCase())) return undefined;
+  try {
+    const image = nativeImage.createFromPath(filePath);
+    if (image.isEmpty()) return undefined;
+    const { width, height } = image.getSize();
+    const resized =
+      width > 128 || height > 128 ? image.resize(width >= height ? { width: 128 } : { height: 128 }) : image;
+    return resized.toDataURL();
+  } catch {
+    return undefined;
+  }
+}
+
+function parseAttachmentTarget(target: AttachmentTarget): AttachmentTarget {
+  if (
+    !target ||
+    typeof target.id !== 'string' ||
+    !target.id ||
+    typeof target.attachmentId !== 'string' ||
+    !target.attachmentId
+  ) {
+    throw new Error('附件参数无效');
+  }
+  return { id: target.id, attachmentId: target.attachmentId };
+}
 
 function registerClient<C extends CommandDefinitions<C>, E>(client: RpcClient<C, E>, channels: HostChannels): void {
   handleTrustedIpc(channels.request, (_event, command: RpcCommand<C>) => client.request(command.method, command.input));
@@ -65,6 +98,37 @@ export function registerApplicationHostIpc(host: DesktopApplicationProcess): voi
       shell.showItemInFolder(resolved.path);
     }
   );
+  handleTrustedIpc(
+    APPLICATION_HOST_CHANNELS.agent.selectAttachments,
+    async (event): Promise<SelectedAttachmentFile[] | null> => {
+      const result = await showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+        title: '添加附件',
+        properties: ['openFile', 'multiSelections']
+      });
+      if (result.canceled) return null;
+      const files: SelectedAttachmentFile[] = [];
+      for (const filePath of result.filePaths) {
+        const info = await stat(filePath);
+        if (!info.isFile()) continue;
+        const previewDataUrl = buildThumbnailDataUrl(filePath, info.size);
+        files.push({
+          path: filePath,
+          name: basename(filePath),
+          size: info.size,
+          ...(previewDataUrl && { previewDataUrl })
+        });
+      }
+      return files;
+    }
+  );
+  handleTrustedIpc(APPLICATION_HOST_CHANNELS.agent.readAttachment, async (_event, target: AttachmentTarget) => {
+    const located = await host.agent.request('locateAttachment', parseAttachmentTarget(target));
+    return readFile(located.path);
+  });
+  handleTrustedIpc(APPLICATION_HOST_CHANNELS.agent.openAttachment, async (_event, target: AttachmentTarget) => {
+    const located = await host.agent.request('locateAttachment', parseAttachmentTarget(target));
+    return openPathOrThrow(located.path);
+  });
   handleTrustedIpc(
     APPLICATION_HOST_CHANNELS.creation.selectPaths,
     async (event, purpose: Parameters<DesktopCreationClient['selectPaths']>[0]) => {

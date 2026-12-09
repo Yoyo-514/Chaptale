@@ -25,11 +25,32 @@ import type {
 import type { ChaptaleSettingsState, UpdateChaptaleSettingsPayload } from './settings';
 import type { WindowStateResult, WindowZoomCommand } from './window';
 
+export interface SelectedAttachmentFile {
+  path: string;
+  name: string;
+  size: number;
+  /** 图片文件在主进程生成的轻量缩略图 data URL，未生成时省略。 */
+  previewDataUrl?: string;
+}
+
+export interface AttachmentTarget {
+  id: string;
+  attachmentId: string;
+}
+
 export interface DesktopAgentClient extends AgentClient {
   /** 选择要导入的技能文件夹或单个 .md 文件；取消时返回 null。 */
   selectSkillSource?(kind: 'directory' | 'file'): Promise<string | null>;
   /** 在系统文件管理器中定位已登记的技能文件，或打开技能根目录。 */
   revealSkillPath?(input: { workId: string | null; filePath: string }): Promise<void>;
+  /** 选择要随消息附带的本地文件；取消时返回 null。 */
+  selectAttachments?(): Promise<SelectedAttachmentFile[] | null>;
+  /** 读取当前会话已落盘的附件内容，供图片缩略图与灯箱预览。 */
+  readAttachment?(target: AttachmentTarget): Promise<Uint8Array>;
+  /** 用系统默认程序打开当前会话已落盘的附件原件。 */
+  openAttachment?(target: AttachmentTarget): Promise<void>;
+  /** 拖入的本地文件对应的本机路径；剪贴板截图等无路径文件返回空字符串。 */
+  pathForFile?(file: File): string;
   onDisconnected(listener: (message: string) => void): () => void;
 }
 
