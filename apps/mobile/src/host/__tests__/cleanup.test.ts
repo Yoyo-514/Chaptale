@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -78,6 +78,98 @@ describe('withMobileFileCleanup', () => {
     expect(sent[0]).toEqual({
       type: 'agent',
       packet: { type: 'reply', reply: { id: 'req-2', ok: false, error: '磁盘只读' } }
+    });
+  });
+
+  it('作品包覆盖导入成功后递归清理旧目录并保留原回执', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'chaptale-mobile-cleanup-'));
+    dirs.push(dir);
+    const snapshotDir = join(dir, 'old-snapshot');
+    await mkdir(snapshotDir, { recursive: true });
+    await writeFile(join(snapshotDir, 'work.sqlite'), 'stub', 'utf8');
+
+    const sent: ApplicationPacket[] = [];
+    let onRequest: ((request: ApplicationRequest) => void) | undefined;
+    const wrapped = withMobileFileCleanup({
+      send: packet => sent.push(packet),
+      receive: listener => {
+        onRequest = listener;
+      }
+    });
+    wrapped.receive(() => {});
+
+    const replyValue = {
+      work: { id: 'w1', title: '长夜行', kind: 'novel', createdAt: 1, updatedAt: 2 },
+      files: [snapshotDir]
+    };
+
+    onRequest!({
+      type: 'agent',
+      request: {
+        id: 'req-3',
+        command: { method: 'importWorkPackage', input: { commandId: 'cmd-1', path: '/tmp/a.chaptale', asCopy: false } }
+      }
+    });
+    wrapped.send({
+      type: 'agent',
+      packet: { type: 'reply', reply: { id: 'req-3', ok: true, value: replyValue } }
+    });
+
+    await expect.poll(() => sent.length).toBe(1);
+    await expect(access(snapshotDir)).rejects.toThrow();
+    expect(sent[0]).toEqual({
+      type: 'agent',
+      packet: { type: 'reply', reply: { id: 'req-3', ok: true, value: replyValue } }
+    });
+  });
+
+  it('作品包导入后清理旧目录失败时保留业务成功回执并附带 cleanupFailures', async () => {
+    const sent: ApplicationPacket[] = [];
+    let onRequest: ((request: ApplicationRequest) => void) | undefined;
+    const wrapped = withMobileFileCleanup(
+      {
+        send: packet => sent.push(packet),
+        receive: listener => {
+          onRequest = listener;
+        }
+      },
+      async () => {
+        throw new Error('目录被占用');
+      }
+    );
+    wrapped.receive(() => {});
+
+    const replyValue = {
+      work: { id: 'w1', title: '长夜行', kind: 'novel', createdAt: 1, updatedAt: 2 },
+      files: ['/tmp/old-work']
+    };
+
+    onRequest!({
+      type: 'agent',
+      request: {
+        id: 'req-4',
+        command: { method: 'importWorkPackage', input: { commandId: 'cmd-2', path: '/tmp/a.chaptale', asCopy: false } }
+      }
+    });
+    wrapped.send({
+      type: 'agent',
+      packet: { type: 'reply', reply: { id: 'req-4', ok: true, value: replyValue } }
+    });
+
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0]).toEqual({
+      type: 'agent',
+      packet: {
+        type: 'reply',
+        reply: {
+          id: 'req-4',
+          ok: true,
+          value: {
+            ...replyValue,
+            cleanupFailures: [{ path: '/tmp/old-work', message: '目录被占用' }]
+          }
+        }
+      }
     });
   });
 });
