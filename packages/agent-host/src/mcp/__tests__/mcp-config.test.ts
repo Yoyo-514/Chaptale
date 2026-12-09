@@ -4,13 +4,13 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
-  computeMcpServerFingerprint,
-  globalMcpConfigFile,
-  loadMergedMcpConfig,
+  deleteMcpServerInFile,
   patchMcpServerInFile,
-  saveValidatedMcpConfig,
-  workMcpConfigFile
-} from '../config.ts';
+  resetMcpWorkOverrideInFile,
+  saveMcpServerInFile,
+  saveValidatedMcpConfig
+} from '../config-store.ts';
+import { computeMcpServerFingerprint, globalMcpConfigFile, loadMergedMcpConfig, workMcpConfigFile } from '../config.ts';
 
 describe('MCP 两级配置与字面量校验', () => {
   const dirs: string[] = [];
@@ -199,5 +199,145 @@ describe('MCP 两级配置与字面量校验', () => {
     expect(byName.get('alpha')).toMatchObject({ enabled: false, exposure: 'codemode' });
     expect(byName.get('beta')).toMatchObject({ enabled: true, exposure: 'direct' });
     expect(byName.get('gamma')).toMatchObject({ enabled: false, exposure: 'deferred' });
+  });
+
+  it('结构化保存、编辑保真冷门字段、删除与重置作品轻量覆盖', async () => {
+    const root = await makeTempDir();
+    const agentDir = join(root, 'agent');
+    const workFilesDir = join(root, 'works', 'w1', 'files');
+    const globalFile = globalMcpConfigFile(agentDir);
+    const workFile = workMcpConfigFile(workFilesDir);
+
+    // 预置带冷门字段（protocol、toolExposure、oauth.callbackPort、hidden）和 4 空格缩进的远程服务
+    await saveValidatedMcpConfig(
+      globalFile,
+      'global',
+      JSON.stringify(
+        {
+          mcpServers: {
+            my_wiki: {
+              url: 'https://wiki.example.com/mcp',
+              headers: { 'X-Team': 'story' },
+              oauth: {
+                clientId: 'cid-old',
+                callbackPort: 45123,
+                authServerMetadataUrl: 'https://auth.example.com/.well-known/oauth-authorization-server'
+              },
+              protocol: '2026-07-28',
+              exposure: 'hidden',
+              toolExposure: { dangerous: 'hidden' }
+            }
+          }
+        },
+        null,
+        4
+      )
+    );
+
+    // 新建不允许覆盖当前层已有同名服务
+    await expect(
+      saveMcpServerInFile(globalFile, 'global', {
+        name: 'my_wiki',
+        mode: 'create',
+        config: { transport: 'http', url: 'https://other.example.com/mcp', enabled: true, exposure: 'codemode' }
+      })
+    ).rejects.toThrow(/已存在/);
+
+    // 作品层新建与全局不同名但规范化命名空间冲突的服务应被拦截
+    await expect(
+      saveMcpServerInFile(workFile, 'work', {
+        name: 'my-wiki',
+        mode: 'create',
+        config: { transport: 'stdio', command: 'node', args: ['a.js'], enabled: true, exposure: 'codemode' },
+        globalServerNames: ['my_wiki']
+      })
+    ).rejects.toThrow(/工具前缀冲突/);
+
+    // 编辑已有 HTTP 服务：更新 url / oauth.clientId / timeout，保留未受表单管理的冷门字段与 4 空格缩进
+    await saveMcpServerInFile(globalFile, 'global', {
+      name: 'my_wiki',
+      mode: 'edit',
+      config: {
+        transport: 'http',
+        url: 'https://wiki-v2.example.com/mcp',
+        headers: { 'X-Team': 'story-v2' },
+        oauth: { clientId: 'cid-new', scope: 'read' },
+        description: '百科服务',
+        enabled: true,
+        exposure: 'hidden',
+        timeout: 90
+      }
+    });
+
+    const afterEdit = await loadMergedMcpConfig({ agentDir, workId: null, workFilesDir: null });
+    expect(afterEdit.globalJson).toContain('    "mcpServers"');
+    const rawEdited = JSON.parse(afterEdit.globalJson).mcpServers.my_wiki;
+    expect(rawEdited).toMatchObject({
+      url: 'https://wiki-v2.example.com/mcp',
+      headers: { 'X-Team': 'story-v2' },
+      oauth: {
+        clientId: 'cid-new',
+        scope: 'read',
+        callbackPort: 45123,
+        authServerMetadataUrl: 'https://auth.example.com/.well-known/oauth-authorization-server'
+      },
+      protocol: '2026-07-28',
+      exposure: 'hidden',
+      toolExposure: { dangerous: 'hidden' },
+      description: '百科服务',
+      timeout: 90
+    });
+
+    // 切换传输方式 http -> stdio：清掉 url/headers/oauth，保留 toolExposure 与 protocol
+    await saveMcpServerInFile(globalFile, 'global', {
+      name: 'my_wiki',
+      mode: 'edit',
+      config: {
+        transport: 'stdio',
+        command: 'node',
+        args: ['local.cjs'],
+        env: { MODE: 'prod' },
+        cwd: 'tools',
+        enabled: true,
+        exposure: 'direct'
+      }
+    });
+    const afterSwitch = JSON.parse(
+      (await loadMergedMcpConfig({ agentDir, workId: null, workFilesDir: null })).globalJson
+    ).mcpServers.my_wiki;
+    expect(afterSwitch.url).toBeUndefined();
+    expect(afterSwitch.headers).toBeUndefined();
+    expect(afterSwitch.oauth).toBeUndefined();
+    expect(afterSwitch).toMatchObject({
+      command: 'node',
+      args: ['local.cjs'],
+      env: { MODE: 'prod' },
+      cwd: 'tools',
+      exposure: 'direct',
+      protocol: '2026-07-28',
+      toolExposure: { dangerous: 'hidden' }
+    });
+
+    // 作品层轻量覆盖：deleteMcpServerInFile 拒绝删除轻量覆盖，resetMcpWorkOverrideInFile 可正常还原
+    await patchMcpServerInFile(workFile, 'work', 'my_wiki', { enabled: false });
+    await expect(deleteMcpServerInFile(workFile, 'work', 'my_wiki')).rejects.toThrow(/全局/);
+    await resetMcpWorkOverrideInFile(workFile, 'my_wiki');
+    const afterReset = await loadMergedMcpConfig({ agentDir, workId: 'w1', workFilesDir });
+    expect(afterReset.servers.find(item => item.name === 'my_wiki')).toMatchObject({
+      definedIn: 'global',
+      overriddenInWork: false,
+      enabled: true
+    });
+
+    // 作品层完整独立定义：resetMcpWorkOverrideInFile 拒绝误删，deleteMcpServerInFile 正常删除
+    await saveMcpServerInFile(workFile, 'work', {
+      name: 'local_only',
+      mode: 'create',
+      config: { transport: 'stdio', command: 'node', args: ['only.cjs'], enabled: true, exposure: 'codemode' }
+    });
+    await expect(resetMcpWorkOverrideInFile(workFile, 'local_only')).rejects.toThrow(/独立定义/);
+    await deleteMcpServerInFile(workFile, 'work', 'local_only');
+    const afterDelete = await loadMergedMcpConfig({ agentDir, workId: 'w1', workFilesDir });
+    expect(afterDelete.servers.some(item => item.name === 'local_only')).toBe(false);
   });
 });

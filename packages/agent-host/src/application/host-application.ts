@@ -265,6 +265,12 @@ export class HostApplication {
         return this.mcp.saveConfig(command.input);
       case 'patchMcpServer':
         return this.mcp.patchServer(command.input);
+      case 'saveMcpServer':
+        return this.mcp.saveServer(command.input);
+      case 'deleteMcpServer':
+        return this.mcp.deleteServer(command.input);
+      case 'resetMcpWorkOverride':
+        return this.mcp.resetWorkOverride(command.input);
       case 'reconnectMcpServer':
         return this.mcp.reconnectServer(command.input);
       case 'startMcpSignIn':

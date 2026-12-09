@@ -15,6 +15,34 @@ export interface McpSignInPendingView {
   authorizationUrl: string;
 }
 
+export interface McpOAuthFormConfig {
+  clientId?: string;
+  clientSecret?: string;
+  scope?: string;
+}
+
+export interface McpServerFormBase {
+  description?: string;
+  enabled: boolean;
+  exposure: McpExposureView;
+  timeout?: number;
+}
+
+export type McpServerFormConfig =
+  | (McpServerFormBase & {
+      transport: 'stdio';
+      command: string;
+      args?: string[];
+      env?: Record<string, string>;
+      cwd?: string;
+    })
+  | (McpServerFormBase & {
+      transport: 'http';
+      url: string;
+      headers?: Record<string, string>;
+      oauth?: McpOAuthFormConfig;
+    });
+
 export interface ManagedMcpServerView {
   name: string;
   /** 定义该服务底层连接参数的文件层级。 */
@@ -27,6 +55,8 @@ export interface ManagedMcpServerView {
   description?: string;
   enabled: boolean;
   exposure: McpExposureView;
+  /** 结构化配置，供设置页表单回填；description 仅含手写说明，不含服务返回的 instructions。 */
+  config: McpServerFormConfig;
   state: McpServerState;
   error?: string;
   tools: McpToolSummary[];

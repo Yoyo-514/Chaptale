@@ -1,12 +1,13 @@
 import type { McpExposure, McpServerConfig } from '@earendil-works/pi-coding-agent';
 import { isMcpServerOverride, mcpNamespace, validateMcpServerConfig } from '@earendil-works/pi-mcp';
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
-import type { McpConfigScope, McpExposureView, McpSelectableExposure } from '../protocol/index.ts';
+import type { McpConfigScope, McpExposureView } from '../protocol/index.ts';
 
 export const EMPTY_MCP_JSON = '{\n  "mcpServers": {}\n}\n';
+export const MCP_SERVER_NAME_RE = /^[A-Za-z0-9_-]+$/;
 
 const ENV_PLACEHOLDER_RE = /\$\{[^}]*\}/;
 const VALID_EXPOSURES = new Set<McpExposure>(['codemode', 'deferred', 'direct', 'hidden']);
@@ -107,7 +108,7 @@ export function mcpNodeKey(definedIn: McpConfigScope, definedWorkId: string | nu
   return definedIn === 'global' ? `global:${name}` : `work:${definedWorkId ?? ''}:${name}`;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -169,7 +170,7 @@ function validateExposureFields(name: string, raw: Record<string, unknown>): str
 }
 
 function validateOverrideEntry(name: string, raw: Record<string, unknown>): McpServerOverrideEntry | string {
-  if (!/^[A-Za-z0-9_-]+$/.test(name)) {
+  if (!MCP_SERVER_NAME_RE.test(name)) {
     return `MCP 服务名称 "${name}" 仅支持字母、数字、下划线与连字符。`;
   }
   for (const key of Object.keys(raw)) {
@@ -268,7 +269,7 @@ export function parseMcpConfigText(text: string, scope: McpConfigScope): ParsedL
   return { definitions, overrides, errors };
 }
 
-async function readMcpJsonOrEmpty(filePath: string): Promise<{ text: string; exists: boolean }> {
+export async function readMcpJsonOrEmpty(filePath: string): Promise<{ text: string; exists: boolean }> {
   try {
     const text = await readFile(filePath, 'utf8');
     return { text, exists: true };
@@ -278,111 +279,6 @@ async function readMcpJsonOrEmpty(filePath: string): Promise<{ text: string; exi
     }
     throw cause;
   }
-}
-
-const mcpFileQueues = new Map<string, Promise<void>>();
-
-function mcpQueueKey(filePath: string): string {
-  const full = resolve(filePath);
-  return process.platform === 'win32' ? full.toLowerCase() : full;
-}
-
-/** 按 mcp.json 文件路径串行执行读写替换，避免同一配置内并发修改互相覆盖。 */
-function serializeMcpConfigWrite<T>(filePath: string, task: () => Promise<T>): Promise<T> {
-  const key = mcpQueueKey(filePath);
-  const previous = mcpFileQueues.get(key) ?? Promise.resolve();
-  const operation = previous.then(task, task);
-  const settled = operation.then(
-    () => undefined,
-    () => undefined
-  );
-  mcpFileQueues.set(key, settled);
-  void settled.finally(() => {
-    if (mcpFileQueues.get(key) === settled) mcpFileQueues.delete(key);
-  });
-  return operation;
-}
-
-async function writeFileAtomic(filePath: string, content: string): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(tempPath, content, 'utf8');
-    await rename(tempPath, filePath);
-  } catch (error) {
-    await rm(tempPath, { force: true }).catch(() => undefined);
-    throw error;
-  }
-}
-
-async function saveValidatedMcpConfigUnlocked(
-  filePath: string,
-  scope: McpConfigScope,
-  jsonText: string
-): Promise<void> {
-  const trimmed = jsonText.trim();
-  const normalized = trimmed.length === 0 ? EMPTY_MCP_JSON : `${trimmed}\n`;
-  const parsed = parseMcpConfigText(normalized, scope);
-  if (parsed.errors.length > 0) {
-    throw new Error(parsed.errors.join('\n'));
-  }
-  await writeFileAtomic(filePath, normalized);
-}
-
-export function saveValidatedMcpConfig(filePath: string, scope: McpConfigScope, jsonText: string): Promise<void> {
-  return serializeMcpConfigWrite(filePath, () => saveValidatedMcpConfigUnlocked(filePath, scope, jsonText));
-}
-
-function detectIndent(text: string): string | number {
-  const match = text.match(/\n([ \t]+)"/);
-  return match ? match[1]! : 2;
-}
-
-export function patchMcpServerInFile(
-  filePath: string,
-  scope: McpConfigScope,
-  name: string,
-  patch: { enabled?: boolean; exposure?: McpSelectableExposure }
-): Promise<void> {
-  return serializeMcpConfigWrite(filePath, async () => {
-    const current = await readMcpJsonOrEmpty(filePath);
-    const indent = detectIndent(current.text);
-    let root: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(current.text);
-      if (!isPlainRecord(parsed)) throw new Error('当前 mcp.json 顶层不是对象，请先修复配置文件。');
-      root = { ...parsed };
-    } catch (cause) {
-      throw new Error(
-        `当前 mcp.json 存在语法错误，请先修复后再操作：${cause instanceof Error ? cause.message : String(cause)}`,
-        { cause }
-      );
-    }
-
-    const servers = isPlainRecord(root.mcpServers) ? { ...root.mcpServers } : {};
-    const existing = servers[name];
-
-    if (existing === undefined) {
-      if (scope !== 'work') {
-        throw new Error(`未在配置文件中找到 MCP 服务 "${name}"。`);
-      }
-      const nextOverride: Record<string, unknown> = {};
-      if (patch.enabled !== undefined) nextOverride.enabled = patch.enabled;
-      if (patch.exposure !== undefined) nextOverride.exposure = patch.exposure;
-      servers[name] = nextOverride;
-    } else if (isPlainRecord(existing)) {
-      const nextEntry: Record<string, unknown> = { ...existing };
-      if (patch.enabled !== undefined) nextEntry.enabled = patch.enabled;
-      if (patch.exposure !== undefined) nextEntry.exposure = patch.exposure;
-      servers[name] = nextEntry;
-    } else {
-      throw new Error(`MCP 服务 "${name}" 的配置项不是对象。`);
-    }
-
-    root.mcpServers = servers;
-    const serialized = `${JSON.stringify(root, null, indent)}\n`;
-    await saveValidatedMcpConfigUnlocked(filePath, scope, serialized);
-  });
 }
 
 const PRESENTATION_KEYS = new Set(['enabled', 'exposure', 'toolExposure', 'description']);

@@ -5,7 +5,7 @@ import {
   type Context
 } from '@earendil-works/pi-ai';
 import { createReadToolDefinition, defineTool, ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -383,5 +383,85 @@ describe('HostApplication MCP 接入', () => {
     expect(result.error).toBe(false);
     expect(result.text).toContain('wiki-v1:search');
     expect(nested(id).at(-1)).toMatchObject({ id: 'c2/1', name: 'mcp__wiki__search', status: 'ok' });
+  }, 30_000);
+
+  it('saveMcpServer 返回结构化配置且不把服务器 instructions 混入表单 description；deleteMcpServer 同步清理 OAuth 凭据', async () => {
+    const created = (await app.execute({
+      method: 'saveMcpServer',
+      input: {
+        scope: 'global',
+        workId: null,
+        name: 'wiki',
+        mode: 'create',
+        config: {
+          transport: 'stdio',
+          command: process.execPath,
+          args: [scriptPath, 'wiki-v1'],
+          enabled: true,
+          exposure: 'codemode'
+        }
+      }
+    })) as ManagedMcpSnapshot;
+    expect(created.servers).toHaveLength(1);
+    await expect
+      .poll(async () => {
+        const snap = (await app.execute({ method: 'getMcpState', input: { workId: null } })) as ManagedMcpSnapshot;
+        return snap.servers[0];
+      })
+      .toMatchObject({
+        state: 'connected',
+        description: 'Server tag: wiki-v1'
+      });
+
+    const connected = (await app.execute({ method: 'getMcpState', input: { workId: null } })) as ManagedMcpSnapshot;
+    // 展示用 description 回退到服务器 instructions，但表单回填 config.description 保持为空
+    expect(connected.servers[0]!.config).toEqual({
+      transport: 'stdio',
+      command: process.execPath,
+      args: [scriptPath, 'wiki-v1'],
+      enabled: true,
+      exposure: 'codemode'
+    });
+
+    // 为一台全局远程服务写入本机 OAuth 凭据后删除它，确认凭据文件同步清理
+    await app.execute({
+      method: 'saveMcpServer',
+      input: {
+        scope: 'global',
+        workId: null,
+        name: 'remote',
+        mode: 'create',
+        config: {
+          transport: 'http',
+          url: 'https://mcp.example.com/mcp',
+          enabled: false,
+          exposure: 'codemode'
+        }
+      }
+    });
+    const authFile = join(root, 'agent', 'mcp-auth.json');
+    await writeFile(
+      authFile,
+      JSON.stringify({
+        version: 1,
+        entries: {
+          'global:remote': {
+            serverUrl: 'https://mcp.example.com/mcp',
+            tokens: { access_token: 'secret-token', token_type: 'Bearer' }
+          }
+        }
+      }),
+      'utf8'
+    );
+    const beforeDelete = (await app.execute({ method: 'getMcpState', input: { workId: null } })) as ManagedMcpSnapshot;
+    expect(beforeDelete.servers.find(item => item.name === 'remote')?.hasStoredAuth).toBe(true);
+
+    const afterDelete = (await app.execute({
+      method: 'deleteMcpServer',
+      input: { scope: 'global', workId: null, name: 'remote' }
+    })) as ManagedMcpSnapshot;
+    expect(afterDelete.servers.some(item => item.name === 'remote')).toBe(false);
+    const storedAuth = JSON.parse(await readFile(authFile, 'utf8')) as { entries: Record<string, unknown> };
+    expect(storedAuth.entries['global:remote']).toBeUndefined();
   }, 30_000);
 });

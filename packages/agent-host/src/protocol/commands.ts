@@ -17,7 +17,7 @@ import type {
   SessionView
 } from './conversation.ts';
 import type { AgentInstructions, EditMode, NamedInstructions } from './instructions.ts';
-import type { ManagedMcpSnapshot, McpConfigScope, McpSelectableExposure } from './mcp.ts';
+import type { ManagedMcpSnapshot, McpConfigScope, McpSelectableExposure, McpServerFormConfig } from './mcp.ts';
 import type { DiscoveredModel, ModelChoice, ModelDiscovery, ModelRef, ProviderSave, ProviderView } from './models.ts';
 import type { Approval, ApprovalScope, McpApprovalRememberTarget, ToolPermission } from './permissions.ts';
 import type { EmbeddingSettingsSave, EmbeddingSettingsView, VectorIndexStatus } from './retrieval.ts';
@@ -166,6 +166,27 @@ export interface HostCommands {
       enabled?: boolean;
       exposure?: McpSelectableExposure;
     };
+    output: ManagedMcpSnapshot;
+  };
+  /** 以表单结构新建或更新全局/作品级 mcp.json 中的单台服务，编辑时无损保留未管理的原生字段。 */
+  saveMcpServer: {
+    input: {
+      scope: McpConfigScope;
+      workId: string | null;
+      name: string;
+      mode: 'create' | 'edit';
+      config: McpServerFormConfig;
+    };
+    output: ManagedMcpSnapshot;
+  };
+  /** 从全局或作品级 mcp.json 中删除指定服务，立即断开连接并清理本机 OAuth 凭据。 */
+  deleteMcpServer: {
+    input: { scope: McpConfigScope; workId: string | null; name: string };
+    output: ManagedMcpSnapshot;
+  };
+  /** 清除作品级 mcp.json 中对某台全局服务的轻量覆盖，恢复跟随全局配置。 */
+  resetMcpWorkOverride: {
+    input: { workId: string; name: string };
     output: ManagedMcpSnapshot;
   };
   /** 立即断开并重新连接指定服务。 */

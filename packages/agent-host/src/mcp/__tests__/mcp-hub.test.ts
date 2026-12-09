@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { globalMcpConfigFile, saveValidatedMcpConfig, workMcpConfigFile } from '../config.ts';
+import { saveValidatedMcpConfig } from '../config-store.ts';
+import { globalMcpConfigFile, workMcpConfigFile } from '../config.ts';
 import { HostMcpService } from '../service.ts';
 
 /** 构造真实运行的极简 Node stdio MCP 测试服务脚本，报告自身 PID 与 cwd，并支持慢调用中断测试。 */

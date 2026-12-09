@@ -12,16 +12,24 @@ import type {
   ManagedMcpSnapshot,
   McpConfigScope,
   McpSelectableExposure,
+  McpServerFormConfig,
   McpToolPermission,
   ToolPermission
 } from '../protocol/index.ts';
 import {
+  deleteMcpServerInFile,
+  patchMcpServerInFile,
+  resetMcpWorkOverrideInFile,
+  saveMcpServerInFile,
+  saveValidatedMcpConfig,
+  toMcpServerFormConfig
+} from './config-store.ts';
+import {
   globalMcpConfigFile,
   loadMergedMcpConfig,
+  mcpNodeKey,
   type MergedMcpConfigResult,
-  patchMcpServerInFile,
   type ResolvedMcpServerEntry,
-  saveValidatedMcpConfig,
   workMcpConfigFile
 } from './config.ts';
 import { SharedMcpNode, usesOAuth } from './hub.ts';
@@ -203,7 +211,19 @@ export class HostMcpService {
         .map(([key]) => this.dropNode(key))
     );
     await this.syncBridges(scope === 'global' ? undefined : workId);
+  }
+
+  /** 完成一次配置变更：同步连接与会话、执行可选后置清理、生成最新快照后再通知订阅方，避免事件早于回执。 */
+  private async finishMutation(
+    scope: McpConfigScope,
+    workId: string | null,
+    afterReconcile?: () => Promise<void>
+  ): Promise<ManagedMcpSnapshot> {
+    await this.reconcile(scope, workId);
+    if (afterReconcile) await afterReconcile();
+    const snapshot = await this.getSnapshot(workId);
     this.onChange();
+    return snapshot;
   }
 
   /** 读取配置文本、校验错误与连接状态；已启用的服务在此建立共享连接，没有打开的会话也能看到工具。 */
@@ -225,6 +245,7 @@ export class HostMcpService {
           ...(description && { description }),
           enabled: entry.enabled,
           exposure: entry.exposure,
+          config: toMcpServerFormConfig(entry),
           state: node?.state ?? 'disabled',
           ...(node?.error && { error: node.error }),
           tools: node?.tools ?? [],
@@ -249,8 +270,7 @@ export class HostMcpService {
 
   async saveConfig(input: { scope: McpConfigScope; workId: string | null; json: string }): Promise<ManagedMcpSnapshot> {
     await saveValidatedMcpConfig(await this.configFile(input.scope, input.workId), input.scope, input.json);
-    await this.reconcile(input.scope, input.workId);
-    return this.getSnapshot(input.workId);
+    return this.finishMutation(input.scope, input.workId);
   }
 
   async patchServer(input: {
@@ -262,8 +282,41 @@ export class HostMcpService {
   }): Promise<ManagedMcpSnapshot> {
     const { targetScope, workId, name, enabled, exposure } = input;
     await patchMcpServerInFile(await this.configFile(targetScope, workId), targetScope, name, { enabled, exposure });
-    await this.reconcile(targetScope, workId);
-    return this.getSnapshot(workId);
+    return this.finishMutation(targetScope, workId);
+  }
+
+  async saveServer(input: {
+    scope: McpConfigScope;
+    workId: string | null;
+    name: string;
+    mode: 'create' | 'edit';
+    config: McpServerFormConfig;
+  }): Promise<ManagedMcpSnapshot> {
+    const file = await this.configFile(input.scope, input.workId);
+    const globalServerNames =
+      input.scope === 'work' ? (await this.load(null)).servers.map(item => item.name) : undefined;
+    await saveMcpServerInFile(file, input.scope, {
+      name: input.name,
+      mode: input.mode,
+      config: input.config,
+      globalServerNames
+    });
+    return this.finishMutation(input.scope, input.workId);
+  }
+
+  async deleteServer(input: {
+    scope: McpConfigScope;
+    workId: string | null;
+    name: string;
+  }): Promise<ManagedMcpSnapshot> {
+    await deleteMcpServerInFile(await this.configFile(input.scope, input.workId), input.scope, input.name);
+    const nodeKey = mcpNodeKey(input.scope, input.scope === 'work' ? input.workId : null, input.name);
+    return this.finishMutation(input.scope, input.workId, () => this.oauth.removeCredentials(nodeKey));
+  }
+
+  async resetWorkOverride(input: { workId: string; name: string }): Promise<ManagedMcpSnapshot> {
+    await resetMcpWorkOverrideInFile(await this.configFile('work', input.workId), input.name);
+    return this.finishMutation('work', input.workId);
   }
 
   async reconnectServer(input: { workId: string | null; name: string }): Promise<ManagedMcpSnapshot> {
