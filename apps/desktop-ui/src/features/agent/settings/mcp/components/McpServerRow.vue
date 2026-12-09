@@ -11,12 +11,15 @@ import { AppSwitch } from '@/components/AppSwitch';
 import { AppTooltip } from '@/components/AppTooltip';
 import { SettingsListRow } from '@/features/settings';
 
+import { MCP_EXPOSURE_OPTIONS } from '../model/constants';
+
 const props = defineProps<{
   server: ManagedMcpServerView;
   /** 当前查看的配置层级；启停与暴露方式写入这一层。 */
   level: McpConfigScope;
   busy: boolean;
 }>();
+
 const emit = defineEmits<{
   toggle: [enabled: boolean];
   expose: [exposure: McpSelectableExposure];
@@ -25,15 +28,16 @@ const emit = defineEmits<{
   submitRedirect: [redirectUrl: string];
   cancelSignIn: [];
   signOut: [];
+  edit: [];
+  editGlobal: [];
+  resetOverride: [];
+  delete: [];
 }>();
 
-const exposures: { value: McpSelectableExposure; label: string }[] = [
-  { value: 'codemode', label: '脚本内调用' },
-  { value: 'deferred', label: '按需搜索' },
-  { value: 'direct', label: '直接可见' }
-];
-
 const redirectUrl = ref('');
+
+const ownedByCurrentLevel = computed(() => props.server.definedIn === props.level);
+const inheritedGlobalInWork = computed(() => props.level === 'work' && props.server.definedIn === 'global');
 
 const status = computed(() => {
   const { state, tools, error } = props.server;
@@ -71,6 +75,58 @@ function submitRedirect() {
     <code>{{ server.endpoint }}</code>
     <span class="mcp-status" :class="`is-${status.tone}`">{{ status.text }}</span>
     <template #actions>
+      <AppTooltip v-if="inheritedGlobalInWork && server.overriddenInWork" text="恢复跟随全局">
+        <AppButton
+          type="button"
+          icon
+          size="sm"
+          variant="ghost"
+          :disabled="busy"
+          :aria-label="`恢复 MCP 服务 ${server.name} 跟随全局`"
+          @click="emit('resetOverride')"
+        >
+          <span class="i-mingcute-back-line size-4" aria-hidden="true" />
+        </AppButton>
+      </AppTooltip>
+      <AppTooltip v-if="inheritedGlobalInWork" text="前往全局编辑">
+        <AppButton
+          type="button"
+          icon
+          size="sm"
+          variant="ghost"
+          :disabled="busy"
+          :aria-label="`前往全局编辑 MCP 服务 ${server.name}`"
+          @click="emit('editGlobal')"
+        >
+          <span class="i-mingcute-edit-2-line size-4" aria-hidden="true" />
+        </AppButton>
+      </AppTooltip>
+      <AppTooltip v-if="ownedByCurrentLevel" text="编辑">
+        <AppButton
+          type="button"
+          icon
+          size="sm"
+          variant="ghost"
+          :disabled="busy"
+          :aria-label="`编辑 MCP 服务 ${server.name}`"
+          @click="emit('edit')"
+        >
+          <span class="i-mingcute-edit-2-line size-4" aria-hidden="true" />
+        </AppButton>
+      </AppTooltip>
+      <AppTooltip v-if="ownedByCurrentLevel" text="删除">
+        <AppButton
+          type="button"
+          icon
+          size="sm"
+          variant="ghost"
+          :disabled="busy"
+          :aria-label="`删除 MCP 服务 ${server.name}`"
+          @click="emit('delete')"
+        >
+          <span class="i-mingcute-delete-2-line size-4" aria-hidden="true" />
+        </AppButton>
+      </AppTooltip>
       <AppTooltip v-if="server.hasStoredAuth" text="登出">
         <AppButton
           type="button"
@@ -110,7 +166,9 @@ function submitRedirect() {
         @update:model-value="selectExposure($event as string)"
       >
         <AppSelectItem v-if="server.exposure === 'hidden'" value="hidden">不提供给助手</AppSelectItem>
-        <AppSelectItem v-for="item in exposures" :key="item.value" :value="item.value">{{ item.label }}</AppSelectItem>
+        <AppSelectItem v-for="item in MCP_EXPOSURE_OPTIONS" :key="item.value" :value="item.value">{{
+          item.label
+        }}</AppSelectItem>
       </AppSelect>
       <AppSwitch
         class="mcp-switch"
@@ -234,8 +292,8 @@ function submitRedirect() {
 }
 
 .mcp-tool code {
+  @apply font-mono;
   color: var(--foreground);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
 }
 
 .mcp-tool span {

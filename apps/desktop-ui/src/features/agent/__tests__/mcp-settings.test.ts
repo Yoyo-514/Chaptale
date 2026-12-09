@@ -16,8 +16,8 @@ import { AppSelect } from '@/components/AppSelect';
 import { useCreationStore } from '@/features/creation';
 import { SettingsSidebar, useSettingsStore } from '@/features/settings';
 
-import McpServerRow from '../settings/McpServerRow.vue';
-import McpSettings from '../settings/McpSettings.vue';
+import { McpSettings } from '../settings/mcp';
+import McpServerRow from '../settings/mcp/components/McpServerRow.vue';
 
 /** 只应答握手、工具列表的最小 stdio MCP 服务；声明资源能力。 */
 const MCP_SERVER_SCRIPT = `
@@ -55,18 +55,29 @@ rl.on('line', line => {
 /** 启动服务进程、建立连接的耗时随机器负载变化，等待时间放宽。 */
 const settled = (assertion: () => void | Promise<void>) => vi.waitFor(assertion, { timeout: 15_000 });
 
+async function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await flushPromises();
+}
+
+function findBodyButton(text: string): HTMLButtonElement | undefined {
+  return [...document.body.querySelectorAll('button')].find(item => item.textContent?.trim() === text);
+}
+
 describe('设置面板中的 MCP 服务页', () => {
   let root: string | undefined;
 
   afterEach(async () => {
     delete (window as { chaptaleDesktop?: unknown }).chaptaleDesktop;
+    document.body.innerHTML = '';
     if (root) {
       await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       root = undefined;
     }
   });
 
-  it('保存配置后连接服务并显示状态，启停与暴露方式写入当前查看的层级，作品页的调整不影响全局', async () => {
+  it('以表单为主完成添加、编辑、密码显隐、JSON 导入、作品轻量覆盖与还原、删除及折叠原生 JSON 修复', async () => {
     root = await mkdtemp(join(tmpdir(), 'chaptale-mcp-settings-'));
     const creation = new CreationApplication(await openCreationStorage({ rootDir: join(root, 'creation') }));
     const host = await createHostApplication({
@@ -124,63 +135,127 @@ describe('设置面板中的 MCP 服务页', () => {
 
       const page = mount(McpSettings, { attachTo: document.body, global: { plugins: [pinia] } });
       wrapper = page;
-      const editor = () => page.get('textarea[aria-label="mcp.json 内容"]');
-      const button = (label: string) => page.findAll('button').find(item => item.text() === label);
       await settled(() => expect(page.text()).toContain('还没有服务'));
 
-      // 校验不通过的配置不落盘，草稿留在编辑区，可放弃修改
-      const before = (editor().element as HTMLTextAreaElement).value;
-      await editor().setValue('{ "servers": {} }');
-      await button('保存并连接')!.trigger('click');
-      await settled(() => expect(page.text()).toContain('不支持的顶层字段'));
-      expect((editor().element as HTMLTextAreaElement).value).toBe('{ "servers": {} }');
-      await button('放弃修改')!.trigger('click');
-      expect((editor().element as HTMLTextAreaElement).value).toBe(before);
-      expect(button('放弃修改')).toBeUndefined();
+      // 默认折叠原生 mcp.json 文本框，首屏不直接露出 JSON 编辑区
+      expect(page.find('textarea[aria-label="mcp.json 内容"]').exists()).toBe(false);
 
-      // 保存后由宿主推送连接状态：无需手动刷新即可看到已连接、工具与资源
-      const json = JSON.stringify({ mcpServers: { wiki: { command: process.execPath, args: [script] } } }, null, 2);
-      await editor().setValue(json);
-      await button('保存并连接')!.trigger('click');
+      // 1. 通过表单弹窗添加 stdio 服务（含环境变量遮罩切换与非法值留弹窗报错）
+      findBodyButton('添加服务')!.click();
+      await flushPromises();
+
+      const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="服务名称"]')!;
+      const cmdInput = document.body.querySelector<HTMLInputElement>('input[aria-label="启动命令"]')!;
+      await setInputValue(nameInput, 'wiki');
+      await setInputValue(cmdInput, process.execPath);
+
+      findBodyButton('添加参数')!.click();
+      await flushPromises();
+      await setInputValue(document.body.querySelector<HTMLInputElement>('input[aria-label="启动参数 1"]')!, script);
+
+      findBodyButton('添加变量')!.click();
+      await flushPromises();
+      const envKey = document.body.querySelector<HTMLInputElement>('input[aria-label="环境变量名称 1"]')!;
+      const envVal = document.body.querySelector<HTMLInputElement>('input[aria-label="环境变量值 1"]')!;
+      expect(envVal.type).toBe('password');
+      document.body.querySelector<HTMLButtonElement>('button[aria-label="显示环境变量值 1"]')!.click();
+      await flushPromises();
+      expect(envVal.type).toBe('text');
+      await setInputValue(envKey, 'WIKI_TOKEN');
+      await setInputValue(envVal, '${LEAK}');
+
+      // 宿主拦截 ${...} 占位符时，留在弹窗内提示错误
+      findBodyButton('保存并连接')!.click();
+      await settled(() => expect(document.body.textContent).toContain('不支持 "${...}" 环境变量占位符'));
+      expect(document.body.querySelector('input[aria-label="服务名称"]')).not.toBeNull();
+
+      // 改为合法字面值后保存，弹窗关闭并实时推送连接状态与工具
+      await setInputValue(envVal, 'literal-token-123');
+      findBodyButton('保存并连接')!.click();
       await settled(() => {
+        expect(document.body.querySelector('input[aria-label="服务名称"]')).toBeNull();
         expect(page.text()).toContain('已连接，1 个工具');
         expect(page.text()).toContain('提供资源');
       });
-      expect(page.text()).not.toContain('不支持的顶层字段');
-      expect(button('放弃修改')).toBeUndefined();
       expect(page.get('.mcp-tools').text()).toContain('search');
       expect(page.get('.mcp-tools').text()).toContain('检索词条');
 
-      // 全局页：停用、再启用、切换暴露方式都写入全局配置
+      // 2. 列表行快捷启停与暴露方式切换
       await page.get('[aria-label="启用 MCP 服务 wiki"]').trigger('click');
       await settled(() => expect(page.text()).toContain('已停用'));
-      expect((await servers(null)).servers[0]).toMatchObject({ enabled: false, state: 'disabled' });
       await page.get('[aria-label="启用 MCP 服务 wiki"]').trigger('click');
       await settled(() => expect(page.text()).toContain('已连接，1 个工具'));
-
       page.findComponent(AppSelect).vm.$emit('update:modelValue', 'direct');
       await settled(async () => expect((await servers(null)).servers[0]!.exposure).toBe('direct'));
-      expect((editor().element as HTMLTextAreaElement).value).toContain('"direct"');
 
-      // 作品页：看到全局服务，停用它只写作品级覆盖
+      // 3. 切到作品页：调整全局服务生成轻量覆盖，可一键恢复跟随全局，并可点“前往全局编辑”跳转编辑
       await wrapper
         .findAll('[role="tab"]')
         .find(tab => tab.text() === '当前作品《山海卷》')!
         .trigger('mousedown', { button: 0 });
       await settled(() => expect(page.get('.settings-list-row').text()).toContain('全局'));
+      expect(page.find('[aria-label="删除 MCP 服务 wiki"]').exists()).toBe(false);
+
       await page.get('[aria-label="启用 MCP 服务 wiki"]').trigger('click');
       await settled(() => expect(page.get('.settings-list-row').text()).toContain('已在本作品调整'));
-      expect(page.get('.settings-list-row').text()).toContain('已停用');
       expect((await servers(work.id)).servers[0]).toMatchObject({ enabled: false, overriddenInWork: true });
-      expect((await servers(null)).servers[0]).toMatchObject({ enabled: true, exposure: 'direct' });
+      expect((await servers(null)).servers[0]).toMatchObject({ enabled: true });
 
-      // 切回全局页仍是启用状态
-      await wrapper
-        .findAll('[role="tab"]')
-        .find(tab => tab.text() === '全局')!
-        .trigger('mousedown', { button: 0 });
-      await settled(() => expect(page.get('.settings-list-row').text()).toContain('已连接，1 个工具'));
-      expect(page.get('.settings-list-row').text()).not.toContain('已在本作品调整');
+      await page.get('[aria-label="恢复 MCP 服务 wiki 跟随全局"]').trigger('click');
+      await settled(() => {
+        expect(page.get('.settings-list-row').text()).not.toContain('已在本作品调整');
+        expect(page.get('.settings-list-row').text()).toContain('已连接，1 个工具');
+      });
+
+      // 从作品页点“前往全局编辑”自动切回全局并打开只读名称的编辑弹窗
+      await page.get('[aria-label="前往全局编辑 MCP 服务 wiki"]').trigger('click');
+      await settled(() => {
+        const editName = document.body.querySelector<HTMLInputElement>('input[aria-label="服务名称"]');
+        expect(editName?.value).toBe('wiki');
+        expect(editName?.readOnly).toBe(true);
+      });
+      await setInputValue(document.body.querySelector<HTMLInputElement>('input[aria-label="服务说明"]')!, '全局百科');
+      findBodyButton('保存并连接')!.click();
+      await settled(() => {
+        expect(document.body.querySelector('input[aria-label="服务名称"]')).toBeNull();
+        expect(page.text()).toContain('全局百科');
+      });
+
+      // 4. 从 JSON 导入远程服务，再删除它
+      findBodyButton('从 JSON 导入')!.click();
+      await flushPromises();
+      const importArea = document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="粘贴 MCP 配置 JSON"]')!;
+      await setInputValue(
+        importArea,
+        JSON.stringify({
+          mcpServers: {
+            remote_docs: { url: 'https://mcp.example.com/mcp', enabled: false }
+          }
+        })
+      );
+      await settled(() => expect(document.body.textContent).toContain('已识别 1 台服务'));
+      findBodyButton('导入 1 台服务')!.click();
+      await settled(() => expect(page.text()).toContain('remote_docs'));
+
+      await page.get('[aria-label="删除 MCP 服务 remote_docs"]').trigger('click');
+      await flushPromises();
+      findBodyButton('删除')!.click();
+      await settled(() => expect(page.text()).not.toContain('remote_docs'));
+
+      // 5. 外部改坏 mcp.json 时，原生配置文件折叠区自动展开以便修复
+      await writeFile(join(root, 'agent', 'mcp.json'), '{ broken json', 'utf8');
+      findBodyButton('刷新')!.click();
+      await settled(() => {
+        expect(page.text()).toContain('JSON 语法错误');
+        expect(page.find('textarea[aria-label="mcp.json 内容"]').exists()).toBe(true);
+      });
+      const rawEditor = page.get('textarea[aria-label="mcp.json 内容"]');
+      await rawEditor.setValue(JSON.stringify({ mcpServers: {} }, null, 2));
+      await page
+        .findAll('button')
+        .find(item => item.text() === '保存并连接')!
+        .trigger('click');
+      await settled(() => expect(page.text()).toContain('还没有服务'));
     } finally {
       wrapper?.unmount();
       await host.dispose();
@@ -188,7 +263,7 @@ describe('设置面板中的 MCP 服务页', () => {
     }
   }, 60_000);
 
-  it('远程服务按登录状态提供登录、粘贴跳转地址、取消登录与登出', async () => {
+  it('远程服务按登录状态提供登录、粘贴跳转地址、取消登录与登出，并按层级显示管理按钮', async () => {
     const remote: ManagedMcpServerView = {
       name: 'docs',
       definedIn: 'global',
@@ -196,6 +271,12 @@ describe('设置面板中的 MCP 服务页', () => {
       endpoint: 'https://mcp.example.com/mcp',
       enabled: true,
       exposure: 'codemode',
+      config: {
+        transport: 'http',
+        url: 'https://mcp.example.com/mcp',
+        enabled: true,
+        exposure: 'codemode'
+      },
       state: 'needs-auth',
       tools: [],
       hasResources: false,
@@ -207,11 +288,24 @@ describe('设置面板中的 MCP 服务页', () => {
 
     expect(wrapper.text()).toContain('需要登录');
     expect(wrapper.find('[aria-label="登出 MCP 服务 docs"]').exists()).toBe(false);
+    expect(wrapper.find('[aria-label="编辑 MCP 服务 docs"]').exists()).toBe(true);
+    expect(wrapper.find('[aria-label="删除 MCP 服务 docs"]').exists()).toBe(true);
     await button('登录')!.trigger('click');
     expect(wrapper.emitted('signIn')).toHaveLength(1);
 
+    // 作品层查看全局服务：只提供“前往全局编辑”和已调整时的“恢复跟随全局”，不显示删除
+    await wrapper.setProps({ level: 'work', server: { ...remote, overriddenInWork: true } });
+    expect(wrapper.find('[aria-label="删除 MCP 服务 docs"]').exists()).toBe(false);
+    expect(wrapper.find('[aria-label="前往全局编辑 MCP 服务 docs"]').exists()).toBe(true);
+    expect(wrapper.find('[aria-label="恢复 MCP 服务 docs 跟随全局"]').exists()).toBe(true);
+    await wrapper.get('[aria-label="前往全局编辑 MCP 服务 docs"]').trigger('click');
+    await wrapper.get('[aria-label="恢复 MCP 服务 docs 跟随全局"]').trigger('click');
+    expect(wrapper.emitted('editGlobal')).toHaveLength(1);
+    expect(wrapper.emitted('resetOverride')).toHaveLength(1);
+
     // 等待浏览器回跳期间：不再显示登录按钮，可粘贴地址或取消
     await wrapper.setProps({
+      level: 'global',
       server: { ...remote, signingIn: { authorizationUrl: 'https://mcp.example.com/authorize' } }
     });
     expect(button('登录')).toBeUndefined();
