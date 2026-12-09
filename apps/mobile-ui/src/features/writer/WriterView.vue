@@ -141,7 +141,7 @@ async function handleQuickCreateChapter() {
       </button>
 
       <button type="button" class="m-icon-btn chat-trigger" aria-label="打开 AI 对话" @click="emit('openChat')">
-        <span class="i-mingcute-sparkles-2-line size-5" aria-hidden="true" />
+        <span class="i-mingcute-chat-3-line size-5" aria-hidden="true" />
         <span v-if="pendingReviewCount > 0" class="chat-badge">{{ pendingReviewCount }}</span>
         <span v-else-if="agentRunning" class="chat-dot" aria-hidden="true" />
       </button>

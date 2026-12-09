@@ -9,6 +9,8 @@ import { useBackHandler } from '@/platform';
 
 import { useShellStore } from './store.ts';
 
+const appIconUrl = `${import.meta.env.BASE_URL}icon.png`;
+
 const shell = useShellStore();
 const works = useWorksStore();
 const agent = useAgentStore();
@@ -55,6 +57,7 @@ onUnmounted(() => {
 
     <Transition name="boot-fade">
       <div v-if="shell.status !== 'ready'" class="boot-screen">
+        <img class="boot-logo" :src="appIconUrl" alt="" aria-hidden="true" />
         <div class="boot-brand">Chaptale</div>
         <p class="boot-status">{{ shell.statusMessage }}</p>
         <button v-if="shell.status === 'error'" type="button" class="m-primary-btn" @click="shell.boot()">
@@ -102,6 +105,12 @@ onUnmounted(() => {
   padding: 24px;
   background: var(--background);
   text-align: center;
+}
+
+.boot-logo {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
 }
 
 .boot-brand {

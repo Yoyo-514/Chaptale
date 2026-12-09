@@ -73,7 +73,7 @@ function handleOpenSettings() {
       <div class="drawer-head-row">
         <button type="button" class="scope-btn" @click="handleOpenWorkSwitcher">
           <span
-            :class="agent.chatWorkId === null ? 'i-mingcute-chat-4-line' : 'i-mingcute-book-2-line'"
+            :class="agent.chatWorkId === null ? 'i-mingcute-chat-3-line' : 'i-mingcute-book-2-line'"
             class="size-5 scope-icon"
             aria-hidden="true"
           />

@@ -136,7 +136,7 @@ async function handleRejectAll() {
 
     <main ref="messagesEl" class="messages-scroll" @scroll="handleScroll">
       <div v-if="visibleMessages.length === 0" class="m-empty">
-        <span class="i-mingcute-sparkles-2-line size-10 empty-icon" aria-hidden="true" />
+        <span class="i-mingcute-chat-3-line size-10 empty-icon" aria-hidden="true" />
         <h2 class="m-empty-title">{{ agent.chatWorkTitle }}</h2>
         <p class="m-empty-desc">
           {{

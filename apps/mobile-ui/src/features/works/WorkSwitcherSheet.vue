@@ -72,7 +72,7 @@ async function handleCreate() {
         :class="{ 'is-active': selectedWorkId === null }"
         @click="choose(null)"
       >
-        <span class="i-mingcute-chat-4-line size-5 work-icon" aria-hidden="true" />
+        <span class="i-mingcute-chat-3-line size-5 work-icon" aria-hidden="true" />
         <div class="work-meta">
           <div class="work-title">独立会话</div>
           <div class="work-sub">不关联作品，仅普通对话</div>
