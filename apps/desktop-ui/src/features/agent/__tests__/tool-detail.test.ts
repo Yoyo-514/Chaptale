@@ -383,12 +383,22 @@ describe('parseToolDetail', () => {
         input: { code: 'return "ok";' },
         result: {
           error: false,
-          text: 'Script completed in 38ms.\n\nOutput:\n\n已核对 3 份人物资料'
+          text: 'Script completed\nWall time 0.4 seconds\nOutput:\n已核对 3 份人物资料'
         }
       })
     );
-    expect(cm.meta).toEqual(['耗时 38 ms']);
+    expect(cm.meta).toEqual(['耗时 0.4 秒']);
     expect(cm.body).toBe('已核对 3 份人物资料');
+
+    const silent = parseToolDetail(
+      activity({
+        name: 'codemode',
+        input: { code: 'await tools.work_ls({});' },
+        result: { error: false, text: 'Script completed\nWall time 0.1 seconds\nOutput:\n' }
+      })
+    );
+    expect(silent).toMatchObject({ meta: ['耗时 0.1 秒'], emptyText: '脚本已完成，无返回文本' });
+    expect(silent.body).toBeUndefined();
 
     const failed = parseToolDetail(
       activity({

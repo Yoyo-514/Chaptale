@@ -37,15 +37,15 @@ function formatRawOutput(text: string | undefined): {
   return { pretty: text };
 }
 
-const codemodeHeaderPattern =
-  /^Script completed in (\d+(?:\.\d+)?)ms(?:\.| with no output\.)(?:\s*Output:\s*\n\n([\s\S]*))?$/;
+/** pi codemode 成功回执的头部，其后是脚本输出。 */
+const codemodeHeaderPattern = /^Script completed\nWall time (\d+(?:\.\d+)?) seconds\nOutput:\n([\s\S]*)$/;
 
 /** codemode：脚本耗时与输出。 */
 function codemodeDetail(text: string): ToolDetailContent {
   const matched = codemodeHeaderPattern.exec(text);
   if (!matched) return { meta: [], ...(text ? { body: text } : {}) };
-  const output = matched[2]?.trimEnd();
-  return { meta: [`耗时 ${matched[1]} ms`], ...(output ? { body: output } : { emptyText: '脚本已完成，无返回文本' }) };
+  const output = matched[2]!.trimEnd();
+  return { meta: [`耗时 ${matched[1]} 秒`], ...(output ? { body: output } : { emptyText: '脚本已完成，无返回文本' }) };
 }
 
 const workTools = new Map<string, (call: WorkToolCall) => ToolDetailContent>([

@@ -276,7 +276,7 @@ it('脚本里的原生子调用按实际动作计数，失败单列，脚本保�
           role: 'toolResult',
           toolCallId: 'script',
           toolName: 'codemode',
-          text: 'Script completed in 24ms.\n\nOutput:\n\n脚本完整原始输出',
+          text: 'Script completed\nWall time 0.2 seconds\nOutput:\n脚本完整原始输出',
           nestedTools: [
             {
               id: 'script/1',
@@ -318,8 +318,9 @@ it('脚本里的原生子调用按实际动作计数，失败单列，脚本保�
     .findAll('button')
     .find(button => button.text() === '执行脚本')!
     .trigger('click');
-  expect(wrapper.text()).toContain('耗时 24 ms');
+  expect(wrapper.text()).toContain('耗时 0.2 秒');
   expect(wrapper.text()).toContain('脚本完整原始输出');
+  expect(wrapper.text()).not.toContain('Wall time');
 });
 
 it('运行中仅当组内仍有未完成调用时转圈，助手正文划分新组，停止后收起的调用可查看', async () => {
