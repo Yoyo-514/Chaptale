@@ -211,7 +211,7 @@ describe('pi 原生 Code Mode 宿主接入', () => {
     try {
       expect(fixture.session.getActiveToolNames()).toContain('codemode');
       const codemodeTool = fixture.session.agent.state.tools.find(tool => tool.name === 'codemode')!;
-      expect(codemodeTool.description).not.toContain('codemode.md');
+      expect(codemodeTool.description).not.toContain('`models`');
 
       const outcome = await fixture.run(`
         const first = await tools.read_item({ name: 'a.txt' });
