@@ -1,4 +1,5 @@
-import { createCodemodeExtension, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import { createCodemodeExtension, getDocsPath, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import { join } from 'node:path';
 
 export const codemodeToolName = 'codemode';
 export const defaultCodemodeTimeoutMs = 120_000;
@@ -11,6 +12,7 @@ export interface HostCodemodeOptions {
 
 const optionsPrefix = '// @options:';
 const supportedOptionKeys = new Set(['max_output_tokens', 'timeout_ms']);
+const codemodeDocsReference = `\nWhen a script does not work as described: ${join(getDocsPath(), 'codemode.md')}.`;
 
 function clampCodemodeTimeout(code: string, defaultTimeoutMs: number, maxTimeoutMs: number): string {
   if (code.trim() === '') return code;
@@ -42,7 +44,7 @@ function clampCodemodeTimeout(code: string, defaultTimeoutMs: number, maxTimeout
 
 /**
  * 复用 pi 原生 QuickJS Worker 沙箱执行工具组合脚本：
- * 关闭未接入授权的 models 接口，并将单次脚本超时约束在宿主上限内。
+ * 关闭未接入授权的 models 接口，隐藏安装目录里的文档提示，并限制单次脚本超时。
  */
 export function createHostCodemodeExtension(options: HostCodemodeOptions = {}): ExtensionFactory {
   const defaultTimeoutMs = options.defaultTimeoutMs ?? defaultCodemodeTimeoutMs;
@@ -55,6 +57,7 @@ export function createHostCodemodeExtension(options: HostCodemodeOptions = {}): 
           return ((tool: Parameters<typeof pi.registerTool>[0]) =>
             target.registerTool({
               ...tool,
+              description: tool.description.replace(codemodeDocsReference, ''),
               execute(toolCallId, params, signal, onUpdate, ctx) {
                 const input = params as { code: string };
                 return tool.execute(
