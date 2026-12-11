@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue';
 
 import type {
   Approval,
   ApprovalScope,
-  EditorContext,
   McpApprovalRememberTarget,
   QueuedDelivery,
   SessionView
@@ -12,6 +11,7 @@ import type {
 
 import { AppButton } from '@/components/AppButton';
 import { AppCheckbox } from '@/components/AppCheckbox';
+import { AppImageLightbox, type AppImagePreviewItem } from '@/components/AppImagePreview';
 import { clearStreamingMarkdownCache, renderMarkdown, renderStreamingMarkdown } from '@/utils/markdown';
 
 import { formatAgentError, formatRetryStatus } from '../error-format';
@@ -23,10 +23,11 @@ import { buildTranscript, describeTool, entryKey, hasRunningTools, summarizeTool
 import { useTranscriptViewport, type TranscriptMemory } from '../transcript-viewport';
 import EditorContextBadge from './EditorContextBadge.vue';
 import MessageActions from './MessageActions.vue';
+import MessageAttachments from './MessageAttachments.vue';
 import SkillBadge from './SkillBadge.vue';
 import ToolCallRow from './ToolCallRow.vue';
 import TurnErrorCard from './TurnErrorCard.vue';
-import UserMessageItem from './UserMessageItem.vue';
+import UserMessageItem, { type EditMessagePayload } from './UserMessageItem.vue';
 
 const props = defineProps<{
   session: SessionView;
@@ -37,6 +38,8 @@ const props = defineProps<{
   memory: TranscriptMemory;
   /** 只读查看，与只读历史一样不能编辑、重试和切换分支。 */
   readonly?: boolean;
+  /** 当前模型是否支持图片附件，用于原地编辑时提前拦截。 */
+  supportsImages?: boolean;
   /** 会话搜索：高亮命中消息里的关键词；target 每换一次就定位到那条消息。 */
   search?: { terms: readonly string[]; hits: readonly string[]; target?: { entryId: string } };
 }>();
@@ -45,10 +48,17 @@ const emit = defineEmits<{
   retry: [key: string];
   discard: [key: string];
   recallQueued: [delivery: QueuedDelivery, index: number];
-  editMessage: [payload: { entryId: string; text: string; editorContext?: EditorContext }];
+  editMessage: [payload: EditMessagePayload];
   switchBranch: [leafId: string];
   openModelSettings: [];
 }>();
+
+const lightboxItems = shallowRef<AppImagePreviewItem[]>([]);
+const lightboxIndex = ref<number | null>(null);
+function openLightbox(payload: { items: AppImagePreviewItem[]; index: number }) {
+  lightboxItems.value = payload.items;
+  lightboxIndex.value = payload.index;
+}
 
 /** 作者在 MCP 授权卡片上勾选了“整台服务”的请求；未勾选时只记住这次调用的工具。 */
 const serverWide = ref<Record<string, boolean>>({});
@@ -95,7 +105,7 @@ const quoteKey = (key: string) => `quote:${key}`;
 
 const { firstMatch } = useSearchHighlight(
   content,
-  '.agent-user-text, .agent-assistant-text, .agent-editor-context-detail',
+  '.agent-user-text, .agent-assistant-text, .agent-editor-context-detail, .agent-message-ref-label, .agent-message-attachment-name',
   () => props.search?.terms ?? []
 );
 // 命中依赖选区原文时展开引用块，再定位这条消息里第一处关键词。
@@ -157,13 +167,18 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
         <UserMessageItem
           v-if="item.kind === 'user'"
           :entry-id="item.entryId"
+          :session-handle-id="session.id"
+          :session-id="session.sessionId"
           :text="item.text"
           :compacted="item.compacted"
           :editor-context="item.editorContext"
+          :references="item.references"
+          :attachments="item.attachments"
           :skill="item.skill"
           :branch="item.branch"
           :readonly="locked"
           :busy="session.running"
+          :supports-images="supportsImages"
           :always-show-actions="row.index === items.length - 1 && !session.running && !outgoing.length"
           :draft="memory.drafts.get(item.key) ?? null"
           :quote-open="expanded.has(quoteKey(item.key))"
@@ -171,6 +186,7 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
           @update:quote-open="setExpanded(quoteKey(item.key), $event)"
           @edit-message="emit('editMessage', $event)"
           @switch-branch="emit('switchBranch', $event)"
+          @preview-images="openLightbox"
         />
         <details
           v-else-if="item.kind === 'notice'"
@@ -297,8 +313,17 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
     >
       <div class="agent-user-body">
         <EditorContextBadge v-if="queuedItem.editorContext" :context="queuedItem.editorContext" />
+        <MessageAttachments
+          :references="queuedItem.references"
+          :attachments="queuedItem.attachments"
+          :session-handle-id="session.id"
+          :session-id="session.sessionId"
+          @preview-images="openLightbox"
+        />
         <SkillBadge v-if="queuedItem.skill" :name="queuedItem.skill.name" />
-        <div v-if="queuedItem.text || !queuedItem.skill" class="agent-user-text">{{ queuedItem.text }}</div>
+        <div v-if="queuedItem.text || (!queuedItem.skill && !queuedItem.attachments?.length)" class="agent-user-text">
+          {{ queuedItem.text }}
+        </div>
         <p class="agent-user-queue-status">
           <span
             :class="queuedItem.delivery === 'followUp' ? 'i-mingcute-time-line' : 'i-mingcute-send-plane-line'"
@@ -326,12 +351,22 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
     >
       <div class="agent-user-body">
         <EditorContextBadge v-if="item.editorContext" :context="item.editorContext" />
+        <MessageAttachments
+          :references="item.references"
+          :attachments="item.attachments"
+          :session-id="session.sessionId"
+          :preview-urls="item.attachmentPreviews"
+          @preview-images="openLightbox"
+        />
         <SkillBadge
           v-if="splitOutgoingSkillPrompt(item.text).skill"
           :name="splitOutgoingSkillPrompt(item.text).skill!.name"
         />
         <div
-          v-if="splitOutgoingSkillPrompt(item.text).text || !splitOutgoingSkillPrompt(item.text).skill"
+          v-if="
+            splitOutgoingSkillPrompt(item.text).text ||
+            (!splitOutgoingSkillPrompt(item.text).skill && !item.attachments?.length)
+          "
           class="agent-user-text"
         >
           {{ splitOutgoingSkillPrompt(item.text).text }}
@@ -408,6 +443,7 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
         <AppButton size="sm" variant="ghost" @click="emit('approve', approval.id, false)">拒绝</AppButton>
       </div>
     </section>
+    <AppImageLightbox v-model:active-index="lightboxIndex" :items="lightboxItems" />
   </div>
 </template>
 

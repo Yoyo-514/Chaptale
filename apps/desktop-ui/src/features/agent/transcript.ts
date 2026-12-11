@@ -1,4 +1,9 @@
-import type { ChatMessage, NestedToolView, ToolResultInfo } from '@chaptale/agent-host/protocol';
+import type {
+  ChatMessage,
+  MessageAttachmentInput,
+  NestedToolView,
+  ToolResultInfo
+} from '@chaptale/agent-host/protocol';
 
 import { formatSkillPrompt } from './skills';
 
@@ -29,6 +34,8 @@ export type RetryTarget = {
   entryId: string;
   text: string;
   editorContext?: ChatMessage['editorContext'];
+  references?: ChatMessage['references'];
+  attachments?: MessageAttachmentInput[];
 };
 export type TranscriptItem =
   | {
@@ -38,6 +45,8 @@ export type TranscriptItem =
       text: string;
       compacted?: boolean;
       editorContext?: ChatMessage['editorContext'];
+      references?: ChatMessage['references'];
+      attachments?: ChatMessage['attachments'];
       skill?: ChatMessage['skill'];
       branch?: ChatMessage['branch'];
     }
@@ -286,11 +295,16 @@ export function buildTranscript(messages: ChatMessage[]): TranscriptItem[] {
   messages.forEach((message, index) => {
     const key = message.entryId ? entryKey(message.entryId) : String(index);
     if (message.role === 'user') {
+      const retryAttachments: MessageAttachmentInput[] | undefined = message.attachments?.length
+        ? message.attachments.map(item => ({ source: 'existing' as const, attachmentId: item.id }))
+        : undefined;
       currentTurnUser = message.entryId
         ? {
             entryId: message.entryId,
             text: formatSkillPrompt(message.text, message.skill),
-            editorContext: message.editorContext
+            editorContext: message.editorContext,
+            ...(message.references?.length && { references: message.references }),
+            ...(retryAttachments && { attachments: retryAttachments })
           }
         : undefined;
       items.push({
@@ -300,6 +314,8 @@ export function buildTranscript(messages: ChatMessage[]): TranscriptItem[] {
         text: message.text,
         compacted: message.compacted,
         editorContext: message.editorContext,
+        ...(message.references?.length && { references: message.references }),
+        ...(message.attachments?.length && { attachments: message.attachments }),
         ...(message.skill && { skill: message.skill }),
         branch: message.branch
       });

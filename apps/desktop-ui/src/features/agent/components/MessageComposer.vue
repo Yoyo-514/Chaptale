@@ -8,19 +8,33 @@ import { AppForm } from '@/components/AppForm';
 import { AppSelect, AppSelectItem } from '@/components/AppSelect';
 import { AppTextarea } from '@/components/AppTextarea';
 import { AppTooltip } from '@/components/AppTooltip';
+import { useCreationStore } from '@/features/creation';
 import { useSettingsStore } from '@/features/settings';
 import { getDesktopApi } from '@/utils/desktop-api';
 
+import { extractTransferFiles, hasDraggedFiles } from '../session/attachments';
+import {
+  buildMentionCandidates,
+  filterMentionCandidates,
+  matchDraftMention,
+  removeMentionToken,
+  type MentionCandidate
+} from '../session/references';
 import { applySkillCompletion, filterSessionSkills, matchDraftSkillSlash } from '../skills';
 import { useAgentStore } from '../store';
+import ComposerAttachmentsBar from './ComposerAttachmentsBar.vue';
+import ComposerMentionMenu from './ComposerMentionMenu.vue';
 import ComposerQuoteChip from './ComposerQuoteChip.vue';
 import ComposerSkillMenu from './ComposerSkillMenu.vue';
 import SessionUsage from './SessionUsage.vue';
 import VectorIndexEntry from './VectorIndexEntry.vue';
 
 const agent = useAgentStore();
+const creation = useCreationStore();
 const settings = useSettingsStore();
 const textarea = ref<InstanceType<typeof AppTextarea>>();
+const caret = ref(0);
+const dragDepth = ref(0);
 watch(
   () => agent.composerFocusVersion,
   async () => {
@@ -29,6 +43,7 @@ watch(
   }
 );
 const editable = computed(() => agent.connected && !agent.creating && !agent.active?.readonly);
+const draggingFiles = computed(() => editable.value && dragDepth.value > 0);
 const current = computed(() => (agent.active ? agent.active.model : agent.selectedModel));
 const modelKey = computed(() =>
   current.value ? JSON.stringify({ provider: current.value.provider, id: current.value.id }) : ''
@@ -43,8 +58,18 @@ const placeholder = computed(() => {
     ? 'Enter 插话，Ctrl + Shift + Enter 稍后处理'
     : '写下想讨论或推进的事，Enter 发送，Shift + Enter 换行';
 });
+const hasPayload = computed(() => Boolean(agent.draft.trim() || agent.draftAttachments.length > 0));
 const canQueueWhileRunning = computed(() =>
-  Boolean(agent.active?.running && !agent.active.compacting && editable.value && agent.draft.trim())
+  Boolean(
+    agent.active?.running &&
+    !agent.active.compacting &&
+    editable.value &&
+    hasPayload.value &&
+    !agent.imageAttachmentBlocked
+  )
+);
+const canSend = computed(() =>
+  Boolean(editable.value && hasPayload.value && !agent.imageAttachmentBlocked && (agent.active || agent.selectedModel))
 );
 
 const availableSkills = ref<SessionSkillItem[]>([]);
@@ -62,6 +87,111 @@ const skillMenuOpen = computed(() => {
   if (dismissedQuery.value !== null && dismissedQuery.value === slashMatch.value.query) return false;
   return filteredSkills.value.length > 0 || slashMatch.value.query === '';
 });
+
+const canMention = computed(() => Boolean(editable.value && agent.scope && agent.scope === creation.workId));
+const mentionCandidates = computed(() =>
+  canMention.value ? buildMentionCandidates(agent.scope!, creation.entries) : []
+);
+const activeMentionIndex = ref(0);
+const dismissedMentionKey = ref<string | null>(null);
+const mentionMatch = computed(() =>
+  canMention.value && !slashMatch.value ? matchDraftMention(agent.draft, caret.value) : null
+);
+const mentionKey = computed(() =>
+  mentionMatch.value ? `${mentionMatch.value.start}:${mentionMatch.value.query}` : null
+);
+const filteredMentions = computed(() =>
+  mentionMatch.value ? filterMentionCandidates(mentionCandidates.value, mentionMatch.value.query) : []
+);
+const selectedReferenceIds = computed(() => new Set(agent.draftReferences.map(item => item.entryId)));
+const mentionMenuOpen = computed(() => {
+  if (!mentionMatch.value) return false;
+  if (dismissedMentionKey.value !== null && dismissedMentionKey.value === mentionKey.value) return false;
+  return true;
+});
+
+function syncCaret() {
+  const element = textarea.value?.getElement();
+  caret.value = element ? (element.selectionStart ?? agent.draft.length) : agent.draft.length;
+}
+
+watch(
+  () => agent.draft,
+  () => syncCaret()
+);
+
+watch(mentionKey, nextKey => {
+  activeMentionIndex.value = 0;
+  if (nextKey === null || (dismissedMentionKey.value !== null && nextKey !== dismissedMentionKey.value)) {
+    dismissedMentionKey.value = null;
+  }
+});
+
+async function selectMention(candidate: MentionCandidate) {
+  const match = mentionMatch.value;
+  if (!match) return;
+  agent.addReference(candidate.reference);
+  const replaced = removeMentionToken(agent.draft, match);
+  agent.draft = replaced.text;
+  caret.value = replaced.caret;
+  dismissedMentionKey.value = null;
+  await nextTick();
+  const element = textarea.value?.getElement();
+  textarea.value?.focus();
+  element?.setSelectionRange(replaced.caret, replaced.caret);
+}
+
+async function triggerMention() {
+  if (!canMention.value) return;
+  const element = textarea.value?.getElement();
+  const start = element?.selectionStart ?? agent.draft.length;
+  const end = element?.selectionEnd ?? start;
+  const before = agent.draft.slice(0, start);
+  const after = agent.draft.slice(end);
+  const needsSpace = before.length > 0 && /[\p{L}\p{N}_]$/u.test(before);
+  const inserted = needsSpace ? ' @' : '@';
+  const nextCaret = before.length + inserted.length;
+  agent.draft = `${before}${inserted}${after}`;
+  caret.value = nextCaret;
+  dismissedMentionKey.value = null;
+  await nextTick();
+  textarea.value?.focus();
+  textarea.value?.getElement()?.setSelectionRange(nextCaret, nextCaret);
+}
+
+function onPaste(event: ClipboardEvent) {
+  if (!editable.value) return;
+  const files = extractTransferFiles(event.clipboardData);
+  if (!files.length) return;
+  event.preventDefault();
+  void agent.addBrowserFiles(files, '粘贴图片');
+}
+
+function onDragEnter(event: DragEvent) {
+  if (!editable.value || !hasDraggedFiles(event)) return;
+  event.preventDefault();
+  dragDepth.value += 1;
+}
+
+function onDragOver(event: DragEvent) {
+  if (!editable.value || !hasDraggedFiles(event)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+}
+
+function onDragLeave(event: DragEvent) {
+  if (!editable.value || dragDepth.value === 0) return;
+  if (hasDraggedFiles(event)) event.preventDefault();
+  dragDepth.value = Math.max(0, dragDepth.value - 1);
+}
+
+function onDrop(event: DragEvent) {
+  dragDepth.value = 0;
+  if (!editable.value || !hasDraggedFiles(event)) return;
+  event.preventDefault();
+  const files = extractTransferFiles(event.dataTransfer);
+  if (files.length) void agent.addBrowserFiles(files, '附件');
+}
 
 async function refreshSkills() {
   if (!agent.connected) return;
@@ -124,6 +254,34 @@ function openSkillSettings() {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.isComposing) return;
+  if (mentionMenuOpen.value) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dismissedMentionKey.value = mentionKey.value;
+      return;
+    }
+    if (filteredMentions.value.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        activeMentionIndex.value = (activeMentionIndex.value + 1) % filteredMentions.value.length;
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        activeMentionIndex.value =
+          (activeMentionIndex.value - 1 + filteredMentions.value.length) % filteredMentions.value.length;
+        return;
+      }
+      if (
+        event.key === 'Tab' ||
+        (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey)
+      ) {
+        event.preventDefault();
+        void selectMention(filteredMentions.value[activeMentionIndex.value]!);
+        return;
+      }
+    }
+  }
   if (skillMenuOpen.value) {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -183,8 +341,17 @@ function mode(value: string) {
 <template>
   <AppForm class="agent-composer" :disabled="!editable" @submit="agent.send('steer')">
     <div class="agent-composer-anchor agent-column">
+      <ComposerMentionMenu
+        v-if="mentionMenuOpen && mentionMatch"
+        :items="filteredMentions"
+        :active-index="activeMentionIndex"
+        :query="mentionMatch.query"
+        :selected-ids="selectedReferenceIds"
+        @select="selectMention"
+        @hover="activeMentionIndex = $event"
+      />
       <ComposerSkillMenu
-        v-if="skillMenuOpen && slashMatch"
+        v-else-if="skillMenuOpen && slashMatch"
         :items="filteredSkills"
         :active-index="activeSkillIndex"
         :query="slashMatch.query"
@@ -192,8 +359,24 @@ function mode(value: string) {
         @hover="activeSkillIndex = $event"
         @open-settings="openSkillSettings"
       />
-      <div class="agent-composer-box">
+      <div
+        class="agent-composer-box"
+        :class="{ 'is-dragover': draggingFiles }"
+        @paste="onPaste"
+        @dragenter="onDragEnter"
+        @dragover="onDragOver"
+        @dragleave="onDragLeave"
+        @drop="onDrop"
+      >
         <ComposerQuoteChip v-if="agent.quotedSelection" :quote="agent.quotedSelection" @remove="agent.clearQuote()" />
+        <ComposerAttachmentsBar
+          :references="agent.draftReferences"
+          :attachments="agent.draftAttachments"
+          :session-handle-id="agent.activeId"
+          :image-blocked="agent.imageAttachmentBlocked"
+          @remove-reference="agent.removeReference"
+          @remove-attachment="agent.removeDraftAttachment"
+        />
         <AppTextarea
           ref="textarea"
           v-model="agent.draft"
@@ -203,6 +386,11 @@ function mode(value: string) {
           resize="auto"
           :placeholder="placeholder"
           @keydown="onKeydown"
+          @input="syncCaret"
+          @click="syncCaret"
+          @keyup="syncCaret"
+          @select="syncCaret"
+          @focus="syncCaret"
         />
         <div class="agent-composer-tools">
           <AppSelect
@@ -219,8 +407,10 @@ function mode(value: string) {
               v-for="item in agent.state?.models"
               :key="JSON.stringify([item.provider, item.id])"
               :value="JSON.stringify({ provider: item.provider, id: item.id })"
-              >{{ item.name }}</AppSelectItem
             >
+              {{ item.name }}
+              <template v-if="item.supportsImages" #hint>图片</template>
+            </AppSelectItem>
             <AppSelectItem value="configure">配置模型…</AppSelectItem>
           </AppSelect>
           <AppSelect
@@ -233,6 +423,24 @@ function mode(value: string) {
             <AppSelectItem v-for="item in modes" :key="item.value" :value="item.value">{{ item.label }}</AppSelectItem>
           </AppSelect>
           <span class="flex-1" />
+          <AppTooltip v-if="canMention" text="引用作品条目 (@)">
+            <AppButton type="button" icon size="sm" variant="ghost" aria-label="引用作品条目" @click="triggerMention">
+              <span class="i-mingcute-at-line size-4" aria-hidden="true" />
+            </AppButton>
+          </AppTooltip>
+          <AppTooltip text="添加附件">
+            <AppButton
+              type="button"
+              icon
+              size="sm"
+              variant="ghost"
+              aria-label="添加附件"
+              :disabled="!editable"
+              @click="agent.pickAttachments()"
+            >
+              <span class="i-mingcute-attachment-line size-4" aria-hidden="true" />
+            </AppButton>
+          </AppTooltip>
           <template v-if="agent.active?.running">
             <template v-if="canQueueWhileRunning">
               <AppTooltip text="稍后处理 (Ctrl+Shift+Enter)">
@@ -280,7 +488,7 @@ function mode(value: string) {
               size="sm"
               variant="primary"
               aria-label="发送"
-              :disabled="!editable || !agent.draft.trim() || (!agent.active && !agent.selectedModel)"
+              :disabled="!canSend"
             >
               <span class="i-mingcute-send-plane-line size-4" aria-hidden="true" />
             </AppButton>
@@ -325,8 +533,12 @@ function mode(value: string) {
 .agent-composer-box:hover {
   border-color: var(--input-hover-border);
 }
-.agent-composer-box:focus-within {
+.agent-composer-box:focus-within,
+.agent-composer-box.is-dragover {
   border-color: var(--ring);
+}
+.agent-composer-box.is-dragover {
+  background: var(--surface-hover);
 }
 .agent-composer textarea {
   min-height: 3.5rem;

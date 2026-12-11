@@ -17,10 +17,21 @@ export interface HistorySearchLocation {
   branch?: BranchView;
 }
 
-/** 消息里能搜到的文字，与宿主的会话索引一致：作者消息的正文和选区原文、Agent 回复的正文。 */
+/** 消息里引用条目标题与附件名称的聚合文本，与宿主索引的 meta 字段保持一致。 */
+function messageMetaText(message: ChatMessage): string {
+  const parts: string[] = [];
+  for (const reference of message.references ?? []) parts.push(reference.title);
+  for (const attachment of message.attachments ?? []) parts.push(attachment.name);
+  return parts.join('\n');
+}
+
+/** 消息里能搜到的文字，与宿主的会话索引一致：作者消息的正文、选区原文与引用/附件名称，Agent 回复的正文。 */
 function searchableText(message: ChatMessage): string | undefined {
   if (message.role === 'assistant') return message.text;
-  if (message.role === 'user') return `${message.text}\n${message.editorContext?.selection ?? ''}`;
+  if (message.role === 'user') {
+    const meta = messageMetaText(message);
+    return `${message.text}\n${message.editorContext?.selection ?? ''}${meta ? `\n${meta}` : ''}`;
+  }
   return undefined;
 }
 
@@ -32,9 +43,12 @@ export function messageHits(messages: readonly ChatMessage[], terms: readonly st
   });
 }
 
-/** 作者消息依赖选区原文才覆盖全部关键词：正文未覆盖全部词且存在选区。只对命中的消息调用。 */
+/** 作者消息依赖选区原文才覆盖全部关键词：正文与引用/附件名称未覆盖全部词且存在选区。只对命中的消息调用。 */
 export function hitInSelection(message: ChatMessage, terms: readonly string[]): boolean {
-  return message.role === 'user' && Boolean(message.editorContext?.selection) && !containsAllTerms(message.text, terms);
+  if (message.role !== 'user' || !message.editorContext?.selection) return false;
+  const meta = messageMetaText(message);
+  const withoutSelection = meta ? `${message.text}\n${meta}` : message.text;
+  return !containsAllTerms(withoutSelection, terms);
 }
 
 /**

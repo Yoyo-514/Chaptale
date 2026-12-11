@@ -2,21 +2,85 @@
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import type { ChatEntryReference } from '@chaptale/agent-host/protocol';
+import { isImageFile, type Entry } from '@chaptale/creation/contracts';
+
 import { AppButton } from '@/components/AppButton';
 import { SessionPanel, useAgentStore } from '@/features/agent';
-import { useCreationStore, WorksLibrary } from '@/features/creation';
-import { EditorGroup, useEditorContext, useEditorStore } from '@/features/editor';
+import { FilePreview, runFileAction, useCreationStore, WorksLibrary } from '@/features/creation';
+import { EditorGroup, useEditorContext, useEditorStore, useReviewStore } from '@/features/editor';
 import { CreationDialogs, CreationExplorer, FileExchangeDialog } from '@/features/explorer';
 import { WorkSearchPanel } from '@/features/search';
 import { useWorkbenchStore } from '@/features/workbench';
-import { hasDesktopApi } from '@/utils/desktop-api';
+import { hasDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
 const creation = useCreationStore();
 const navigation = useWorkbenchStore();
 const agent = useAgentStore();
 const editor = useEditorStore();
-// 对话与编辑器互相需要对方的能力，在这里接上，两个 feature 之间保持单向依赖。
+const review = useReviewStore();
+const previewEntry = ref<Entry | null>(null);
+
+function hasPendingReviewDocument(entryId: string, sessionId: string | null): boolean {
+  if (!sessionId) return false;
+  return (review.summaries[sessionId] ?? []).some(
+    item => 'targetId' in item && item.targetId === entryId && item.kind === 'document' && !item.deleted
+  );
+}
+
+// 对话、编辑器与目录的能力在布局层装配，保持 feature 之间单向依赖。
 agent.setEditorContextSource(useEditorContext());
+agent.setEntryOpener({
+  canOpen(reference: ChatEntryReference, sessionId: string | null): boolean {
+    if (!creation.workId || creation.workId !== reference.workId) return false;
+    if (reference.kind === 'document' && hasPendingReviewDocument(reference.entryId, sessionId)) return true;
+    return creation.entries.some(item => item.id === reference.entryId);
+  },
+  async open(reference: ChatEntryReference, sessionId: string | null): Promise<void> {
+    if (!creation.workId || creation.workId !== reference.workId) return;
+    if (reference.kind === 'document') {
+      if (sessionId && hasPendingReviewDocument(reference.entryId, sessionId)) {
+        await review.reveal({ sessionId, entryId: reference.entryId });
+        return;
+      }
+      await editor.openDocument(reference.entryId);
+      return;
+    }
+    const entry = creation.entries.find(item => item.id === reference.entryId);
+    if (!entry) return;
+    if (entry.kind === 'directory') {
+      const view = creation.view;
+      if (view) {
+        const byId = new Map(creation.entries.map(item => [item.id, item]));
+        const expand = new Set(view[entry.section].expandedIds);
+        let cursor: Entry | undefined = entry;
+        while (cursor) {
+          if (cursor.kind === 'directory') expand.add(cursor.id);
+          cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+        }
+        view.section = entry.section;
+        view[entry.section].expandedIds = [...expand];
+        view[entry.section].selectedId = entry.id;
+        void creation.persistState();
+      }
+      navigation.sidebarView = 'explorer';
+      navigation.sidebarOpen = true;
+      navigation.focusMode = false;
+      return;
+    }
+    if (entry.kind === 'file') {
+      if (isImageFile(entry)) {
+        previewEntry.value = entry;
+        return;
+      }
+      try {
+        await runFileAction(creation.workId, entry, 'open');
+      } catch (cause) {
+        agent.error = toErrorMessage(cause);
+      }
+    }
+  }
+});
 editor.setChat(agent);
 const sidebar = ref<InstanceType<typeof SplitterPanel>>();
 const auxiliary = ref<InstanceType<typeof SplitterPanel>>();
@@ -53,6 +117,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', keydown);
   agent.setEditorContextSource(undefined);
+  agent.setEntryOpener(undefined);
   editor.setChat(undefined);
 });
 </script>
@@ -110,7 +175,7 @@ onBeforeUnmount(() => {
       ></SplitterPanel>
     </SplitterGroup>
   </div>
-  <CreationDialogs /><FileExchangeDialog />
+  <CreationDialogs /><FileExchangeDialog /><FilePreview v-model:entry="previewEntry" :work-id="creation.workId" />
 </template>
 
 <style scoped>

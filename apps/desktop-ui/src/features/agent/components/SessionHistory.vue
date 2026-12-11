@@ -327,6 +327,7 @@ async function assign(entry: SessionEntry) {
                 <span class="session-hit-role">{{ hit.role === 'assistant' ? 'Agent' : '作者' }}</span>
                 <span class="session-hit-text">
                   <AppBadge v-if="hit.inSelection" class="session-hit-badge">选区</AppBadge>
+                  <AppBadge v-if="hit.inMeta" class="session-hit-badge">引用/附件</AppBadge>
                   <HighlightedText :text="hit.snippet" :terms="terms" />
                 </span>
               </button>

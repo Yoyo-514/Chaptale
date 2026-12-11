@@ -2,13 +2,17 @@ import { defineStore } from 'pinia';
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 
 import type {
+  ChatAttachment,
+  ChatEntryReference,
+  EditMode,
   EditorContext,
   HistoryItem,
   HostEvent,
   HostState,
+  MessageAttachmentInput,
+  ModelChoice,
   ModelRef,
-  QueuedDelivery,
-  EditMode
+  QueuedDelivery
 } from '@chaptale/agent-host/protocol';
 import type { SessionState } from '@chaptale/creation/contracts';
 
@@ -17,19 +21,48 @@ import { useWorkbenchStore } from '@/features/workbench';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
 import { useHistorySearchStore } from './history-search';
+import {
+  draftFromBrowserFile,
+  draftFromExistingAttachment,
+  draftFromSelectedFile,
+  revokeDraftAttachments,
+  toOutgoingAttachment,
+  toPlainAttachmentInputs,
+  useComposerAttachments,
+  type DraftAttachment
+} from './session/attachments';
 import { chapterExtractionPrompt } from './session/chapter-extraction';
 import { applyHostEvent } from './session/host-events';
 import { type SessionEntry, sessionEntries, sessionTitle } from './session/list';
-import { enqueueMessage, type OutgoingMessage, unsentMessages } from './session/outgoing';
+import {
+  enqueueMessage,
+  pruneOutgoingMessages,
+  releaseOutgoingPreviews,
+  type OutgoingMessage,
+  type OutgoingMessagePayload,
+  unsentMessages
+} from './session/outgoing';
 import { useComposerQuotes } from './session/quotes';
+import { toPlainEntryReferences, useComposerReferences } from './session/references';
 import { formatSkillPrompt } from './skills';
 import { useVectorIndexStore } from './vector-index';
 
+export type { DraftAttachment } from './session/attachments';
 export type { OutgoingMessage } from './session/outgoing';
 export type { SessionEntry } from './session/list';
 
-interface EditorContextSource {
-  prepare(sessionId: string | null, quoted?: EditorContext): Promise<{ ok: boolean; context?: EditorContext }>;
+export interface EditorContextSource {
+  prepare(
+    sessionId: string | null,
+    quoted?: EditorContext,
+    references?: readonly ChatEntryReference[]
+  ): Promise<{ ok: boolean; context?: EditorContext; references?: ChatEntryReference[] }>;
+}
+
+/** 点击已发送消息中的 `@` 作品条目芯片时的打开能力，由布局层统一装配，避免 agent 与 explorer 互相导入。 */
+export interface ReferencedEntryOpener {
+  canOpen(reference: ChatEntryReference, sessionId: string | null): boolean;
+  open(reference: ChatEntryReference, sessionId: string | null): Promise<void> | void;
 }
 
 /** 界面只持有快照、草稿和查看位置；原生会话由宿主持有。 */
@@ -53,10 +86,37 @@ export const useAgentStore = defineStore('agent', () => {
   function setEditorContextSource(source: EditorContextSource | undefined) {
     editorContextSource.value = source;
   }
+  const entryOpener = shallowRef<ReferencedEntryOpener>();
+  function setEntryOpener(opener: ReferencedEntryOpener | undefined) {
+    entryOpener.value = opener;
+  }
+  function canOpenReference(reference: ChatEntryReference, sessionId: string | null = active.value?.sessionId ?? null) {
+    return entryOpener.value?.canOpen(reference, sessionId) ?? false;
+  }
+  async function openReference(
+    reference: ChatEntryReference,
+    sessionId: string | null = active.value?.sessionId ?? null
+  ) {
+    await entryOpener.value?.open(reference, sessionId);
+  }
   const active = computed(() => state.value?.sessions.find(session => session.id === activeId.value));
   const activeOutgoing = computed(() => (active.value ? unsent(active.value.id) : []));
   const draftKey = computed(() => activeId.value ?? `new:${scope.value ?? ''}`);
   const quotes = useComposerQuotes(draftKey);
+  const references = useComposerReferences(draftKey);
+  const attachments = useComposerAttachments(draftKey);
+  const currentModelRef = computed(() => (active.value ? active.value.model : selectedModel.value));
+  const currentModelChoice = computed<ModelChoice | undefined>(() => {
+    const model = currentModelRef.value;
+    if (!model) return undefined;
+    return state.value?.models.find(item => item.provider === model.provider && item.id === model.id);
+  });
+  const supportsImages = computed<boolean | undefined>(() =>
+    currentModelChoice.value ? currentModelChoice.value.supportsImages === true : undefined
+  );
+  const hasImageAttachments = computed(() => attachments.current.value.some(item => item.kind === 'image'));
+  /** 当前明确选中了不支持图片的已配置模型且草稿含图片附件时，发送前直接拦截提示。 */
+  const imageAttachmentBlocked = computed(() => hasImageAttachments.value && supportsImages.value === false);
   const entries = computed(() => sessionEntries(history.value, state.value?.sessions ?? [], owner));
   const recent = computed(() => entries.value.filter(entry => entry.workId === scope.value).slice(0, 5));
   const draft = computed({
@@ -120,6 +180,22 @@ export const useAgentStore = defineStore('agent', () => {
 
   function apply(event: HostEvent) {
     applyHostEvent(state.value!, event);
+    if (event.kind === 'message' || event.kind === 'session') {
+      const id = event.kind === 'session' ? event.session.id : event.id;
+      const list = outgoing.value[id];
+      const target = state.value?.sessions.find(item => item.id === id);
+      if (list?.length && target) {
+        const next = pruneOutgoingMessages(target, list);
+        if (next.length !== list.length) outgoing.value[id] = next;
+      }
+    }
+    if (event.kind === 'closed') {
+      const list = outgoing.value[event.id];
+      if (list?.length) {
+        releaseOutgoingPreviews(list);
+        delete outgoing.value[event.id];
+      }
+    }
     if (event.kind === 'vector-index') useVectorIndexStore().apply(event.status);
     if (event.kind === 'history-index') useHistorySearchStore().building = event.building;
   }
@@ -232,6 +308,8 @@ export const useAgentStore = defineStore('agent', () => {
       drafts.value[id] = drafts.value[key] ?? '';
       delete drafts.value[key];
       quotes.migrate(key, id);
+      references.migrate(key, id);
+      attachments.migrate(key, id);
       if (version === viewVersion) activeId.value = id;
       createdId = id;
     });
@@ -239,18 +317,59 @@ export const useAgentStore = defineStore('agent', () => {
     return success ? createdId : undefined;
   }
 
+  /** 打开系统文件选择器添加附件，单文件体积或数量超限时报错并保留原草稿。 */
+  async function pickAttachments() {
+    const pick = getDesktopApi().agentHost.selectAttachments;
+    if (!pick) return;
+    error.value = '';
+    try {
+      const picked = await pick();
+      if (!picked?.length) return;
+      const result = attachments.add(picked.map(draftFromSelectedFile));
+      if (!result.ok) error.value = result.error;
+    } catch (cause) {
+      error.value = toErrorMessage(cause);
+    }
+  }
+
+  /** 将拖入或粘贴的浏览器 File 列表加入当前草稿附件。 */
+  async function addBrowserFiles(files: readonly File[], fallbackBaseName = '粘贴图片') {
+    if (!files.length) return;
+    error.value = '';
+    const pathForFile = getDesktopApi().agentHost.pathForFile;
+    const built: DraftAttachment[] = [];
+    try {
+      for (const file of files) built.push(await draftFromBrowserFile(file, pathForFile, fallbackBaseName));
+      const result = attachments.add(built);
+      if (!result.ok) error.value = result.error;
+    } catch (cause) {
+      revokeDraftAttachments(built);
+      error.value = toErrorMessage(cause);
+    }
+  }
+
   async function send(delivery: QueuedDelivery = 'steer') {
     if (active.value?.compacting || creating.value) return;
     const text = draft.value.trim();
-    if (!text) return;
+    const currentAttachments = attachments.current.value;
+    if (!text && currentAttachments.length === 0) return;
     if (!activeId.value && !selectedModel.value) {
       error.value = '请先选择模型';
       return;
     }
+    if (imageAttachmentBlocked.value) {
+      error.value = '当前模型不支持图片，请切换支持读图的模型或移除图片附件';
+      return;
+    }
     const quoted = quotes.current.value;
+    const currentReferences = references.current.value;
     const prepared = editorContextSource.value
-      ? await editorContextSource.value.prepare(active.value?.sessionId ?? null, quoted)
-      : { ok: true as const, context: quoted };
+      ? await editorContextSource.value.prepare(active.value?.sessionId ?? null, quoted, currentReferences)
+      : {
+          ok: true as const,
+          context: quoted,
+          references: currentReferences.length ? toPlainEntryReferences(currentReferences) : undefined
+        };
     if (!prepared.ok) return;
     let id = activeId.value;
     if (!id) {
@@ -258,9 +377,34 @@ export const useAgentStore = defineStore('agent', () => {
       if (!id) return;
     }
     const queuing = liveSession(id).running ? delivery : undefined;
+    const takenAttachments = attachments.take(id);
+    const plainReferences = prepared.references?.length ? toPlainEntryReferences(prepared.references) : undefined;
+    const plainAttachmentInputs = takenAttachments.length
+      ? toPlainAttachmentInputs(takenAttachments.map(item => item.input))
+      : undefined;
+    const outgoingAttachments: ChatAttachment[] | undefined = takenAttachments.length
+      ? takenAttachments.map(toOutgoingAttachment)
+      : undefined;
+    const attachmentPreviews: Record<string, string> = {};
+    const ownedPreviewUrls: string[] = [];
+    for (const item of takenAttachments) {
+      if (item.previewUrl) attachmentPreviews[item.existingAttachmentId ?? item.localId] = item.previewUrl;
+      if (item.ownsPreviewUrl && item.previewUrl) ownedPreviewUrls.push(item.previewUrl);
+    }
     drafts.value[id] = '';
     quotes.clear(id);
-    await dispatch(id, text, prepared.context, queuing);
+    references.clear(id);
+    error.value = '';
+    await dispatch(id, {
+      text,
+      editorContext: prepared.context,
+      references: plainReferences,
+      attachments: outgoingAttachments,
+      attachmentPreviews: Object.keys(attachmentPreviews).length ? attachmentPreviews : undefined,
+      attachmentInputs: plainAttachmentInputs,
+      ownedPreviewUrls: ownedPreviewUrls.length ? ownedPreviewUrls : undefined,
+      delivery: queuing
+    });
   }
 
   /** 提取本章交代的资料、事件与关系：新建归属当前作品的审阅模式会话，发送作者可见的指令。 */
@@ -284,26 +428,35 @@ export const useAgentStore = defineStore('agent', () => {
     return unsentMessages(liveSession(id), outgoing.value[id]);
   }
   /** 先显示消息再请求；宿主拒收时保留消息并标记失败，供作者重试或移除。 */
-  async function dispatch(id: string, text: string, context?: EditorContext, delivery?: QueuedDelivery) {
-    // 重试消息来自响应式待发列表，同样按纯 JSON 契约生成本次请求自己的数据。
-    const capturedContext = context && (JSON.parse(JSON.stringify(context)) as EditorContext);
-    const { message, list } = enqueueMessage(
-      liveSession(id),
-      outgoing.value[id] ?? [],
-      text,
-      capturedContext,
-      delivery
-    );
+  async function dispatch(id: string, payload: OutgoingMessagePayload) {
+    // 重试消息来自响应式待发列表，同样按纯契约生成本次请求自己的数据，不带 Vue 代理。
+    const capturedContext =
+      payload.editorContext && (JSON.parse(JSON.stringify(payload.editorContext)) as EditorContext);
+    const capturedReferences = payload.references?.length ? toPlainEntryReferences(payload.references) : undefined;
+    const capturedInputs = payload.attachmentInputs?.length
+      ? toPlainAttachmentInputs(payload.attachmentInputs)
+      : undefined;
+    const { message, list } = enqueueMessage(liveSession(id), outgoing.value[id] ?? [], {
+      ...payload,
+      editorContext: capturedContext,
+      references: capturedReferences,
+      attachmentInputs: capturedInputs
+    });
     outgoing.value[id] = list;
     try {
       await getDesktopApi().agentHost.request('prompt', {
         id,
-        text,
+        text: payload.text,
         editorContext: capturedContext,
-        ...(delivery && { delivery })
+        ...(capturedReferences && { references: capturedReferences }),
+        ...(capturedInputs && { attachments: capturedInputs }),
+        ...(payload.delivery && { delivery: payload.delivery })
       });
-      if (delivery) {
-        outgoing.value[id] = (outgoing.value[id] ?? []).filter(item => item.key !== message.key);
+      if (payload.delivery) {
+        const current = outgoing.value[id] ?? [];
+        const removed = current.find(item => item.key === message.key);
+        if (removed) releaseOutgoingPreviews([removed]);
+        outgoing.value[id] = current.filter(item => item.key !== message.key);
       }
     } catch (cause) {
       const failed = outgoing.value[id].find(item => item.key === message.key);
@@ -315,17 +468,30 @@ export const useAgentStore = defineStore('agent', () => {
   }
   function discardOutgoing(key: string) {
     const id = activeId.value!;
-    outgoing.value[id] = outgoing.value[id].filter(item => item.key !== key);
+    const current = outgoing.value[id] ?? [];
+    const target = current.find(item => item.key === key);
+    if (target) releaseOutgoingPreviews([target]);
+    outgoing.value[id] = current.filter(item => item.key !== key);
   }
   function retryOutgoing(key: string) {
     const id = activeId.value!;
-    const { text, editorContext: context, delivery } = outgoing.value[id].find(item => item.key === key)!;
-    discardOutgoing(key);
-    const queuing = liveSession(id).running ? (delivery ?? 'steer') : undefined;
-    return dispatch(id, text, context, queuing);
+    const target = outgoing.value[id].find(item => item.key === key)!;
+    // 预览 URL 所有权直接移交给重发消息，不提前 revoke。
+    outgoing.value[id] = outgoing.value[id].filter(item => item.key !== key);
+    const queuing = liveSession(id).running ? (target.delivery ?? 'steer') : undefined;
+    return dispatch(id, {
+      text: target.text,
+      editorContext: target.editorContext,
+      references: target.references,
+      attachments: target.attachments,
+      attachmentPreviews: target.attachmentPreviews,
+      attachmentInputs: target.attachmentInputs,
+      ownedPreviewUrls: target.ownedPreviewUrls,
+      delivery: queuing
+    });
   }
 
-  /** 撤回尚未被模型读取的排队消息，并把正文与选区引用填回输入框供作者修改。 */
+  /** 撤回尚未被模型读取的排队消息，并把正文、选区引用、`@` 引用与附件填回输入框供作者修改。 */
   async function recallQueued(delivery: QueuedDelivery, index: number) {
     const id = activeId.value;
     if (!id) return;
@@ -334,21 +500,36 @@ export const useAgentStore = defineStore('agent', () => {
       if (!removed) return;
       const restored = formatSkillPrompt(removed.text, removed.skill);
       const existing = drafts.value[id]?.trim() ?? '';
-      drafts.value[id] = existing ? `${restored}\n${existing}` : restored;
+      if (restored) drafts.value[id] = existing ? `${restored}\n${existing}` : restored;
+      if (removed.references?.length) references.addMany(removed.references, id);
+      if (removed.attachments?.length) {
+        const result = attachments.add(removed.attachments.map(draftFromExistingAttachment), id);
+        if (!result.ok) error.value = result.error;
+      }
       if (removed.editorContext?.selection && !quotes.current.value) quotes.set(removed.editorContext);
       else quotes.focus();
     });
   }
 
-  function editMessage(entryId: string, text: string, context?: EditorContext, discardPending = false) {
+  function editMessage(
+    entryId: string,
+    text: string,
+    context?: EditorContext,
+    discardPending = false,
+    options?: { references?: ChatEntryReference[]; attachments?: MessageAttachmentInput[] }
+  ) {
     const id = activeId.value!;
     const capturedContext = context && (JSON.parse(JSON.stringify(context)) as EditorContext);
+    const capturedReferences = options?.references?.length ? toPlainEntryReferences(options.references) : undefined;
+    const capturedAttachments = options?.attachments?.length ? toPlainAttachmentInputs(options.attachments) : undefined;
     return perform(() =>
       getDesktopApi().agentHost.request('editMessage', {
         id,
         entryId,
         text,
         editorContext: capturedContext,
+        ...(capturedReferences && { references: capturedReferences }),
+        ...(capturedAttachments && { attachments: capturedAttachments }),
         discardPending
       })
     );
@@ -443,10 +624,16 @@ export const useAgentStore = defineStore('agent', () => {
     offLibrary();
     offEvents?.();
     offDisconnected?.();
+    attachments.dispose();
+    for (const list of Object.values(outgoing.value)) releaseOutgoingPreviews(list);
+    outgoing.value = {};
   });
   return {
     state,
     setEditorContextSource,
+    setEntryOpener,
+    canOpenReference,
+    openReference,
     catalog,
     scope,
     creating,
@@ -465,6 +652,20 @@ export const useAgentStore = defineStore('agent', () => {
     active,
     draft,
     quotedSelection: quotes.current,
+    draftReferences: references.current,
+    addReference: references.add,
+    removeReference: references.remove,
+    clearReferences: references.clear,
+    draftAttachments: attachments.current,
+    addDraftAttachments: attachments.add,
+    removeDraftAttachment: attachments.remove,
+    clearDraftAttachments: attachments.clear,
+    pickAttachments,
+    addBrowserFiles,
+    currentModelChoice,
+    supportsImages,
+    hasImageAttachments,
+    imageAttachmentBlocked,
     composerFocusVersion: quotes.focusVersion,
     quoteToChat,
     clearQuote: quotes.clear,

@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
-import type { ApprovalScope, EditorContext, McpApprovalRememberTarget } from '@chaptale/agent-host/protocol';
+import type {
+  ApprovalScope,
+  ChatEntryReference,
+  EditorContext,
+  McpApprovalRememberTarget,
+  MessageAttachmentInput
+} from '@chaptale/agent-host/protocol';
 
 import { AppButton } from '@/components/AppButton';
 import { AppAlertDialog } from '@/components/AppDialog';
@@ -131,7 +137,14 @@ function approve(id: string, allow: boolean, scope?: ApprovalScope, mcpTarget?: 
 }
 
 type PendingBranchAction =
-  | { kind: 'edit'; entryId: string; text: string; editorContext?: EditorContext }
+  | {
+      kind: 'edit';
+      entryId: string;
+      text: string;
+      editorContext?: EditorContext;
+      references?: ChatEntryReference[];
+      attachments?: MessageAttachmentInput[];
+    }
   | { kind: 'switch'; leafId: string; locate?: string };
 const branchConfirmOpen = ref(false);
 const pendingBranchAction = shallowRef<PendingBranchAction>();
@@ -140,13 +153,22 @@ const pendingReviewCount = computed(() => {
   if (!sessionId) return 0;
   return (review.summaries[sessionId] ?? []).reduce((sum, item) => sum + item.count, 0);
 });
-function requestEditMessage(payload: { entryId: string; text: string; editorContext?: EditorContext }) {
+function requestEditMessage(payload: {
+  entryId: string;
+  text: string;
+  editorContext?: EditorContext;
+  references?: ChatEntryReference[];
+  attachments?: MessageAttachmentInput[];
+}) {
   if (pendingReviewCount.value > 0) {
     pendingBranchAction.value = { kind: 'edit', ...payload };
     branchConfirmOpen.value = true;
     return;
   }
-  void agent.editMessage(payload.entryId, payload.text, payload.editorContext);
+  void agent.editMessage(payload.entryId, payload.text, payload.editorContext, false, {
+    references: payload.references,
+    attachments: payload.attachments
+  });
 }
 /** locate 是切完后要定位的消息，从另一分支的只读子页切过来时使用。 */
 function requestSwitchBranch(leafId: string, locate?: string) {
@@ -168,8 +190,12 @@ async function switchBranch(leafId: string, discardPending: boolean, locate?: st
 }
 function confirmBranchAction() {
   const action = pendingBranchAction.value!;
-  if (action.kind === 'edit') void agent.editMessage(action.entryId, action.text, action.editorContext, true);
-  else void switchBranch(action.leafId, true, action.locate);
+  if (action.kind === 'edit') {
+    void agent.editMessage(action.entryId, action.text, action.editorContext, true, {
+      references: action.references,
+      attachments: action.attachments
+    });
+  } else void switchBranch(action.leafId, true, action.locate);
 }
 
 /**
@@ -409,6 +435,7 @@ const subtitles = { history: '全部历史', settings: '会话设置' } as const
               :memory="transcriptMemory(agent.active.id)"
               :approvals="approvals"
               :outgoing="agent.activeOutgoing"
+              :supports-images="agent.supportsImages"
               :search="transcriptSearch"
               @approve="approve"
               @retry="agent.retryOutgoing"

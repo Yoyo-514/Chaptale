@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ChatMessage, HistorySearchSession, SessionView } from '@chaptale/agent-host/protocol';
 
 import SessionHistory from '../components/SessionHistory.vue';
-import { hitInSelection, useHistorySearchStore } from '../history-search';
+import { hitInSelection, messageHits, useHistorySearchStore } from '../history-search';
 import { useAgentStore } from '../store';
 import { mountMessageList } from './mount-message-list';
 
@@ -206,4 +206,84 @@ it('换词防抖期间、迟到旧响应及新请求失败时，都不显示或�
   await flushPromises();
   expect(search.error).toBe('');
   expect(search.result).toBeUndefined();
+});
+
+it('历史搜索覆盖引用条目名与附件名，命中元信息时不误判为选区命中并展示徽标', async () => {
+  const msg: ChatMessage = {
+    entryId: 'u-meta',
+    role: 'user',
+    text: '请核对时间线',
+    thinking: '',
+    tools: [],
+    editorContext: {
+      workId: 'work-1',
+      entryId: 'doc-1',
+      title: '序章',
+      section: 'manuscript',
+      selection: '暴雨夜渡口'
+    },
+    references: [{ workId: 'work-1', entryId: 'doc-9', title: '长安舆图考', section: 'resource', kind: 'document' }],
+    attachments: [{ id: 'att-1', name: '宫城草图.png', mimeType: 'image/png', size: 1024, kind: 'image' }]
+  };
+  expect(messageHits([msg], ['舆图考'])).toEqual(['u-meta']);
+  expect(messageHits([msg], ['宫城草图'])).toEqual(['u-meta']);
+  expect(messageHits([msg], ['时间线', '宫城草图'])).toEqual(['u-meta']);
+  expect(hitInSelection(msg, ['舆图考'])).toBe(false);
+  expect(hitInSelection(msg, ['宫城草图'])).toBe(false);
+  expect(hitInSelection(msg, ['宫城草图', '渡口'])).toBe(true);
+
+  vi.useFakeTimers();
+  const historyItems = [
+    {
+      id: 'session-meta',
+      file: '/sessions/meta.jsonl',
+      workId: 'work-1',
+      title: '核对舆图',
+      modified: '2026-12-01T10:00:00.000Z'
+    }
+  ];
+  Object.defineProperty(window, 'chaptaleDesktop', {
+    configurable: true,
+    value: {
+      creation: {
+        request: vi.fn(() => Promise.resolve({ ok: true, value: undefined })),
+        subscribe: () => () => {},
+        onDisconnected: () => () => {}
+      },
+      agentHost: {
+        request: vi.fn((method: string) => {
+          if (method === 'history') return Promise.resolve(historyItems);
+          if (method === 'searchHistory') {
+            return Promise.resolve([
+              {
+                file: '/sessions/meta.jsonl',
+                count: 1,
+                hits: [{ entryId: 'u-meta', role: 'user', snippet: '宫城草图.png', inSelection: false, inMeta: true }]
+              }
+            ]);
+          }
+          return Promise.resolve([]);
+        })
+      }
+    }
+  });
+  const agent = useAgentStore();
+  agent.history = historyItems;
+  wrapper = mount(SessionHistory, {
+    global: {
+      plugins: [pinia],
+      stubs: {
+        AppScrollArea: { template: '<div><slot /></div>' },
+        AppContextMenu: { template: '<div><slot /></div>' },
+        AppTooltip: { template: '<slot />' }
+      }
+    }
+  });
+  const search = useHistorySearchStore();
+  search.query = '宫城草图';
+  await flushPromises();
+  await vi.advanceTimersByTimeAsync(250);
+  await flushPromises();
+  expect(wrapper.get('.session-hit').text()).toContain('引用/附件');
+  expect(wrapper.get('.session-hit').text()).toContain('宫城草图.png');
 });

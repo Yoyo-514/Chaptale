@@ -266,3 +266,48 @@ it('阅读跨章后按屏幕当前章节与选中原文附带上下文，原编�
   });
   expect(editor.tabs.map(tab => tab.id)).toEqual([first.id]);
 });
+
+it('发送前检查 @ 引用文稿的未保存修改并与当前标签合并提示保存', async () => {
+  const first = await chapter('第三回', '原第三回');
+  const second = await chapter('第四回', '原第四回');
+  const editor = useEditorStore();
+  await editor.openDocument(first.id);
+  await editor.openDocument(second.id);
+  editor.selectTab(first.id, 0);
+
+  const firstBuf = editor.getBuffer(first.id)!;
+  firstBuf.update(firstBuf.state.update({ changes: { from: 0, to: 1, insert: '改' } }).state);
+  editor.updateBuffer(first.id, firstBuf);
+
+  const secondBuf = editor.getBuffer(second.id)!;
+  secondBuf.update(secondBuf.state.update({ changes: { from: 0, to: 1, insert: '修' } }).state);
+  editor.updateBuffer(second.id, secondBuf);
+
+  const refs = [
+    {
+      workId,
+      entryId: second.id,
+      title: '第四回',
+      section: 'manuscript' as const,
+      kind: 'document' as const
+    }
+  ];
+  const source = useEditorContext();
+
+  const cancelled = source.prepare(null, undefined, refs);
+  await flushPromises();
+  expect(editor.unsavedPrompt).toEqual({ titles: ['第三回', '第四回'], discard: false });
+  editor.resolveUnsaved('cancel');
+  expect(await cancelled).toEqual({ ok: false });
+  expect(editor.tabs.find(tab => tab.id === second.id)!.dirty).toBe(true);
+
+  const saved = source.prepare(null, undefined, refs);
+  await flushPromises();
+  expect(editor.unsavedPrompt).toEqual({ titles: ['第三回', '第四回'], discard: false });
+  editor.resolveUnsaved('save');
+  const result = await saved;
+  expect(result.ok).toBe(true);
+  expect(result.references).toEqual(refs);
+  expect(editor.tabs.find(tab => tab.id === first.id)!.dirty).toBe(false);
+  expect(editor.tabs.find(tab => tab.id === second.id)!.dirty).toBe(false);
+});
