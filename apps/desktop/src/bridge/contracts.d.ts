@@ -38,6 +38,11 @@ export interface AttachmentTarget {
   attachmentId: string;
 }
 
+export interface StagedImageTarget {
+  workId: string;
+  imageId: string;
+}
+
 export interface DesktopAgentClient extends AgentClient {
   /** 选择要导入的技能文件夹或单个 .md 文件；取消时返回 null。 */
   selectSkillSource?(kind: 'directory' | 'file'): Promise<string | null>;
@@ -49,6 +54,12 @@ export interface DesktopAgentClient extends AgentClient {
   readAttachment?(target: AttachmentTarget): Promise<Uint8Array>;
   /** 用系统默认程序打开当前会话已落盘的附件原件。 */
   openAttachment?(target: AttachmentTarget): Promise<void>;
+  /** 读取作品本机暂存区中的手动生成图内容，供画廊缩略图与灯箱预览。 */
+  readStagedImage?(target: StagedImageTarget): Promise<Uint8Array>;
+  /** 用系统默认程序打开作品本机暂存区中的手动生成图原件。 */
+  openStagedImage?(target: StagedImageTarget): Promise<void>;
+  /** 选择作为图像生成参考图的本地图片文件；取消时返回 null。 */
+  selectReferenceImages?(): Promise<SelectedAttachmentFile[] | null>;
   /** 拖入的本地文件对应的本机路径；剪贴板截图等无路径文件返回空字符串。 */
   pathForFile?(file: File): string;
   onDisconnected(listener: (message: string) => void): () => void;

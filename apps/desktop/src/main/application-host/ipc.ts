@@ -17,7 +17,8 @@ import type {
   FileAction,
   FileReadTarget,
   FileTarget,
-  SelectedAttachmentFile
+  SelectedAttachmentFile,
+  StagedImageTarget
 } from '../../bridge/contracts';
 import { showOpenDialog } from '../infra/electron/dialog';
 import { openPathOrThrow } from '../infra/electron/shell';
@@ -53,6 +54,35 @@ function parseAttachmentTarget(target: AttachmentTarget): AttachmentTarget {
     throw new Error('附件参数无效');
   }
   return { id: target.id, attachmentId: target.attachmentId };
+}
+
+function parseStagedImageTarget(target: StagedImageTarget): StagedImageTarget {
+  if (
+    !target ||
+    typeof target.workId !== 'string' ||
+    !target.workId ||
+    typeof target.imageId !== 'string' ||
+    !target.imageId
+  ) {
+    throw new Error('暂存图片参数无效');
+  }
+  return { workId: target.workId, imageId: target.imageId };
+}
+
+async function collectSelectedFiles(filePaths: readonly string[]): Promise<SelectedAttachmentFile[]> {
+  const files: SelectedAttachmentFile[] = [];
+  for (const filePath of filePaths) {
+    const info = await stat(filePath);
+    if (!info.isFile()) continue;
+    const previewDataUrl = buildThumbnailDataUrl(filePath, info.size);
+    files.push({
+      path: filePath,
+      name: basename(filePath),
+      size: info.size,
+      ...(previewDataUrl && { previewDataUrl })
+    });
+  }
+  return files;
 }
 
 function registerClient<C extends CommandDefinitions<C>, E>(client: RpcClient<C, E>, channels: HostChannels): void {
@@ -106,19 +136,7 @@ export function registerApplicationHostIpc(host: DesktopApplicationProcess): voi
         properties: ['openFile', 'multiSelections']
       });
       if (result.canceled) return null;
-      const files: SelectedAttachmentFile[] = [];
-      for (const filePath of result.filePaths) {
-        const info = await stat(filePath);
-        if (!info.isFile()) continue;
-        const previewDataUrl = buildThumbnailDataUrl(filePath, info.size);
-        files.push({
-          path: filePath,
-          name: basename(filePath),
-          size: info.size,
-          ...(previewDataUrl && { previewDataUrl })
-        });
-      }
-      return files;
+      return collectSelectedFiles(result.filePaths);
     }
   );
   handleTrustedIpc(APPLICATION_HOST_CHANNELS.agent.readAttachment, async (_event, target: AttachmentTarget) => {
@@ -129,6 +147,26 @@ export function registerApplicationHostIpc(host: DesktopApplicationProcess): voi
     const located = await host.agent.request('locateAttachment', parseAttachmentTarget(target));
     return openPathOrThrow(located.path);
   });
+  handleTrustedIpc(APPLICATION_HOST_CHANNELS.agent.readStagedImage, async (_event, target: StagedImageTarget) => {
+    const located = await host.agent.request('locateStagedImage', parseStagedImageTarget(target));
+    return readFile(located.path);
+  });
+  handleTrustedIpc(APPLICATION_HOST_CHANNELS.agent.openStagedImage, async (_event, target: StagedImageTarget) => {
+    const located = await host.agent.request('locateStagedImage', parseStagedImageTarget(target));
+    return openPathOrThrow(located.path);
+  });
+  handleTrustedIpc(
+    APPLICATION_HOST_CHANNELS.agent.selectReferenceImages,
+    async (event): Promise<SelectedAttachmentFile[] | null> => {
+      const result = await showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+        title: '选择参考图',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }]
+      });
+      if (result.canceled) return null;
+      return collectSelectedFiles(result.filePaths);
+    }
+  );
   handleTrustedIpc(
     APPLICATION_HOST_CHANNELS.creation.selectPaths,
     async (event, purpose: Parameters<DesktopCreationClient['selectPaths']>[0]) => {

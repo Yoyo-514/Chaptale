@@ -14,6 +14,7 @@ const groups: { title: string; sections: { id: SettingsSection; title: string; i
     title: '助手',
     sections: [
       { id: 'llm', title: '模型', icon: 'i-mingcute-ai-line' },
+      { id: 'images', title: '图像生成', icon: 'i-mingcute-pic-line' },
       { id: 'prompt', title: '写作指令', icon: 'i-mingcute-edit-3-line' },
       { id: 'skills', title: '技能', icon: 'i-mingcute-sparkles-line' },
       { id: 'mcp', title: 'MCP 服务', icon: 'i-mingcute-plugin-2-line' },

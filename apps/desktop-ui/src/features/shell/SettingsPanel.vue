@@ -6,6 +6,7 @@ import { AppButton } from '@/components/AppButton';
 import { AppTooltip } from '@/components/AppTooltip';
 import { useDraggablePanel, type ResizeDirection } from '@/composables';
 import {
+  ImageGenerationSettings,
   InstructionSettings,
   McpSettings,
   ModelSettings,
@@ -96,6 +97,7 @@ onMounted(() => {
               <main class="settings-panel-content">
                 <WritingSettings v-if="settingsStore.activeSection === 'writing'" />
                 <ModelSettings v-else-if="settingsStore.activeSection === 'llm'" />
+                <ImageGenerationSettings v-else-if="settingsStore.activeSection === 'images'" />
                 <InstructionSettings v-else-if="settingsStore.activeSection === 'prompt'" />
                 <SkillSettings v-else-if="settingsStore.activeSection === 'skills'" />
                 <McpSettings v-else-if="settingsStore.activeSection === 'mcp'" />

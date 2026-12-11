@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 
 import { AppButton } from '@/components/AppButton';
 import { AppSelect, AppSelectItem } from '@/components/AppSelect';
 import { useCreationStore } from '@/features/creation';
 import { useSettingsStore } from '@/features/settings';
-import { getDesktopApi } from '@/utils/desktop-api';
+import { getDesktopApi, hasDesktopApi } from '@/utils/desktop-api';
 
+import { useImageGenerationStore } from '../images/store';
 import { useAgentStore } from '../store';
 import InstructionsEditor from './InstructionsEditor.vue';
 
 const agent = useAgentStore();
+const images = useImageGenerationStore();
 const settings = useSettingsStore();
 const creation = useCreationStore();
 const editable = computed(
@@ -28,6 +30,25 @@ const sessionPermissions = computed(() => {
   return agent.state.settings.toolPermissions.filter(
     item => item.scope.kind === 'session' && item.scope.sessionId === sessionId
   );
+});
+/** 本会话 Agent 自动生图三态覆写：inherit 跟随全局 / enabled 允许 / disabled 禁止。 */
+const imagePolicyValue = computed<'inherit' | 'enabled' | 'disabled'>(() => {
+  const flag = agent.active?.imageGenerationEnabled;
+  if (flag === true) return 'enabled';
+  if (flag === false) return 'disabled';
+  return 'inherit';
+});
+const inheritPolicyLabel = computed(() =>
+  images.loaded ? `跟随全局（当前：${images.allowAgent ? '已开启' : '已关闭'}）` : '跟随全局设置'
+);
+function updateImagePolicy(value: string) {
+  const next = value === 'enabled' ? true : value === 'disabled' ? false : null;
+  void agent.setSessionImageGeneration(next);
+}
+onMounted(() => {
+  if (agent.connected && !images.loaded && hasDesktopApi()) {
+    void images.loadSettings();
+  }
 });
 /** 授权列表默认收起，只占一行摘要，把高度留给指令。 */
 const permissionsOpen = ref(false);
@@ -120,7 +141,25 @@ function revokePermission(id: string) {
               >
             </li>
           </ul>
-          <p class="agent-field-help agent-session-scope">指令修改只作用于当前会话。</p>
+          <div class="agent-session-image-policy">
+            <label class="agent-session-policy-field">
+              <span>Agent 自动生图</span>
+              <AppSelect
+                :model-value="imagePolicyValue"
+                :disabled="!editable"
+                aria-label="本会话 Agent 自动生图"
+                @update:model-value="updateImagePolicy"
+              >
+                <AppSelectItem value="inherit">{{ inheritPolicyLabel }}</AppSelectItem>
+                <AppSelectItem value="enabled">本会话允许</AppSelectItem>
+                <AppSelectItem value="disabled">本会话禁止</AppSelectItem>
+              </AppSelect>
+            </label>
+            <AppButton type="button" size="xs" variant="ghost" @click="settings.openPanel('images')">
+              图像设置
+            </AppButton>
+          </div>
+          <p class="agent-field-help agent-session-scope">指令与生图覆写只作用于当前会话。</p>
         </template>
       </InstructionsEditor>
     </template>
@@ -172,6 +211,22 @@ function revokePermission(id: string) {
   flex-shrink: 0;
   margin: 0;
   padding: 0 16px 10px;
+}
+.agent-session-image-policy {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 4px 16px 8px;
+}
+.agent-session-policy-field {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--ui-caption-size);
+  color: var(--muted-foreground);
 }
 .agent-session-permissions {
   display: flex;

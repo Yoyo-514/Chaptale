@@ -7,7 +7,10 @@ export const APPLICATION_HOST_CHANNELS = {
     revealSkillPath: 'agent-host:reveal-skill-path',
     selectAttachments: 'agent-host:select-attachments',
     readAttachment: 'agent-host:read-attachment',
-    openAttachment: 'agent-host:open-attachment'
+    openAttachment: 'agent-host:open-attachment',
+    readStagedImage: 'agent-host:read-staged-image',
+    openStagedImage: 'agent-host:open-staged-image',
+    selectReferenceImages: 'agent-host:select-reference-images'
   },
   creation: {
     request: 'creation:request',

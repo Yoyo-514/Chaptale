@@ -21,6 +21,7 @@ import { useWorkbenchStore } from '@/features/workbench';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
 import { useHistorySearchStore } from './history-search';
+import { useImageGenerationStore } from './images/store';
 import {
   draftFromBrowserFile,
   draftFromExistingAttachment,
@@ -198,6 +199,8 @@ export const useAgentStore = defineStore('agent', () => {
     }
     if (event.kind === 'vector-index') useVectorIndexStore().apply(event.status);
     if (event.kind === 'history-index') useHistorySearchStore().building = event.building;
+    if (event.kind === 'image-settings') useImageGenerationStore().applySettings(event.settings);
+    if (event.kind === 'staged-images') useImageGenerationStore().handleStagedChanged(event.workId);
   }
 
   function connect(): Promise<void> {
@@ -593,6 +596,11 @@ export const useAgentStore = defineStore('agent', () => {
     return perform(() => getDesktopApi().agentHost.request('rename', { id, name }));
   }
 
+  async function setSessionImageGeneration(enabled: boolean | null, id = activeId.value) {
+    if (!id) return false;
+    return perform(() => getDesktopApi().agentHost.request('setSessionImageGeneration', { id, enabled }));
+  }
+
   async function view(entry: SessionEntry) {
     return entry.live ? select(entry.live.id) : open(entry.item!);
   }
@@ -640,6 +648,7 @@ export const useAgentStore = defineStore('agent', () => {
     entries,
     recent,
     rename,
+    setSessionImageGeneration,
     view,
     owner,
     changeScope,

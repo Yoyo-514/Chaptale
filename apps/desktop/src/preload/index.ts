@@ -22,6 +22,9 @@ const desktopApi: ChaptaleDesktopApi = {
     selectAttachments: () => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.selectAttachments),
     readAttachment: target => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.readAttachment, target),
     openAttachment: target => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.openAttachment, target),
+    readStagedImage: target => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.readStagedImage, target),
+    openStagedImage: target => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.openStagedImage, target),
+    selectReferenceImages: () => ipcRenderer.invoke(APPLICATION_HOST_CHANNELS.agent.selectReferenceImages),
     pathForFile: file => webUtils.getPathForFile(file)
   },
   creation: {

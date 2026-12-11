@@ -10,6 +10,7 @@ import { applyTheme, cacheTheme } from '../theme';
 export type SettingsSection =
   | 'writing'
   | 'llm'
+  | 'images'
   | 'prompt'
   | 'skills'
   | 'mcp'

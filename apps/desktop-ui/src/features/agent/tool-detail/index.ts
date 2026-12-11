@@ -1,3 +1,6 @@
+import { generateImageToolName } from '@chaptale/agent-host/protocol';
+
+import { formatGenerationMetaTags } from '../images/constants';
 import type { ToolActivity } from '../transcript';
 import { editDetail, entryChangeDetail, entryListDetail, grepDetail, readDetail, writeDetail } from './entries';
 import { searchDetail } from './search';
@@ -65,6 +68,25 @@ const workTools = new Map<string, (call: WorkToolCall) => ToolDetailContent>([
   ['work_relation_write', relationWriteDetail]
 ]);
 
+/** generate_image：整理模型、参数与生成文件摘要，正图预览直接显示在对话结果卡片中。 */
+function generateImageDetail(tool: ToolActivity, input: Record<string, unknown> | undefined): ToolDetailContent {
+  const generated = tool.info?.generatedImages ?? [];
+  const first = generated[0]?.generation;
+  const meta = first ? formatGenerationMetaTags(first) : [];
+  if (generated.length > 0) meta.unshift(`共 ${generated.length} 张`);
+  const prompt = first?.prompt ?? (typeof input?.prompt === 'string' ? input.prompt.trim() : '');
+  const items = generated.map(image => ({
+    key: image.attachmentId,
+    label: image.fileName,
+    meta: image.archivedEntryId ? '已保存至资料树' : undefined
+  }));
+  return {
+    meta,
+    ...(items.length ? { items } : {}),
+    ...(prompt ? { body: prompt } : {})
+  };
+}
+
 /** 把工具参数与返回文本解析为创作者可读的结构化摘要，原始 JSON 单独归档供按需展开。 */
 export function parseToolDetail(tool: ToolActivity, lookup?: EntryLookup): ParsedToolDetail {
   const input = asRecord(tool.input);
@@ -82,6 +104,7 @@ export function parseToolDetail(tool: ToolActivity, lookup?: EntryLookup): Parse
   }
 
   if (tool.name === 'codemode') return { ...codemodeDetail(tool.result?.text ?? ''), ...raw };
+  if (tool.name === generateImageToolName) return { ...generateImageDetail(tool, input), ...raw };
 
   // 非 CreationResult JSON（例如原生 read / ls / find / grep / tool_search 或纯文本回执）
   if (parsedOk === undefined && !tool.name.startsWith('work_')) {

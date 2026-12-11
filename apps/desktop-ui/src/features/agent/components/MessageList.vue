@@ -6,6 +6,7 @@ import type {
   ApprovalScope,
   McpApprovalRememberTarget,
   QueuedDelivery,
+  SessionGeneratedImage,
   SessionView
 } from '@chaptale/agent-host/protocol';
 
@@ -19,9 +20,18 @@ import { hitInSelection } from '../history-search';
 import { useSearchHighlight } from '../search-highlight';
 import { splitOutgoingSkillPrompt } from '../skills';
 import type { OutgoingMessage } from '../store';
-import { buildTranscript, describeTool, entryKey, hasRunningTools, summarizeTools, toolRows } from '../transcript';
+import {
+  buildTranscript,
+  describeTool,
+  entryKey,
+  hasRunningTools,
+  summarizeTools,
+  toolRows,
+  type ToolActivity
+} from '../transcript';
 import { useTranscriptViewport, type TranscriptMemory } from '../transcript-viewport';
 import EditorContextBadge from './EditorContextBadge.vue';
+import GeneratedImagesCard from './GeneratedImagesCard.vue';
 import MessageActions from './MessageActions.vue';
 import MessageAttachments from './MessageAttachments.vue';
 import SkillBadge from './SkillBadge.vue';
@@ -139,6 +149,18 @@ function html(index: number, text: string) {
 }
 function format(input: unknown) {
   return JSON.stringify(input, null, 2);
+}
+function generatedImagesForTools(tools: readonly ToolActivity[]): SessionGeneratedImage[] {
+  const seen = new Set<string>();
+  const images: SessionGeneratedImage[] = [];
+  for (const row of toolRows(tools)) {
+    for (const image of row.info?.generatedImages ?? []) {
+      if (seen.has(image.attachmentId)) continue;
+      seen.add(image.attachmentId);
+      images.push(image);
+    }
+  }
+  return images;
 }
 // 生成结束后最后一条改走完整渲染，流式缓存随之作废。
 watch(
@@ -282,6 +304,15 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
               :session-work-id="session.workId"
             />
           </section>
+          <GeneratedImagesCard
+            v-if="generatedImagesForTools(item.tools).length"
+            :images="generatedImagesForTools(item.tools)"
+            :session-handle-id="session.id"
+            :session-id="session.sessionId"
+            :session-work-id="session.workId"
+            :readonly="locked"
+            @preview-images="openLightbox"
+          />
           <TurnErrorCard
             v-if="item.error && (!session.running || item.index !== lastIndex)"
             :error-message="item.errorMessage"

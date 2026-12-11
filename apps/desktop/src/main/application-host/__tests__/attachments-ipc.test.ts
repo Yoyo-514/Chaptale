@@ -58,7 +58,7 @@ afterEach(async () => {
 
 function createFakeHost(locateResult?: { path: string }) {
   const agentRequest = vi.fn(async (method: string) => {
-    if (method === 'locateAttachment') return locateResult;
+    if (method === 'locateAttachment' || method === 'locateStagedImage') return locateResult;
     return undefined;
   });
   const host = {
@@ -113,5 +113,53 @@ describe('桌面端会话附件 IPC 桥接', () => {
 
     await expect(readHandler({ sender: {} }, { id: '', attachmentId: 'att-1' })).rejects.toThrow('附件参数无效');
     await expect(openHandler({ sender: {} }, null)).rejects.toThrow('附件参数无效');
+  });
+
+  it('readStagedImage 与 openStagedImage 经 locateStagedImage 校验后读盘或系统打开，并拒绝非法参数', async () => {
+    const targetFile = join(root, 'staged.png');
+    await writeFile(targetFile, Buffer.from([137, 80, 78, 71, 13, 10]));
+    const { agentRequest } = createFakeHost({ path: targetFile });
+
+    const readHandler = mocks.handlers.get(APPLICATION_HOST_CHANNELS.agent.readStagedImage)!;
+    const openHandler = mocks.handlers.get(APPLICATION_HOST_CHANNELS.agent.openStagedImage)!;
+
+    const bytes = (await readHandler({ sender: {} }, { workId: 'w-1', imageId: 'img-1' })) as Buffer;
+    expect(bytes.equals(Buffer.from([137, 80, 78, 71, 13, 10]))).toBe(true);
+    expect(agentRequest).toHaveBeenCalledWith('locateStagedImage', { workId: 'w-1', imageId: 'img-1' });
+
+    await openHandler({ sender: {} }, { workId: 'w-1', imageId: 'img-1' });
+    expect(mocks.openPathOrThrow).toHaveBeenCalledWith(targetFile);
+
+    await expect(readHandler({ sender: {} }, { workId: '', imageId: 'img-1' })).rejects.toThrow('暂存图片参数无效');
+    await expect(openHandler({ sender: {} }, { workId: 'w-1', imageId: '' })).rejects.toThrow('暂存图片参数无效');
+  });
+
+  it('selectReferenceImages 使用图片过滤器多选并返回缩略图，取消返回 null', async () => {
+    createFakeHost();
+    const imageFile = join(root, 'ref.webp');
+    await writeFile(imageFile, Buffer.from([82, 73, 70, 70]));
+    mocks.createFromPath.mockReturnValue({
+      isEmpty: () => false,
+      getSize: () => ({ width: 64, height: 64 }),
+      resize: () => ({ toDataURL: () => 'data:image/png;base64,unused' }),
+      toDataURL: () => 'data:image/png;base64,refthumb'
+    });
+    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [imageFile] });
+
+    const handler = mocks.handlers.get(APPLICATION_HOST_CHANNELS.agent.selectReferenceImages)!;
+    const selected = await handler({ sender: {} });
+    expect(selected).toEqual([
+      { path: imageFile, name: 'ref.webp', size: 4, previewDataUrl: 'data:image/png;base64,refthumb' }
+    ]);
+    expect(mocks.showOpenDialog).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }]
+      })
+    );
+
+    mocks.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    expect(await handler({ sender: {} })).toBeNull();
   });
 });

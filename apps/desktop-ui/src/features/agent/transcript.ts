@@ -1,3 +1,4 @@
+import { generateImageToolName } from '@chaptale/agent-host/protocol';
 import type {
   ChatMessage,
   MessageAttachmentInput,
@@ -5,6 +6,7 @@ import type {
   ToolResultInfo
 } from '@chaptale/agent-host/protocol';
 
+import { truncatePrompt } from './images/constants';
 import { formatSkillPrompt } from './skills';
 
 export interface ToolEntryTarget {
@@ -151,6 +153,8 @@ function toolAction(name: string, input: unknown, info?: ToolResultInfo): [strin
       return ['查看 MCP 资源模板', '次'];
     case 'read_mcp_resource':
       return ['读取 MCP 资源', '份'];
+    case generateImageToolName:
+      return ['生成图片', '张'];
     default:
       return [info?.mcpTool ? '调用 MCP 工具' : '调用工具', '次'];
   }
@@ -175,6 +179,28 @@ export function describeTool(
         ? `${action}${info.mcpServer ? ` · ${info.mcpServer}` : ''}`
         : `调用 MCP 服务 ${info.mcpServer} 的 ${info.mcpTool}`;
     return `${failed ? '未能' : ''}${what}`;
+  }
+  if (name === generateImageToolName) {
+    const fields = input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined;
+    const rawPrompt = typeof fields?.prompt === 'string' ? fields.prompt : '';
+    const promptSnippet = truncatePrompt(rawPrompt, 28);
+    const hasExternalRefs = Array.isArray(fields?.referencePaths) && fields.referencePaths.length > 0;
+    const count = info?.generatedImages?.length;
+    if (failed) {
+      let summary = `未能生成图片${promptSnippet ? `“${promptSnippet}”` : ''}`;
+      if (info?.error) summary += `：${info.error}`;
+      return summary;
+    }
+    if (done && count) {
+      const model = info?.generatedImages?.[0]?.generation.model;
+      let summary = `生成了 ${count} 张图片${promptSnippet ? `“${promptSnippet}”` : ''}`;
+      if (model) summary += ` · ${model}`;
+      return summary;
+    }
+    const verb = done ? '生成了图片' : '生成图片';
+    let summary = `${verb}${promptSnippet ? `“${promptSnippet}”` : ''}`;
+    if (!done && hasExternalRefs) summary += '（含参考图文件）';
+    return summary;
   }
   if (name.startsWith('work_')) {
     const fields = input as Record<string, unknown> | undefined;
@@ -205,8 +231,10 @@ export function summarizeTools(tools: readonly ToolActivity[]): string {
   const counts = new Map<string, { count: number; unit: string }>();
   for (const tool of tools.flatMap(activity => (activity.children?.length ? activity.children : [activity]))) {
     const [action, unit] = toolAction(tool.name, tool.input ?? tool.preview, tool.info);
+    const delta =
+      tool.name === generateImageToolName && tool.info?.generatedImages?.length ? tool.info.generatedImages.length : 1;
     const previous = counts.get(action);
-    counts.set(action, { count: (previous?.count ?? 0) + 1, unit });
+    counts.set(action, { count: (previous?.count ?? 0) + delta, unit });
   }
   return [...counts].map(([action, { count, unit }]) => `${action} ${count} ${unit}`).join(' · ');
 }
