@@ -133,24 +133,31 @@ function toSettingsView(settings: StoredImageGenerationSettings): ImageGeneratio
   };
 }
 
-/** 校验并归一化单个生图档案；省略 apiKey 且未要求清空时沿用已存密钥。 */
-export function normalizeImageProfile(input: ImageProfileSave, savedKey?: string): StoredImageProfile {
-  const id = input.id.trim();
+/** 校验并归一化单个生图档案；省略 apiKey 且未要求清空时沿用已存密钥。测试连接模式允许尚未填写名称或待发现的模型名。 */
+export function normalizeImageProfile(
+  input: ImageProfileSave,
+  savedKey?: string,
+  mode: 'save' | 'test' = 'save'
+): StoredImageProfile {
+  const id = input.id.trim() || (mode === 'test' ? 'draft' : '');
   if (!id) throw new Error('生图档案标识不能为空');
-  const name = input.name.trim();
+  const name = input.name.trim() || (mode === 'test' ? '临时测试' : '');
   if (!name) throw new Error('生图档案名称不能为空');
   if (!validApis.has(input.api)) throw new Error(`不支持的生图协议：${String(input.api)}`);
   const api = input.api as ImageGenerationApi;
   httpUrl(input.baseUrl);
   const baseUrl = input.baseUrl.trim();
   const model = input.model.trim();
-  if (api !== 'comfyui' && !model) throw new Error('模型名称不能为空');
+  const requireModel = mode === 'save' ? api !== 'comfyui' : api === 'google-gemini-images';
+  if (requireModel && !model) throw new Error('模型名称不能为空');
   let comfyWorkflowJson: string | undefined;
   if (api === 'comfyui') {
     const rawWorkflow = input.comfyWorkflowJson?.trim() ?? '';
-    if (!rawWorkflow) throw new Error('ComfyUI 档案必须提供 API 格式工作流 JSON');
-    validateComfyWorkflowJson(rawWorkflow);
-    comfyWorkflowJson = rawWorkflow;
+    if (mode === 'save') {
+      if (!rawWorkflow) throw new Error('ComfyUI 档案必须提供 API 格式工作流 JSON');
+      validateComfyWorkflowJson(rawWorkflow);
+    }
+    if (rawWorkflow) comfyWorkflowJson = rawWorkflow;
   }
   if (!input.clearApiKey && input.apiKey !== undefined && !input.apiKey.trim()) {
     throw new Error('API 密钥必须为非空文本');
@@ -163,7 +170,7 @@ export function normalizeImageProfile(input: ImageProfileSave, savedKey?: string
     name,
     api,
     baseUrl,
-    model: model || name,
+    model: model || (api === 'comfyui' ? name : ''),
     ...(headers ? { headers } : {}),
     ...(input.supportsReferenceImages !== undefined
       ? { supportsReferenceImages: Boolean(input.supportsReferenceImages) }
@@ -217,12 +224,12 @@ export class ImageGenerationConfiguration {
     return toSettingsView(await this.settings());
   }
 
-  /** 解析单个待测档案（未保存时也可继承已有档案的密钥）。 */
+  /** 解析单个待测档案（未保存时也可继承已有档案的密钥，并允许 SD WebUI 拉取模型前模型名留空）。 */
   async resolveProfile(input: ImageProfileSave, existingProfileId?: string): Promise<StoredImageProfile> {
     const current = await this.settings();
     const lookupId = (existingProfileId ?? input.id).trim();
     const savedKey = current.profiles.find(profile => profile.id === lookupId)?.apiKey;
-    return normalizeImageProfile(input, savedKey);
+    return normalizeImageProfile(input, savedKey, 'test');
   }
 
   save(input: ImageGenerationSettingsSave): Promise<ImageGenerationSettingsView> {

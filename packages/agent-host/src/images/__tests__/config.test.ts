@@ -103,6 +103,17 @@ describe('图像生成配置与校验', () => {
     );
     expect(resolved.apiKey).toBe('sk-secret-1');
 
+    // 本地 SD WebUI 拉取模型前尚未填写模型名，resolveProfile 仍应放行连通性测试
+    const sdDraft = await reloaded.resolveProfile({
+      id: 'sd-draft',
+      name: '',
+      api: 'sd-webui',
+      baseUrl: 'http://127.0.0.1:7860',
+      model: ''
+    });
+    expect(sdDraft.model).toBe('');
+    expect(sdDraft.baseUrl).toBe('http://127.0.0.1:7860');
+
     // clearApiKey 为 true 时彻底清空密钥
     const cleared = await reloaded.save({
       allowAgent: false,
