@@ -12,10 +12,12 @@ import { AppBadge } from '@/components/AppBadge';
 import { AppButton } from '@/components/AppButton';
 import type { AppImagePreviewItem } from '@/components/AppImagePreview';
 import { AppTooltip } from '@/components/AppTooltip';
+import { useWorkbenchStore } from '@/features/workbench';
 import { getDesktopApi, hasDesktopApi } from '@/utils/desktop-api';
 
 import { formatGenerationMetaTags, formatIllustrationSnippet, formatImageProviderLabel } from '../images/constants';
 import SaveGeneratedImageDialog, { type SaveGeneratedImageTarget } from '../images/SaveGeneratedImageDialog.vue';
+import { useImageGenerationStore } from '../images/store';
 import { useAgentStore } from '../store';
 
 const props = defineProps<{
@@ -33,6 +35,8 @@ const emit = defineEmits<{
 // 单测独立挂载 MessageList 且未安装 Pinia 时保持降级，不中断纯视图渲染。
 const hasPinia = Boolean(getCurrentInstance()?.appContext.config.globalProperties.$pinia);
 const agent = hasPinia ? useAgentStore() : null;
+const imagesStore = hasPinia ? useImageGenerationStore() : null;
+const navigation = hasPinia ? useWorkbenchStore() : null;
 
 const loadedUrls = ref<Record<string, string>>({});
 const failedIds = ref<Record<string, boolean>>({});
@@ -185,6 +189,12 @@ function toggleDetails(attachmentId: string) {
   expandedIds.value = { ...expandedIds.value, [attachmentId]: !expandedIds.value[attachmentId] };
 }
 
+function regenerate(image: SessionGeneratedImage) {
+  if (!imagesStore || !navigation) return;
+  imagesStore.requestPrefillFromGeneration(image.generation);
+  navigation.openImages();
+}
+
 function openLightbox(index: number) {
   const items: AppImagePreviewItem[] = props.images.map(image => ({
     id: image.attachmentId,
@@ -243,15 +253,20 @@ function extraParamSummary(image: SessionGeneratedImage): string {
         </div>
 
         <div class="agent-generated-actions">
-          <AppButton
-            type="button"
-            size="xs"
-            variant="ghost"
-            :aria-expanded="Boolean(expandedIds[image.attachmentId])"
-            @click="toggleDetails(image.attachmentId)"
-          >
-            {{ expandedIds[image.attachmentId] ? '收起参数' : '参数详情' }}
-          </AppButton>
+          <div class="agent-generated-secondary">
+            <AppButton
+              type="button"
+              size="xs"
+              variant="ghost"
+              :aria-expanded="Boolean(expandedIds[image.attachmentId])"
+              @click="toggleDetails(image.attachmentId)"
+            >
+              {{ expandedIds[image.attachmentId] ? '收起参数' : '参数详情' }}
+            </AppButton>
+            <AppButton v-if="hasPinia" type="button" size="xs" variant="ghost" @click="regenerate(image)">
+              以此参数再生成
+            </AppButton>
+          </div>
 
           <div class="agent-generated-archive">
             <template v-if="archivedEntryId(image)">
@@ -404,6 +419,7 @@ function extraParamSummary(image: SessionGeneratedImage): string {
   gap: 6px;
 }
 
+.agent-generated-secondary,
 .agent-generated-archive {
   display: flex;
   align-items: center;

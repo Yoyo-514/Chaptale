@@ -6,10 +6,17 @@ import type { ChatEntryReference } from '@chaptale/agent-host/protocol';
 import { isImageFile, type Entry } from '@chaptale/creation/contracts';
 
 import { AppButton } from '@/components/AppButton';
-import { SessionPanel, useAgentStore } from '@/features/agent';
-import { FilePreview, runFileAction, useCreationStore, WorksLibrary } from '@/features/creation';
+import { ImageGenerationPanel, SessionPanel, useAgentStore, useImageGenerationStore } from '@/features/agent';
+import {
+  FilePreview,
+  runFileAction,
+  setFilePreviewHandlers,
+  useCreationStore,
+  WorksLibrary
+} from '@/features/creation';
 import { EditorGroup, useEditorContext, useEditorStore, useReviewStore } from '@/features/editor';
 import { CreationDialogs, CreationExplorer, FileExchangeDialog } from '@/features/explorer';
+import { useNotificationStore } from '@/features/notifications';
 import { WorkSearchPanel } from '@/features/search';
 import { useWorkbenchStore } from '@/features/workbench';
 import { hasDesktopApi, toErrorMessage } from '@/utils/desktop-api';
@@ -17,6 +24,7 @@ import { hasDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 const creation = useCreationStore();
 const navigation = useWorkbenchStore();
 const agent = useAgentStore();
+const images = useImageGenerationStore();
 const editor = useEditorStore();
 const review = useReviewStore();
 const previewEntry = ref<Entry | null>(null);
@@ -82,6 +90,20 @@ agent.setEntryOpener({
   }
 });
 editor.setChat(agent);
+setFilePreviewHandlers({
+  onRegenerate(meta) {
+    images.requestPrefillFromGeneration(meta);
+    navigation.openImages();
+  },
+  onOpenSession(sessionId) {
+    navigation.showAgent();
+    void agent.openSessionById(sessionId).then(found => {
+      if (!found) {
+        useNotificationStore().info('未找到来源会话', '该图片对应的会话可能已被删除或不在当前数据目录中。');
+      }
+    });
+  }
+});
 const sidebar = ref<InstanceType<typeof SplitterPanel>>();
 const auxiliary = ref<InstanceType<typeof SplitterPanel>>();
 const showSidebar = computed(
@@ -119,6 +141,7 @@ onBeforeUnmount(() => {
   agent.setEditorContextSource(undefined);
   agent.setEntryOpener(undefined);
   editor.setChat(undefined);
+  setFilePreviewHandlers(undefined);
 });
 </script>
 
@@ -152,6 +175,12 @@ onBeforeUnmount(() => {
           v-show="showSidebar && navigation.sidebarView === 'search'"
           :visible="showSidebar && navigation.sidebarView === 'search'"
           :key="creation.workId"
+          :work-id="creation.workId"
+        />
+        <ImageGenerationPanel
+          v-if="creation.workId"
+          v-show="showSidebar && navigation.sidebarView === 'images'"
+          :visible="showSidebar && navigation.sidebarView === 'images'"
           :work-id="creation.workId"
         />
       </SplitterPanel>

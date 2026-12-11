@@ -10,6 +10,7 @@ import { AppDropdownMenu, AppDropdownMenuItem } from '@/components/AppDropdownMe
 import { AppTooltip } from '@/components/AppTooltip';
 import { canChooseOpener, FilePreview, runFileAction, useCreationStore } from '@/features/creation';
 import { useEditorStore, useHistoryStore, useReviewStore } from '@/features/editor';
+import { useWorkbenchStore } from '@/features/workbench';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
 import EntryDialogs from './EntryDialogs.vue';
@@ -22,6 +23,7 @@ const creation = useCreationStore();
 const editor = useEditorStore();
 const review = useReviewStore();
 const history = useHistoryStore();
+const navigation = useWorkbenchStore();
 const dialogs = ref<InstanceType<typeof EntryDialogs>>();
 const host = ref<HTMLElement>();
 const error = ref('');
@@ -289,6 +291,7 @@ const treeDrop = useTreeDrop({
         <AppDropdownMenuItem v-if="creation.view?.section === 'resource'" density="sm" @select="pickFiles(null)"
           >添加文件…</AppDropdownMenuItem
         >
+        <AppDropdownMenuItem density="sm" @select="navigation.openImages()">图像生成…</AppDropdownMenuItem>
         <AppDropdownMenuItem density="sm" @select="creation.writingGuidelinesOpen = true"
           >写作要求…</AppDropdownMenuItem
         >

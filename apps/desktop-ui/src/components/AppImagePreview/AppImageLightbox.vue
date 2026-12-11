@@ -8,18 +8,31 @@ import {
   DialogTitle,
   VisuallyHidden
 } from 'reka-ui';
-import { computed, ref, watch } from 'vue';
+import { computed, ref, useSlots, watch } from 'vue';
 
 import AppImageLightboxFilmstrip from './AppImageLightboxFilmstrip.vue';
 import type { AppImagePreviewItem } from './types';
 import { useImageZoom } from './useImageZoom';
 import { useOriginalImage } from './useOriginalImage';
 
-const props = defineProps<{
-  items: AppImagePreviewItem[];
-}>();
+const props = withDefaults(
+  defineProps<{
+    items: AppImagePreviewItem[];
+    asideAvailable?: boolean;
+    asideLabel?: string;
+    defaultAsideOpen?: boolean;
+  }>(),
+  {
+    asideAvailable: undefined,
+    asideLabel: '图片信息',
+    defaultAsideOpen: false
+  }
+);
 
 const activeIndex = defineModel<number | null>('activeIndex', { required: true });
+const slots = useSlots();
+const hasAside = computed(() => props.asideAvailable !== false && Boolean(slots.aside));
+const asideOpen = ref(props.defaultAsideOpen);
 
 // activeIndex 同时承担打开状态和选中项；统一校验可避免列表异步变化后渲染不存在的图片。
 const isOpen = computed(
@@ -85,6 +98,16 @@ watch(
     }
   }
 );
+
+watch(isOpen, open => {
+  if (open) {
+    asideOpen.value = props.defaultAsideOpen;
+  }
+});
+
+watch(hasAside, available => {
+  if (!available) asideOpen.value = false;
+});
 </script>
 
 <template>
@@ -108,62 +131,83 @@ watch(
           {{ (activeIndex ?? 0) + 1 }} / {{ props.items.length }}
         </div>
 
-        <button
-          class="app-image-lightbox-button app-image-lightbox-close"
-          type="button"
-          aria-label="关闭预览"
-          @click="close"
-        >
-          <span class="i-mingcute-close-line size-5" aria-hidden="true" />
-        </button>
+        <div class="app-image-lightbox-top-actions">
+          <button
+            v-if="hasAside"
+            class="app-image-lightbox-button"
+            :class="{ 'app-image-lightbox-button-active': asideOpen }"
+            type="button"
+            :aria-label="asideOpen ? `收起${props.asideLabel}` : `查看${props.asideLabel}`"
+            :aria-pressed="asideOpen"
+            @click="asideOpen = !asideOpen"
+          >
+            <span class="i-mingcute-information-line size-5" aria-hidden="true" />
+          </button>
+          <button class="app-image-lightbox-button" type="button" aria-label="关闭预览" @click="close">
+            <span class="i-mingcute-close-line size-5" aria-hidden="true" />
+          </button>
+        </div>
 
         <div class="app-image-lightbox-stage" @click.self="close">
-          <button
-            v-if="props.items.length > 1"
-            class="app-image-lightbox-button"
-            type="button"
-            aria-label="上一张图片"
-            @click="move(-1)"
-          >
-            <span class="i-mingcute-left-line size-5" aria-hidden="true" />
-          </button>
+          <div class="app-image-lightbox-canvas" @click.self="close">
+            <button
+              v-if="props.items.length > 1"
+              class="app-image-lightbox-button"
+              type="button"
+              aria-label="上一张图片"
+              @click="move(-1)"
+            >
+              <span class="i-mingcute-left-line size-5" aria-hidden="true" />
+            </button>
 
-          <div ref="viewportRef" class="app-image-lightbox-viewport" @click.self="close" @wheel.prevent="onZoomWheel">
-            <span v-if="isLoading" class="app-image-lightbox-hint">正在加载原图...</span>
-            <span v-else-if="errorMessage" class="app-image-lightbox-hint app-image-lightbox-error">
-              {{ errorMessage }}
-            </span>
-            <img
-              v-else-if="originalSrc"
-              ref="imageRef"
-              :class="[
-                'app-image-lightbox-image',
-                isZoomed && 'app-image-lightbox-image-pannable',
-                isPanning && 'app-image-lightbox-image-panning'
-              ]"
-              :src="originalSrc"
-              :alt="currentItem?.alt"
-              :style="imageStyle"
-              decoding="async"
-              draggable="false"
-              @error="markOriginalRenderFailed"
-              @dblclick="onZoomDoubleClick"
-              @pointerdown="onZoomPointerDown"
-              @pointermove="onZoomPointerMove"
-              @pointerup="onZoomPointerUp"
-              @pointercancel="onZoomPointerUp"
-            />
+            <div ref="viewportRef" class="app-image-lightbox-viewport" @click.self="close" @wheel.prevent="onZoomWheel">
+              <span v-if="isLoading" class="app-image-lightbox-hint">正在加载原图...</span>
+              <span v-else-if="errorMessage" class="app-image-lightbox-hint app-image-lightbox-error">
+                {{ errorMessage }}
+              </span>
+              <img
+                v-else-if="originalSrc"
+                ref="imageRef"
+                :class="[
+                  'app-image-lightbox-image',
+                  isZoomed && 'app-image-lightbox-image-pannable',
+                  isPanning && 'app-image-lightbox-image-panning'
+                ]"
+                :src="originalSrc"
+                :alt="currentItem?.alt"
+                :style="imageStyle"
+                decoding="async"
+                draggable="false"
+                @error="markOriginalRenderFailed"
+                @dblclick="onZoomDoubleClick"
+                @pointerdown="onZoomPointerDown"
+                @pointermove="onZoomPointerMove"
+                @pointerup="onZoomPointerUp"
+                @pointercancel="onZoomPointerUp"
+              />
+            </div>
+
+            <button
+              v-if="props.items.length > 1"
+              class="app-image-lightbox-button"
+              type="button"
+              aria-label="下一张图片"
+              @click="move(1)"
+            >
+              <span class="i-mingcute-right-line size-5" aria-hidden="true" />
+            </button>
           </div>
 
-          <button
-            v-if="props.items.length > 1"
-            class="app-image-lightbox-button"
-            type="button"
-            aria-label="下一张图片"
-            @click="move(1)"
+          <aside
+            v-if="hasAside && asideOpen"
+            class="app-image-lightbox-aside"
+            :aria-label="props.asideLabel"
+            @click.stop
+            @keydown.left.stop
+            @keydown.right.stop
           >
-            <span class="i-mingcute-right-line size-5" aria-hidden="true" />
-          </button>
+            <slot name="aside" />
+          </aside>
         </div>
 
         <footer class="app-image-lightbox-footer" @click.self="close">
@@ -223,12 +267,31 @@ watch(
   box-shadow: var(--media-overlay-focus-shadow);
 }
 
-.app-image-lightbox-close {
-  @apply absolute right-4 top-4 z-$z-modal-control;
+.app-image-lightbox-top-actions {
+  @apply absolute right-4 top-4 z-$z-modal-control flex items-center gap-2;
+}
+
+.app-image-lightbox-button-active {
+  background: var(--media-overlay-control-background-hover);
+  color: var(--media-overlay-control-foreground-strong);
+  box-shadow: var(--media-overlay-focus-shadow);
 }
 
 .app-image-lightbox-stage {
-  @apply flex min-h-0 flex-1 items-center justify-center gap-4 px-4 pt-14;
+  @apply flex min-h-0 flex-1 items-stretch justify-center gap-4 px-4 pt-16;
+}
+
+.app-image-lightbox-canvas {
+  @apply flex min-h-0 min-w-0 flex-1 items-center justify-center gap-4;
+}
+
+.app-image-lightbox-aside {
+  @apply flex w-80 max-w-full shrink-0 flex-col overflow-y-auto rounded-$radius-overlay border p-4;
+
+  max-height: 100%;
+  background: var(--popover);
+  border-color: var(--border-subtle);
+  color: var(--foreground);
 }
 
 .app-image-lightbox-viewport {

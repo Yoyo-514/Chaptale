@@ -601,6 +601,21 @@ export const useAgentStore = defineStore('agent', () => {
     return perform(() => getDesktopApi().agentHost.request('setSessionImageGeneration', { id, enabled }));
   }
 
+  /** 按会话 ID 打开或切到对应会话（已打开则直接选中，否则从历史重新加载）。 */
+  async function openSessionById(sessionId: string): Promise<boolean> {
+    if (!connected.value) await connect();
+    if (!connected.value) return false;
+    const live = state.value?.sessions.find(item => item.sessionId === sessionId);
+    if (live) return select(live.id);
+    let item = history.value.find(entry => entry.id === sessionId);
+    if (!item) {
+      await loadHistory();
+      item = history.value.find(entry => entry.id === sessionId);
+    }
+    if (!item) return false;
+    return open(item);
+  }
+
   async function view(entry: SessionEntry) {
     return entry.live ? select(entry.live.id) : open(entry.item!);
   }
@@ -649,6 +664,7 @@ export const useAgentStore = defineStore('agent', () => {
     recent,
     rename,
     setSessionImageGeneration,
+    openSessionById,
     view,
     owner,
     changeScope,

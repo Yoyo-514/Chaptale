@@ -42,6 +42,20 @@ const navigation = useWorkbenchStore();
           <span class="i-mingcute-search-line activity-icon" aria-hidden="true" />
         </AppButton>
       </AppTooltip>
+      <AppTooltip text="图像生成" side="right" :side-offset="8">
+        <AppButton
+          class="activity-button"
+          icon
+          variant="ghost"
+          type="button"
+          aria-label="图像生成"
+          :aria-pressed="navigation.sidebarOpen && navigation.sidebarView === 'images' && !navigation.focusMode"
+          :selected="navigation.sidebarOpen && navigation.sidebarView === 'images' && !navigation.focusMode"
+          @click="navigation.toggleSidebar('images')"
+        >
+          <span class="i-mingcute-pic-line activity-icon" aria-hidden="true" />
+        </AppButton>
+      </AppTooltip>
       <AppTooltip text="会话" side="right" :side-offset="8">
         <AppButton
           class="activity-button"

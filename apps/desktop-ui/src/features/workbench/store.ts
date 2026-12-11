@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 
+export type SidebarView = 'explorer' | 'search' | 'images';
+
 export const useWorkbenchStore = defineStore('workbench-navigation', () => {
   const sidebarOpen = ref(true);
   const auxiliaryOpen = ref(false);
@@ -8,7 +10,7 @@ export const useWorkbenchStore = defineStore('workbench-navigation', () => {
   const agentView = ref<'chat' | 'history' | 'settings' | 'branch'>('chat');
   const statusBarOpen = ref(true);
   const focusMode = ref(false);
-  const sidebarView = ref<'explorer' | 'search'>('explorer');
+  const sidebarView = ref<SidebarView>('explorer');
   const searchFocus = ref(0);
   /** 搜索面板的替换行是否展开。 */
   const searchReplace = ref(false);
@@ -19,7 +21,13 @@ export const useWorkbenchStore = defineStore('workbench-navigation', () => {
     focusMode.value = false;
     searchFocus.value++;
   }
-  function toggleSidebar(view: 'explorer' | 'search' = 'explorer') {
+  /** 打开左侧手动图像生成面板。 */
+  function openImages() {
+    sidebarView.value = 'images';
+    sidebarOpen.value = true;
+    focusMode.value = false;
+  }
+  function toggleSidebar(view: SidebarView = 'explorer') {
     if (view !== sidebarView.value) sidebarOpen.value = false;
     sidebarView.value = view;
     sidebarOpen.value = focusMode.value || !sidebarOpen.value;
@@ -45,6 +53,7 @@ export const useWorkbenchStore = defineStore('workbench-navigation', () => {
     searchFocus,
     searchReplace,
     openSearch,
+    openImages,
     toggleSidebar,
     showAgent,
     toggleAuxiliary

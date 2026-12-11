@@ -12,17 +12,21 @@ beforeEach(() => {
 });
 
 describe('ActivityBar', () => {
-  it('作品导航默认选中，打开全作品搜索后选中搜索入口', async () => {
+  it('作品导航默认选中，可切换全作品搜索与图像生成入口', async () => {
     const wrapper = mount(ActivityBar);
     const explorer = wrapper.get('button[aria-label="作品"]');
     const search = wrapper.get('button[aria-label="全作品搜索"]');
+    const images = wrapper.get('button[aria-label="图像生成"]');
     expect(explorer.attributes('aria-pressed')).toBe('true');
     await search.trigger('click');
     expect(search.attributes('aria-pressed')).toBe('true');
     expect(explorer.attributes('aria-pressed')).toBe('false');
+    await images.trigger('click');
+    expect(images.attributes('aria-pressed')).toBe('true');
+    expect(search.attributes('aria-pressed')).toBe('false');
     await explorer.trigger('click');
     expect(explorer.attributes('aria-pressed')).toBe('true');
-    expect(search.attributes('aria-pressed')).toBe('false');
+    expect(images.attributes('aria-pressed')).toBe('false');
   });
 
   it('活动栏切换协作栏，选中状态随实际布局变化', async () => {

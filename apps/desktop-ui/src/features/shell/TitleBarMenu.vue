@@ -180,7 +180,9 @@ const menus = computed<readonly AppMenubarMenu[]>(() => [
       { id: 'agent.new', label: '新建会话', disabled: agent.connecting || !sessionsAvailable.value },
       { id: 'agent.history', label: '历史会话', disabled: agent.connecting || !sessionsAvailable.value },
       { id: 'agent.cancel', label: '停止当前会话', disabled: !agent.connected || !agent.active?.running },
+      { id: 'agent.images', label: '图像生成', disabled: !sessionsAvailable.value, separatorBefore: true },
       { id: 'agent.models', label: '模型设置…', separatorBefore: true },
+      { id: 'agent.image-settings', label: '图像生成设置…' },
       { id: 'agent.instructions', label: '默认指令与模式…' }
     ]
   },
@@ -294,8 +296,14 @@ function handleSelect(id: string) {
     case 'agent.cancel':
       void agent.perform(() => getDesktopApi().agentHost.request('cancel', { id: agent.activeId! }));
       break;
+    case 'agent.images':
+      navigation.openImages();
+      break;
     case 'agent.models':
       settings.openPanel('llm');
+      break;
+    case 'agent.image-settings':
+      settings.openPanel('images');
       break;
     case 'agent.instructions':
       settings.openPanel('prompt');
