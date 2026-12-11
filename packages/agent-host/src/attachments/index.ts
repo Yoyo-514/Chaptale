@@ -17,5 +17,6 @@ export {
   type MaterializedAttachments,
   moveSessionAttachments,
   sanitizeAttachmentFileName,
+  saveGeneratedAttachment,
   sessionAttachmentsDir
 } from './store.ts';

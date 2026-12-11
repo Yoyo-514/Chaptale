@@ -10,7 +10,10 @@ import {
   type ChatEntryReference,
   type EditMode,
   type EditorContext,
+  generateImageToolName,
   type HostChange,
+  imageArchivedEntryType,
+  imageGenerationPolicyEntryType,
   type MessageAttachmentInput,
   type NestedToolView,
   type QueuedDelivery,
@@ -22,7 +25,7 @@ import {
 import type { SessionSkillsState } from '../skills/index.ts';
 import { SessionReviewResults, withdrawBranchPendingChanges } from '../work/review-results.ts';
 import { workWriteToolNames } from '../work/tools/index.ts';
-import { messageView, transcriptView } from './message-view.ts';
+import { collectArchivedImageMap, messageView, transcriptView } from './message-view.ts';
 import { navigateToBranchLeaf, rewindForMessageEdit } from './session-tree.ts';
 import { composeToolTargetLookup, previewToolInput, toolResultInfo, toolTargetLookup } from './tool-result-info.ts';
 import { decodeUserPrompt, encodeUserPrompt } from './user-prompt.ts';
@@ -76,6 +79,7 @@ export class LiveSession {
   private readonly skills?: SessionSkillsState;
   private readonly mcp?: SessionMcpBridge;
   private appliedGuidelines: string;
+  private globalAllowImageGeneration: boolean;
 
   constructor(
     session: AgentSession,
@@ -87,6 +91,8 @@ export class LiveSession {
       creation?: CreationApplication;
       skills?: SessionSkillsState;
       mcp?: SessionMcpBridge;
+      imageGenerationEnabled?: boolean | null;
+      globalAllowImageGeneration?: boolean;
     }
   ) {
     this.session = session;
@@ -96,6 +102,7 @@ export class LiveSession {
     this.skills = options.skills;
     this.mcp = options.mcp;
     this.appliedGuidelines = this.currentGuidelines(options.workId);
+    this.globalAllowImageGeneration = options.globalAllowImageGeneration === true;
     const initialTargets = this.toolTargets(mode);
     this.view = {
       id: session.sessionId,
@@ -108,6 +115,7 @@ export class LiveSession {
       compacting: false,
       instructions: applied.entries,
       mode,
+      imageGenerationEnabled: options.imageGenerationEnabled ?? null,
       messages: transcriptView(session.sessionManager, initialTargets),
       queued: []
     };
@@ -248,7 +256,13 @@ export class LiveSession {
         withdrawBranchPendingChanges(this.creation, this.session.sessionId, discardPending);
         this.reviewResults?.reset();
       }
-      await rewindForMessageEdit(this.session, entryId, this.view.instructions, this.view.mode!);
+      await rewindForMessageEdit(
+        this.session,
+        entryId,
+        this.view.instructions,
+        this.view.mode!,
+        this.view.imageGenerationEnabled ?? null
+      );
       this.syncWorkTools();
       this.view.messages = transcriptView(manager, this.toolTargets());
       this.view.usage = this.usage();
@@ -277,6 +291,7 @@ export class LiveSession {
     const records = await navigateToBranchLeaf(this.session, leafId);
     if (records.instructions) this.view.instructions = records.instructions;
     if (records.mode) this.view.mode = records.mode;
+    this.view.imageGenerationEnabled = records.imageGenerationEnabled ?? null;
     this.syncWorkTools();
     this.view.messages = transcriptView(manager, this.toolTargets());
     this.view.usage = this.usage();
@@ -399,23 +414,61 @@ export class LiveSession {
     this.syncWorkTools();
     this.emit({ kind: 'session', session: this.view });
   }
-  /** 讨论模式撤下全部作品写工具（包括 tool_search 加载的）；其他模式补回常驻写工具，保留已加载的工具。 */
+
+  /** 设置本会话的 Agent 生图覆写（null 恢复跟随全局设置）。 */
+  setImageGenerationEnabled(enabled: boolean | null): void {
+    if (enabled !== null && typeof enabled !== 'boolean') {
+      throw new Error('会话生图开关必须为布尔值或 null');
+    }
+    this.session.sessionManager.appendCustomEntry(imageGenerationPolicyEntryType, { enabled });
+    this.view.imageGenerationEnabled = enabled;
+    this.syncWorkTools();
+    this.emit({ kind: 'session', session: this.view });
+  }
+
+  /** 全局生图开关变化后同步本会话的声明工具列表。 */
+  setGlobalAllowImageGeneration(allow: boolean): void {
+    if (this.globalAllowImageGeneration === allow) return;
+    this.globalAllowImageGeneration = allow;
+    this.syncWorkTools();
+  }
+
+  /** 记录会话生成图已归档至资料树，并刷新当前会话消息投影。 */
+  markGeneratedImageArchived(attachmentId: string, entryId: string): void {
+    this.session.sessionManager.appendCustomEntry(imageArchivedEntryType, { attachmentId, entryId });
+    this.view.messages = transcriptView(this.session.sessionManager, this.toolTargets(), {
+      running: this.view.running
+    });
+    this.emit({ kind: 'session', session: this.view });
+  }
+
+  /** 讨论模式撤下全部作品写工具；并按当前生效生图策略同步 generate_image 声明状态。 */
   syncWorkTools(): void {
     const active = this.session.getActiveToolNames();
-    const next =
+    const allTools = this.session.getAllTools();
+    const allowImageGen = this.view.imageGenerationEnabled ?? this.globalAllowImageGeneration;
+    let next =
       this.view.mode === 'discuss'
         ? active.filter(name => !workWriteToolNames.has(name))
         : [
             ...new Set([
               ...active,
-              ...this.session
-                .getAllTools()
+              ...allTools
                 .filter(tool => workWriteToolNames.has(tool.name) && tool.exposure !== 'deferred')
                 .map(tool => tool.name)
             ])
           ];
+
+    const hasImageTool = allTools.some(tool => tool.name === generateImageToolName);
+    if (hasImageTool) {
+      next = allowImageGen
+        ? [...new Set([...next, generateImageToolName])]
+        : next.filter(name => name !== generateImageToolName);
+    }
+
     // 每次请求前都会校正，没有变化时不让 pi 重建提示词。
-    if (next.length !== active.length) this.session.setActiveToolsByName(next);
+    const changed = next.length !== active.length || next.some((name, index) => name !== active[index]);
+    if (changed) this.session.setActiveToolsByName(next);
   }
 
   async setModel(model: Parameters<AgentSession['setModel']>[0]): Promise<void> {
@@ -542,7 +595,11 @@ export class LiveSession {
           this.emit({ kind: 'message', id: view.id, index: prevIndex, message: persisted[prevIndex]! });
         }
       }
-      const message = messageView(event.message, this.toolTargets());
+      const message = messageView(
+        event.message,
+        this.toolTargets(),
+        collectArchivedImageMap(this.session.sessionManager)
+      );
       if (event.message.role === 'toolResult') {
         const parent = this.findToolCall(event.message.toolCallId);
         if (parent) delete parent.tool.nestedTools;
@@ -558,7 +615,11 @@ export class LiveSession {
       this.emit({ kind: 'delta', id: view.id, index, field, text: delta.delta });
     } else if (event.type === 'message_end') {
       const index = view.messages.length - 1;
-      const message = messageView(event.message, this.toolTargets());
+      const message = messageView(
+        event.message,
+        this.toolTargets(),
+        collectArchivedImageMap(this.session.sessionManager)
+      );
       view.messages[index] = message;
       this.emit({ kind: 'message', id: view.id, index, message });
     } else if (event.type === 'turn_end') {

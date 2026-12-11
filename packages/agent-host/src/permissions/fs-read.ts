@@ -45,24 +45,22 @@ export interface FsReadInspection {
 }
 
 /**
- * 解析原生只读文件工具的目标路径与可记住范围：
+ * 解析单个目标路径相对工作目录的位置与可记住授权范围：
  * - 工作目录内的调用直接放行；
  * - pi 自行展开的 `~`、`@`、`file://` 与 Windows 斜杠盘符写法无法静态对齐，只开放“仅此次”；
  * - 单文件记住其真实父目录（父目录为盘符根或用户主目录时降级只记该单文件）；
  * - 目录记住其真实目录（盘符根或用户主目录本身只开放“仅此次”）。
  */
-export async function inspectFsReadTarget(
-  toolName: string,
-  input: unknown,
+export async function inspectFsReadPath(
+  rawPath: unknown,
   cwd: string,
-  options?: { homeDir?: string }
-): Promise<FsReadInspection | null> {
-  if (!pathTools.has(toolName)) return null;
-  const path = (input as { path?: unknown } | null)?.path ?? '';
+  options?: { homeDir?: string; requireNonEmpty?: boolean; defaultFileIfMissing?: boolean }
+): Promise<FsReadInspection> {
+  const path = rawPath ?? '';
   if (typeof path !== 'string' || /^[~@]|^file:|[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(path)) {
     return { inCwd: false };
   }
-  if (toolName === 'read' && !path.trim()) return { inCwd: false };
+  if (options?.requireNonEmpty && !path.trim()) return { inCwd: false };
   if (process.platform === 'win32' && /^[\\/]/.test(path)) return { inCwd: false };
   try {
     const [realCwd, target] = await Promise.all([realpath(cwd), realTarget(resolve(cwd, path))]);
@@ -74,7 +72,7 @@ export async function inspectFsReadTarget(
     const rawHome = resolve(options?.homeDir ?? homedir());
     const realHome = await realTarget(rawHome).catch(() => rawHome);
     const isBroadDirectory = (dir: string) => dirname(dir) === dir || sameFsPath(dir, realHome);
-    const isFile = info ? !info.isDirectory() : toolName === 'read';
+    const isFile = info ? !info.isDirectory() : Boolean(options?.defaultFileIfMissing);
     if (isFile) {
       const parent = dirname(target);
       return {
@@ -93,6 +91,22 @@ export async function inspectFsReadTarget(
   } catch {
     return { inCwd: false };
   }
+}
+
+/** 解析原生只读文件工具的目标路径与可记住范围。 */
+export async function inspectFsReadTarget(
+  toolName: string,
+  input: unknown,
+  cwd: string,
+  options?: { homeDir?: string }
+): Promise<FsReadInspection | null> {
+  if (!pathTools.has(toolName)) return null;
+  const path = (input as { path?: unknown } | null)?.path ?? '';
+  return inspectFsReadPath(path, cwd, {
+    ...options,
+    requireNonEmpty: toolName === 'read',
+    defaultFileIfMissing: toolName === 'read'
+  });
 }
 
 export function matchesFsReadPermission(

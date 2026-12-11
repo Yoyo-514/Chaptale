@@ -259,6 +259,33 @@ export async function materializeAttachments(
   }
 }
 
+/** 将 Agent 生图工具产出的位图写入当前会话附件目录，复用会话附件的备份、迁移与回收站机制。 */
+export async function saveGeneratedAttachment(
+  sessionFile: string,
+  sessionId: string,
+  input: { fileName: string; mimeType: string; bytes: Uint8Array }
+): Promise<ChatAttachment & { path: string }> {
+  const id = randomUUID();
+  const safeName = sanitizeAttachmentFileName(input.fileName, input.mimeType);
+  const dir = attachmentEntryDir(sessionFile, sessionId, id);
+  await mkdir(dir, { recursive: true });
+  const target = join(dir, safeName);
+  try {
+    await writeFile(target, input.bytes);
+    return {
+      id,
+      name: safeName,
+      mimeType: input.mimeType,
+      size: input.bytes.byteLength,
+      kind: 'image',
+      path: target
+    };
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 /** 定位指定会话的一条已落盘附件并返回绝对路径与实时文件元数据。 */
 export async function locateSessionAttachment(
   sessionFile: string,

@@ -1,6 +1,6 @@
 import { type AgentSession, type SessionManager, sessionEntryToContextMessages } from '@earendil-works/pi-coding-agent';
 
-import { type ChatMessage, reviewResultsMessageType } from '../protocol/index.ts';
+import { type ChatMessage, imageArchivedEntryType, reviewResultsMessageType } from '../protocol/index.ts';
 import { branchMap } from './session-tree.ts';
 import { nestedToolError, toolResultInfo, type ToolTargetLookup } from './tool-result-info.ts';
 import { decodeUserPrompt } from './user-prompt.ts';
@@ -20,13 +20,30 @@ function applyUserText(view: ChatMessage, raw: string) {
   if (decoded.skill) view.skill = decoded.skill;
 }
 
+/** 从原生会话记录中提取“会话生成图附件 ID -> 已归档资料树条目 ID”的映射。 */
+export function collectArchivedImageMap(manager: SessionManager): Map<string, string> {
+  const archived = new Map<string, string>();
+  for (const entry of manager.getEntries()) {
+    if (entry.type !== 'custom' || entry.customType !== imageArchivedEntryType) continue;
+    const data = entry.data as { attachmentId?: unknown; entryId?: unknown } | undefined;
+    if (typeof data?.attachmentId === 'string' && typeof data.entryId === 'string') {
+      archived.set(data.attachmentId, data.entryId);
+    }
+  }
+  return archived;
+}
+
 /** 只投影界面需要的消息内容，不跨桥接复制 SDK、模型配置或媒体原件。 */
-export function messageView(message: SdkMessage, target?: ToolTargetLookup): ChatMessage {
+export function messageView(
+  message: SdkMessage,
+  target?: ToolTargetLookup,
+  archivedImages?: ReadonlyMap<string, string>
+): ChatMessage {
   const view: ChatMessage = { role: message.role, text: '', thinking: '', tools: [] };
   if ('toolName' in message) {
     view.toolName = message.toolName;
     view.toolCallId = message.toolCallId;
-    view.toolInfo = toolResultInfo(message.details);
+    view.toolInfo = toolResultInfo(message.details, archivedImages);
     if (message.nestedCalls) {
       view.nestedTools = message.nestedCalls.calls.map(call => ({
         id: call.id,
@@ -82,7 +99,12 @@ export function messageView(message: SdkMessage, target?: ToolTargetLookup): Cha
         input: block.arguments,
         info: target?.(block.arguments, block.name)
       });
-    else if (block.type === 'image') text += '\n[图片内容；当前会话界面尚不提供附件预览]\n';
+    else if (block.type === 'image') {
+      // generate_image 的结果由专用卡片基于 attachmentId 展示，不再追加降级占位文本。
+      if (!view.toolInfo?.generatedImages?.length) {
+        text += '\n[图片内容；当前会话界面尚不提供附件预览]\n';
+      }
+    }
   }
   applyUserText(view, text);
   return view;
@@ -100,6 +122,7 @@ export function transcriptView(
   const branch = manager.getBranch();
   const branchIds = new Set(branch.map(entry => entry.id));
   const branches = branchMap(manager, branchIds);
+  const archivedImages = collectArchivedImageMap(manager);
   const inContext = new Set(manager.buildContextEntries().map(entry => entry.id));
   const omittedIds = new Set<string>();
   for (const entry of branch) {
@@ -120,7 +143,7 @@ export function transcriptView(
     return sessionEntryToContextMessages(entry)
       .filter(message => message.role !== 'system')
       .map(message => {
-        const view = messageView(message, target);
+        const view = messageView(message, target, archivedImages);
         view.entryId = entry.id;
         const branchInfo = branches.get(entry.id);
         if (branchInfo) view.branch = branchInfo;

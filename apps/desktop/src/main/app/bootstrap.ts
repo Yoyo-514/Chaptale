@@ -41,6 +41,7 @@ export function bootstrapDesktopApp(): void {
           configDir: path.join(hostRoot, 'config'),
           agentDir: path.join(hostRoot, 'agent'),
           sessionDir: path.join(dataDir, 'sessions'),
+          generatedDir: path.join(dataDir, 'generated'),
           settingsFile: path.join(hostRoot, 'settings.json')
         }
       };

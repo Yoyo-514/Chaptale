@@ -1,5 +1,8 @@
 import type { ImageGenerationRecordInput } from '@chaptale/creation/contracts';
 
+/** Agent 生图工具名；在所有编辑模式下受全局/会话开关与外部路径授权边界约束。 */
+export const generateImageToolName = 'generate_image';
+
 /** 会话 JSONL 中保存本会话生图开关覆写的自定义记录类型。 */
 export const imageGenerationPolicyEntryType = 'chaptale-image-generation-policy';
 

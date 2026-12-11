@@ -1,7 +1,7 @@
 import type { CreationApplication } from '@chaptale/creation/application';
 import type { Entry } from '@chaptale/creation/contracts';
 
-import type { EditMode, ToolResultInfo } from '../protocol/index.ts';
+import type { EditMode, SessionGeneratedImage, ToolResultInfo } from '../protocol/index.ts';
 
 /** 运行中的子调用摘要只取定位字段；整章正文和脚本代码沿用 SDK 最终记录。 */
 export function previewToolInput(input: Record<string, unknown>): Record<string, unknown> {
@@ -63,10 +63,53 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** 从 SDK 原生 toolResult.details 提取可读标题、字数与计数摘要。 */
-export function toolResultInfo(details: unknown): ToolResultInfo | undefined {
+function extractGeneratedImages(
+  raw: unknown,
+  archivedByAttachment?: ReadonlyMap<string, string>
+): SessionGeneratedImage[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const result: SessionGeneratedImage[] = [];
+  for (const item of raw) {
+    const entry = object(item);
+    if (
+      !entry ||
+      typeof entry.attachmentId !== 'string' ||
+      typeof entry.fileName !== 'string' ||
+      typeof entry.mimeType !== 'string' ||
+      typeof entry.size !== 'number' ||
+      !object(entry.generation)
+    ) {
+      continue;
+    }
+    const archivedEntryId =
+      archivedByAttachment?.get(entry.attachmentId) ??
+      (typeof entry.archivedEntryId === 'string' ? entry.archivedEntryId : undefined);
+    result.push({
+      attachmentId: entry.attachmentId,
+      fileName: entry.fileName,
+      mimeType: entry.mimeType,
+      size: entry.size,
+      generation: entry.generation as unknown as SessionGeneratedImage['generation'],
+      ...(archivedEntryId ? { archivedEntryId } : {})
+    });
+  }
+  return result.length > 0 ? result : undefined;
+}
+
+/** 从 SDK 原生 toolResult.details 提取可读标题、字数、计数与生成图摘要。 */
+export function toolResultInfo(
+  details: unknown,
+  archivedByAttachment?: ReadonlyMap<string, string>
+): ToolResultInfo | undefined {
   const result = object(details);
   if (!result) return undefined;
+  const generatedImages = extractGeneratedImages(result.generatedImages, archivedByAttachment);
+  if (generatedImages) {
+    return {
+      count: generatedImages.length,
+      generatedImages
+    };
+  }
   // pi 的 MCP 工具结果自带服务名与工具名；服务被移除后，历史记录仍能显示调用对象。
   if (typeof result.server === 'string' && typeof result.tool === 'string') {
     return { ...(result.server && { mcpServer: result.server }), mcpTool: result.tool };

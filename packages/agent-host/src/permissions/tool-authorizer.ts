@@ -1,15 +1,16 @@
 import { matchesMcpPermission, type McpCallTarget, mcpServerIdentity, type SessionMcpBridge } from '../mcp/index.ts';
-import type {
-  Approval,
-  ApprovalScope,
-  HostChange,
-  McpApprovalRememberTarget,
-  ToolPermission,
-  ToolPermissionScope
+import {
+  generateImageToolName,
+  type Approval,
+  type ApprovalScope,
+  type HostChange,
+  type McpApprovalRememberTarget,
+  type ToolPermission,
+  type ToolPermissionScope
 } from '../protocol/index.ts';
 import type { HostToolDecision, HostToolRequest } from '../tools/tool-access.ts';
 import { type PendingApprovalEntry, ToolApprovals } from './approvals.ts';
-import { inspectFsReadTarget, matchesFsReadPermission } from './fs-read.ts';
+import { inspectFsReadPath, inspectFsReadTarget, matchesFsReadPermission } from './fs-read.ts';
 import type { ToolPermissionDraft } from './rules.ts';
 
 /** 作者记住的放行规则；由本机设置保存。 */
@@ -35,8 +36,10 @@ export interface ToolCallScope {
   mcp: SessionMcpBridge;
   /** 目标是否落在已启用技能的目录内。 */
   allowsSkillTarget: (target: string) => boolean;
-  /** 目标是否落在当前会话自己的附件目录内（仅自动放行原生只读工具）。 */
+  /** 目标是否落在当前会话自己的附件目录内（仅自动放行原生只读工具与生图参考图）。 */
   allowsAttachmentTarget?: (target: string) => Promise<boolean> | boolean;
+  /** 校验当前会话是否允许 Agent 调用 generate_image；未开启时直接拒绝。 */
+  authorizeImageGeneration?: () => Promise<HostToolDecision>;
 }
 
 /**
@@ -66,6 +69,9 @@ export class ToolAuthorizer {
     signal: AbortSignal | undefined
   ): Promise<HostToolDecision> {
     const { workId } = scope;
+    if (request.toolName === generateImageToolName) {
+      return this.authorizeImageGenerationCall(request, scope, signal);
+    }
     const mcpDecision = await this.authorizeMcp(request, workId, scope.mcp, signal);
     if (mcpDecision) return mcpDecision;
     // 原生文件工具在工作目录、已启用技能目录及当前会话附件目录内不逐次询问，其余路径先匹配本机规则，未命中则由作者授权。
@@ -131,6 +137,62 @@ export class ToolAuthorizer {
       return;
     }
     if (!this.approvals.finish(input.id, { allow: true })) throw new Error('授权请求已结束，请查看当前状态');
+  }
+
+  /**
+   * 校验 generate_image 调用：
+   * 1. 先检查会话/全局生图总开关，未开启直接拒绝（不弹授权卡、不触发上游请求）；
+   * 2. 仅 referencePaths 指向工作目录、已启用技能目录及当前会话附件目录之外时，逐条走 fs_read 授权卡片。
+   */
+  private async authorizeImageGenerationCall(
+    request: HostToolRequest,
+    scope: ToolCallScope,
+    signal: AbortSignal | undefined
+  ): Promise<HostToolDecision> {
+    const policy = scope.authorizeImageGeneration
+      ? await scope.authorizeImageGeneration()
+      : ({ allow: false, reason: '当前宿主未启用 Agent 图像生成' } satisfies HostToolDecision);
+    if (!policy.allow) return policy;
+
+    const rawPaths = (request.input as { referencePaths?: unknown } | null)?.referencePaths;
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0) return { allow: true };
+
+    const { workId } = scope;
+    const approvedOnce = new Set<string>();
+
+    for (const rawPath of rawPaths) {
+      const inspected = await inspectFsReadPath(rawPath, request.cwd, {
+        requireNonEmpty: true,
+        defaultFileIfMissing: true
+      });
+      if (
+        inspected.inCwd ||
+        (inspected.target !== undefined &&
+          (scope.allowsSkillTarget(inspected.target) || (await scope.allowsAttachmentTarget?.(inspected.target))))
+      ) {
+        continue;
+      }
+      if (this.permitted({ sessionId: request.sessionId, workId, target: inspected.target })) {
+        continue;
+      }
+      if (inspected.target && approvedOnce.has(inspected.target)) {
+        continue;
+      }
+      const decision = await this.approvals.enqueue(
+        {
+          ...request,
+          input: { path: typeof rawPath === 'string' ? rawPath : String(rawPath ?? '') },
+          workId,
+          target: inspected.target,
+          remember: inspected.remember && { ...inspected.remember, allowWork: workId !== null }
+        },
+        signal
+      );
+      if (!decision.allow) return decision;
+      if (inspected.target) approvedOnce.add(inspected.target);
+    }
+
+    return { allow: true };
   }
 
   /** 本机会话／作品规则是否已放行这次调用。 */

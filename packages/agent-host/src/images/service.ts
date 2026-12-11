@@ -69,7 +69,7 @@ export interface ImageGenerationServiceOptions {
   config: ImageGenerationConfiguration;
   staging: ImageStagingStore;
   creation?: CreationApplication;
-  onSettingsChanged?: () => void;
+  onSettingsChanged?: (settings: ImageGenerationSettingsView) => void;
   onStagedChanged?: (workId: string) => void;
   /** 仅用于测试覆盖 ComfyUI 轮询间隔（毫秒）。 */
   comfyPollIntervalMs?: number;
@@ -147,10 +147,10 @@ export class HostImageGenerationService {
   readonly config: ImageGenerationConfiguration;
   readonly staging: ImageStagingStore;
   private readonly creation?: CreationApplication;
-  private readonly onSettingsChanged?: () => void;
+  private readonly onSettingsChanged?: (settings: ImageGenerationSettingsView) => void;
   private readonly onStagedChanged?: (workId: string) => void;
   private readonly comfyPollIntervalMs?: number;
-  private readonly activeManual = new Map<string, AbortController>();
+  private readonly activeManual = new Map<string, { workId: string; controller: AbortController }>();
 
   constructor(options: ImageGenerationServiceOptions) {
     this.config = options.config;
@@ -167,7 +167,7 @@ export class HostImageGenerationService {
 
   async saveSettings(input: ImageGenerationSettingsSave): Promise<ImageGenerationSettingsView> {
     const view = await this.config.save(input);
-    this.onSettingsChanged?.();
+    this.onSettingsChanged?.(view);
     return view;
   }
 
@@ -309,7 +309,7 @@ export class HostImageGenerationService {
     if (this.activeManual.has(requestId)) throw new Error('该生图请求正在进行中');
 
     const controller = new AbortController();
-    this.activeManual.set(requestId, controller);
+    this.activeManual.set(requestId, { workId, controller });
     try {
       const result = await this.generate({
         workId,
@@ -341,10 +341,16 @@ export class HostImageGenerationService {
   }
 
   cancelManual(requestId: string): boolean {
-    const controller = this.activeManual.get(requestId.trim());
-    if (!controller) return false;
-    controller.abort();
+    const entry = this.activeManual.get(requestId.trim());
+    if (!entry) return false;
+    entry.controller.abort();
     return true;
+  }
+
+  abortWork(workId: string): void {
+    for (const entry of this.activeManual.values()) {
+      if (entry.workId === workId) entry.controller.abort();
+    }
   }
 
   listStaged(workId: string): Promise<StagedGeneratedImage[]> {
@@ -422,8 +428,8 @@ export class HostImageGenerationService {
   }
 
   abortAll(): void {
-    for (const controller of this.activeManual.values()) {
-      controller.abort();
+    for (const entry of this.activeManual.values()) {
+      entry.controller.abort();
     }
     this.activeManual.clear();
   }

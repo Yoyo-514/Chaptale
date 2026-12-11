@@ -21,6 +21,7 @@ void serveApplication(
       configDir: join(hostRoot, 'config'),
       agentDir: join(hostRoot, 'agent'),
       sessionDir: join(dataDir, 'sessions'),
+      generatedDir: join(dataDir, 'generated'),
       settingsFile: join(hostRoot, 'settings.json')
     }
   },

@@ -1,6 +1,6 @@
 import type { ModelRuntime, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type { CreationApplication } from '@chaptale/creation/application';
 import type { ImportWorkPackageInput } from '@chaptale/creation/contracts';
@@ -8,6 +8,7 @@ import type { ImportWorkPackageInput } from '@chaptale/creation/contracts';
 import { HostSessions } from '../conversation/host-sessions.ts';
 import type { LiveSession } from '../conversation/live-session.ts';
 import { HistorySearch } from '../history-search/history-search.ts';
+import { HostImageGenerationService, ImageGenerationConfiguration, ImageStagingStore } from '../images/index.ts';
 import { normalizeInstructions, normalizeMode } from '../instructions/instructions.ts';
 import { HostMcpService } from '../mcp/index.ts';
 import { ToolAuthorizer } from '../permissions/tool-authorizer.ts';
@@ -34,6 +35,8 @@ export interface HostApplicationOptions {
   agentDir: string;
   /** 会话历史根目录：归属作品的会话在 `<作品 ID>/` 子目录，未归属的在 `unassigned/`。 */
   sessionDir: string;
+  /** 手动生图本机暂存目录；省略时取 `sessionDir` 同级的 `generated/`。 */
+  generatedDir?: string;
   /** 应用数据目录下的设置文件绝对路径，不进作品备份。 */
   settingsFile: string;
   /** 作者尚未设置全局默认时，新会话复制的应用内置指令。 */
@@ -41,6 +44,10 @@ export interface HostApplicationOptions {
   modelRuntime: ModelRuntime;
   modelConfiguration: HostModelConfiguration;
   embeddingConfiguration: EmbeddingConfiguration;
+  /** 图像生成配置目录与档案存储；省略时从 settingsFile 同级的 config 目录初始化。 */
+  imageGenerationConfiguration?: ImageGenerationConfiguration;
+  /** 仅用于测试覆盖 ComfyUI 轮询间隔（毫秒）。 */
+  comfyPollIntervalMs?: number;
   tools: (cwd: string) => ToolDefinition[];
   /** 作品应用与 Agent 共用宿主，直接注入既有应用入口。 */
   creation?: CreationApplication;
@@ -62,12 +69,21 @@ export class HostApplication {
   private readonly mcp: HostMcpService;
   private readonly authorizer: ToolAuthorizer;
   private readonly retrieval: HostRetrievalService;
+  private readonly images: HostImageGenerationService;
   private readonly sessions: HostSessions;
   private readonly historySearch?: HistorySearch;
+  private allowAgentImages: boolean;
 
-  private constructor(options: HostApplicationOptions, pool: HostSessionPool, settings: AppSettingsStore) {
+  private constructor(
+    options: HostApplicationOptions,
+    pool: HostSessionPool,
+    settings: AppSettingsStore,
+    imageConfig: ImageGenerationConfiguration,
+    initialAllowAgentImages: boolean
+  ) {
     this.options = options;
     this.settings = settings;
+    this.allowAgentImages = initialAllowAgentImages;
     this.works = new SessionWorks(options.creation, options.cwd);
     this.skills = new HostSkillsService({
       agentDir: options.agentDir,
@@ -102,12 +118,29 @@ export class HostApplication {
         if (!this.stopping) this.emit(change);
       }
     });
+    const generatedDir = options.generatedDir ?? join(dirname(options.sessionDir), 'generated');
+    this.images = new HostImageGenerationService({
+      config: imageConfig,
+      staging: new ImageStagingStore(generatedDir),
+      creation: options.creation,
+      comfyPollIntervalMs: options.comfyPollIntervalMs,
+      onSettingsChanged: view => {
+        this.allowAgentImages = view.allowAgent;
+        this.sessions.syncImageGenerationPolicy(view.allowAgent);
+        if (!this.stopping) this.emit({ kind: 'image-settings', settings: view });
+      },
+      onStagedChanged: workId => {
+        if (!this.stopping) this.emit({ kind: 'staged-images', workId });
+      }
+    });
     this.sessions = new HostSessions({
       sessionDir: options.sessionDir,
       cwd: options.cwd,
       tools: options.tools,
       creation: options.creation,
       retrieval: this.retrieval,
+      images: this.images,
+      allowAgentImages: () => this.allowAgentImages,
       pool,
       settings,
       skills: this.skills,
@@ -130,7 +163,17 @@ export class HostApplication {
 
   static async create(options: HostApplicationOptions): Promise<HostApplication> {
     const settings = await AppSettingsStore.open(options.settingsFile, options.builtinInstructions);
-    return new HostApplication(options, await HostSessionPool.create(options), settings);
+    const imageConfig =
+      options.imageGenerationConfiguration ??
+      new ImageGenerationConfiguration(join(dirname(options.settingsFile), 'config'));
+    const storedImageSettings = await imageConfig.settings();
+    return new HostApplication(
+      options,
+      await HostSessionPool.create(options),
+      settings,
+      imageConfig,
+      storedImageSettings.allowAgent
+    );
   }
 
   subscribe(listener: (event: HostEvent) => void): () => void {
@@ -319,6 +362,32 @@ export class HostApplication {
         return this.retrieval.build(command.input.workId, command.input.rebuild);
       case 'cancelVectorIndex':
         return this.retrieval.cancel(command.input.workId);
+      case 'getImageGenerationSettings':
+        return this.images.getSettings();
+      case 'saveImageGenerationSettings':
+        return this.images.saveSettings(command.input);
+      case 'testImageProfile':
+        return this.images.testProfile(command.input);
+      case 'generateImageManual':
+        return this.images.generateManual(command.input, (sessionId, attachmentId) =>
+          this.sessions.locateAttachment(sessionId, attachmentId)
+        );
+      case 'cancelImageGeneration':
+        return this.images.cancelManual(command.input.requestId);
+      case 'listStagedImages':
+        return this.images.listStaged(command.input.workId);
+      case 'locateStagedImage':
+        return this.images.locateStaged(command.input.workId, command.input.imageId);
+      case 'deleteStagedImage':
+        return this.images.deleteStaged(command.input.workId, command.input.imageId);
+      case 'clearUnarchivedStagedImages':
+        return this.images.clearUnarchivedStaged(command.input.workId);
+      case 'saveGeneratedImage':
+        return this.images.saveGeneratedImage(command.input, (sessionId, attachmentId) =>
+          this.sessions.resolveSessionGeneratedImage(sessionId, attachmentId)
+        );
+      case 'setSessionImageGeneration':
+        return this.sessions.live(command.input.id).setImageGenerationEnabled(command.input.enabled);
     }
   }
 
@@ -374,6 +443,7 @@ export class HostApplication {
     const creation = this.options.creation!;
     this.sessions.assertWorkIdle(input.workId, '删除作品');
     await this.retrieval.stop(input.workId);
+    this.images.abortWork(input.workId);
     const trashed = creation.executeAuthor({ method: 'trashWork', input });
     if (!trashed.ok) throw new Error(trashed.error.message);
     await this.sessions.closeWork(input.workId);
@@ -381,13 +451,15 @@ export class HostApplication {
     return trashed.value;
   }
 
-  /** 永久删除作品；其会话目录随作品目录交给平台移入回收站。 */
+  /** 永久删除作品；其会话目录随作品目录交给平台移入回收站，本机手动生图暂存区直接清理。 */
   private async purgeWork(input: { commandId: string; workId: string }): Promise<{ files: string[] }> {
     this.sessions.assertWorkIdle(input.workId, '永久删除作品');
     await this.retrieval.stop(input.workId);
+    this.images.abortWork(input.workId);
     const purged = this.options.creation!.executeAuthor({ method: 'purgeWork', input });
     if (!purged.ok) throw new Error(purged.error.message);
     await this.sessions.closeWork(input.workId);
+    await this.images.cleanupWorkStaging(input.workId);
     // 作品目录随后交给平台删除，先结束以它为工作目录的服务进程。
     await this.mcp.closeWork(input.workId, { purgeCredentials: true });
     const workSessionIds = (await this.sessions.history())
@@ -405,6 +477,7 @@ export class HostApplication {
   async dispose(): Promise<void> {
     this.stopping = true;
     this.authorizer.cancelAll();
+    this.images.abortAll();
     await this.sessions.stop();
     await this.retrieval.close();
     await this.mcp.close();

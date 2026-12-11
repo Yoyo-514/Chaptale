@@ -22,7 +22,7 @@ it('通用 Node 启动入口装配既有工具与指令，并重开本机设置'
     const first = await createHostApplication(options);
     try {
       expect((await stat(options.cwd)).isDirectory()).toBe(true);
-      expect(first.snapshot().tools).toEqual(['read', 'ls', 'find', 'grep']);
+      expect(first.snapshot().tools).toEqual(['read', 'ls', 'find', 'grep', 'generate_image']);
       expect(first.snapshot().settings.defaultInstructions).toEqual(builtinWritingInstructions);
       await first.execute({ method: 'defaultMode', input: { mode: 'direct' } });
       await first.execute({ method: 'defaultInstructions', input: { entries: savedInstructions } });

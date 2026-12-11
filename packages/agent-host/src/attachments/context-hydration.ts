@@ -9,7 +9,12 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { readFile } from 'node:fs/promises';
 
-import { type ChatAttachment, formatAttachmentSize } from '../protocol/index.ts';
+import {
+  type ChatAttachment,
+  formatAttachmentSize,
+  generateImageToolName,
+  type SessionGeneratedImage
+} from '../protocol/index.ts';
 import { locateSessionAttachment } from './store.ts';
 
 export const attachmentsBlockPrefix = '<attachments>\n';
@@ -148,6 +153,48 @@ export function sessionAttachmentContextExtension(sessionFile: string, sessionId
 
       const messages = await Promise.all(
         event.messages.map(async message => {
+          if (message.role === 'toolResult' && message.toolName === generateImageToolName) {
+            const generated = (message.details as { generatedImages?: unknown } | undefined)?.generatedImages;
+            if (!Array.isArray(generated) || generated.length === 0) return message;
+            const items = generated.filter(
+              (item): item is SessionGeneratedImage =>
+                Boolean(item) &&
+                typeof item === 'object' &&
+                typeof (item as SessionGeneratedImage).attachmentId === 'string'
+            );
+            if (items.length === 0) return message;
+
+            const existingBlocks = Array.isArray(message.content) ? message.content : [];
+            const textBlocks = existingBlocks.filter(block => block.type !== 'image');
+
+            if (!supportsImages) {
+              if (textBlocks.length === existingBlocks.length) return message;
+              changed = true;
+              return { ...message, content: textBlocks };
+            }
+
+            const hydratedImages: ImageContent[] = [];
+            for (const item of items) {
+              let located: Awaited<ReturnType<typeof locateSessionAttachment>>;
+              try {
+                located = await locateSessionAttachment(sessionFile, sessionId, item.attachmentId);
+              } catch {
+                continue;
+              }
+              const key = cacheKey(item.attachmentId, limits);
+              let cached = imageCache.get(key);
+              if (!cached) {
+                cached = await loadImageForModel(located.path, located.mimeType, limits);
+                imageCache.set(key, cached);
+              }
+              if (cached.image) hydratedImages.push(cached.image);
+            }
+
+            if (hydratedImages.length === 0) return message;
+            changed = true;
+            return { ...message, content: [...textBlocks, ...hydratedImages] };
+          }
+
           if (message.role !== 'user') return message;
 
           const text =

@@ -5,29 +5,38 @@ import {
   type AgentInstructions,
   branchCursorEntryType,
   type EditMode,
+  imageGenerationPolicyEntryType,
   instructionsEntryType,
   type MessageBranch,
   modeEntryType
 } from '../protocol/index.ts';
 
-/** 当前分支上最近一次的指令与模式记录；记录内容无效时抛错。 */
+/** 当前分支上最近一次的指令、模式与可选生图覆写记录；指令或模式无效时抛错。 */
 export function sessionRecords(branch: SessionEntry[]): {
   instructions?: AgentInstructions;
   mode?: EditMode;
+  imageGenerationEnabled?: boolean | null;
 } {
   let instructions: AgentInstructions | undefined;
   let mode: EditMode | undefined;
-  for (let index = branch.length - 1; index >= 0 && (!instructions || !mode); index--) {
+  let hasImagePolicy = false;
+  let imageGenerationEnabled: boolean | null | undefined;
+  for (let index = branch.length - 1; index >= 0 && (!instructions || !mode || !hasImagePolicy); index--) {
     const entry = branch[index];
     if (entry.type !== 'custom') continue;
-    const data = entry.data as { entries?: unknown; mode?: unknown } | undefined;
+    const data = entry.data as { entries?: unknown; mode?: unknown; enabled?: unknown } | undefined;
     if (!instructions && entry.customType === instructionsEntryType)
       instructions = normalizeInstructions(data?.entries);
     else if (!mode && entry.customType === modeEntryType) {
       mode = normalizeMode(data?.mode);
+    } else if (!hasImagePolicy && entry.customType === imageGenerationPolicyEntryType) {
+      if (data?.enabled === null || typeof data?.enabled === 'boolean') {
+        imageGenerationEnabled = data.enabled;
+        hasImagePolicy = true;
+      }
     }
   }
-  return { instructions, mode };
+  return { instructions, mode, ...(hasImagePolicy ? { imageGenerationEnabled } : {}) };
 }
 
 function hasConversationMessage(node: SessionTreeNode): boolean {
@@ -90,12 +99,13 @@ export function branchMap(manager: SessionManager, branchIds: ReadonlySet<string
   return map;
 }
 
-/** 回退到目标作者消息之前以原地分叉，并补齐当前会话生效的指令与模式记录。 */
+/** 回退到目标作者消息之前以原地分叉，并补齐当前会话生效的指令、模式与生图策略记录。 */
 export async function rewindForMessageEdit(
   session: AgentSession,
   entryId: string,
   instructions: AgentInstructions,
-  mode: EditMode
+  mode: EditMode,
+  imageGenerationEnabled?: boolean | null
 ): Promise<void> {
   const manager = session.sessionManager;
   const entry = manager.getEntry(entryId);
@@ -108,13 +118,16 @@ export async function rewindForMessageEdit(
   if (records.mode !== mode) {
     manager.appendCustomEntry(modeEntryType, { mode });
   }
+  if ((records.imageGenerationEnabled ?? null) !== (imageGenerationEnabled ?? null)) {
+    manager.appendCustomEntry(imageGenerationPolicyEntryType, { enabled: imageGenerationEnabled ?? null });
+  }
 }
 
 /** 切换到目标分支叶子并写入分支游标，使重新打开历史文件时保持同一分支。 */
 export async function navigateToBranchLeaf(
   session: AgentSession,
   leafId: string
-): Promise<{ instructions?: AgentInstructions; mode?: EditMode }> {
+): Promise<{ instructions?: AgentInstructions; mode?: EditMode; imageGenerationEnabled?: boolean | null }> {
   const manager = session.sessionManager;
   if (!manager.getEntry(leafId)) throw new Error('目标分支节点不存在');
   const previousLeafId = manager.getLeafId();

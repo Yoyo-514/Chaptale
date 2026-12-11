@@ -27,3 +27,9 @@ export {
   type RunImageGenerationResult
 } from './service.ts';
 export { ImageStagingStore, type StageImageWrite } from './staging.ts';
+export {
+  createGenerateImageTool,
+  generateImageToolName,
+  type GenerateImageSessionBinding,
+  type GenerateImageToolOptions
+} from './tool.ts';

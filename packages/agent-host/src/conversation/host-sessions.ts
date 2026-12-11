@@ -12,6 +12,11 @@ import {
   moveSessionAttachments,
   sessionAttachmentContextExtension
 } from '../attachments/index.ts';
+import {
+  createGenerateImageTool,
+  type HostImageGenerationService,
+  type ResolvedSessionImageSource
+} from '../images/index.ts';
 import type { HostMcpService, SessionMcpBridge } from '../mcp/index.ts';
 import type { ToolAuthorizer } from '../permissions/tool-authorizer.ts';
 import {
@@ -22,6 +27,7 @@ import {
   instructionsEntryType,
   type ModelRef,
   modeEntryType,
+  type SessionGeneratedImage,
   type SessionView
 } from '../protocol/index.ts';
 import type { HostRetrievalService } from '../retrieval/service.ts';
@@ -74,6 +80,20 @@ async function readHeaderSessionId(file: string): Promise<string | null> {
   }
 }
 
+/** 在已投影的会话消息中查找指定会话生成图记录（覆盖顶层与嵌套工具结果）。 */
+function findSessionGeneratedImage(view: SessionView, attachmentId: string): SessionGeneratedImage | undefined {
+  for (const message of view.messages) {
+    const direct = message.toolInfo?.generatedImages?.find(item => item.attachmentId === attachmentId);
+    if (direct) return direct;
+    if (!message.nestedTools) continue;
+    for (const nested of message.nestedTools) {
+      const inner = nested.info?.generatedImages?.find(item => item.attachmentId === attachmentId);
+      if (inner) return inner;
+    }
+  }
+  return undefined;
+}
+
 export interface HostSessionsOptions {
   /** 会话历史根目录：归属作品的会话在 `<作品 ID>/` 子目录，未归属的在 `unassigned/`。 */
   sessionDir: string;
@@ -82,6 +102,8 @@ export interface HostSessionsOptions {
   tools: (cwd: string) => ToolDefinition[];
   creation?: CreationApplication;
   retrieval: HostRetrievalService;
+  images: HostImageGenerationService;
+  allowAgentImages: () => boolean;
   pool: HostSessionPool;
   settings: AppSettingsStore;
   skills: HostSkillsService;
@@ -159,14 +181,47 @@ export class HostSessions {
       workId: work?.id ?? null,
       creation: this.options.creation,
       skills: skillsState,
-      mcp
+      mcp,
+      imageGenerationEnabled: null,
+      globalAllowImageGeneration: this.options.allowAgentImages()
     });
     return this.attach({ view: live.view, storageSessionId: session.sessionId, live, mcp });
   }
 
-  /** 定位已打开会话（含只读与备份历史）中的附件原件路径。 */
+  /** 全局生图开关变化后刷新全部已打开会话的工具声明状态。 */
+  syncImageGenerationPolicy(allow: boolean): void {
+    for (const live of this.lives()) {
+      live.setGlobalAllowImageGeneration(allow);
+    }
+  }
+
+  /** 解析会话内生成图附件的物理路径与溯源元数据，供统一归档入口落库。 */
+  async resolveSessionGeneratedImage(sessionKey: string, attachmentId: string): Promise<ResolvedSessionImageSource> {
+    const record = this.findOpenSession(sessionKey);
+    if (!record) throw new Error('目标会话未打开，无法归档会话生成图');
+    if (!record.storageSessionId) throw new Error('当前会话历史缺少会话标识，无法定位生成图');
+    const located = await locateSessionAttachment(record.view.file, record.storageSessionId, attachmentId);
+    const found = findSessionGeneratedImage(record.view, attachmentId);
+    if (!found) throw new Error('未找到对应的生成图溯源记录');
+    return {
+      path: located.path,
+      generation: found.generation,
+      markArchived: async entryId => {
+        if (record.live) {
+          record.live.markGeneratedImageArchived(attachmentId, entryId);
+          return;
+        }
+        // 只读/备份历史不改写 JSONL 原件，仅更新内存视图状态供本次界面展示。
+        found.archivedEntryId = entryId;
+        this.options.emit({ kind: 'session', session: record.view });
+      }
+    };
+  }
+
+  /** 定位已打开会话（含只读与备份历史）中的附件原件路径；支持按句柄 ID 或原生会话 ID 查找。 */
   async locateAttachment(id: string, attachmentId: string): Promise<ChatAttachment & { path: string }> {
-    const record = this.get(id);
+    const record = this.findOpenSession(id);
+    if (!record) throw new Error('会话未打开，请重新选择历史会话');
     if (!record.storageSessionId) throw new Error('当前会话历史缺少会话标识，无法定位附件');
     return locateSessionAttachment(record.view.file, record.storageSessionId, attachmentId);
   }
@@ -338,6 +393,15 @@ export class HostSessions {
     return [...this.open].filter(([, { view }]) => view.workId === workId);
   }
 
+  private findOpenSession(sessionKey: string): OpenSession | undefined {
+    return (
+      this.open.get(sessionKey) ??
+      [...this.open.values()].find(
+        candidate => candidate.view.sessionId === sessionKey || candidate.storageSessionId === sessionKey
+      )
+    );
+  }
+
   private get(id: string): OpenSession {
     const record = this.open.get(id);
     if (!record) throw new Error('会话未打开，请重新选择历史会话');
@@ -424,7 +488,9 @@ export class HostSessions {
       workId,
       creation: this.options.creation,
       skills: opened.skills,
-      mcp: opened.mcp
+      mcp: opened.mcp,
+      imageGenerationEnabled: history.imageGenerationEnabled,
+      globalAllowImageGeneration: this.options.allowAgentImages()
     });
     return this.attach({ view: live.view, storageSessionId: live.session.sessionId, live, mcp: opened.mcp });
   }
@@ -433,6 +499,22 @@ export class HostSessions {
     const tools = [...this.options.tools(cwd)];
     if (this.options.creation)
       tools.push(...createWorkTools(this.options.creation, this.options.retrieval, id => this.live(id).view.mode!));
+    tools.push(
+      createGenerateImageTool({
+        service: this.options.images,
+        resolveSession: sessionId => {
+          const live = this.live(sessionId);
+          return {
+            workId: live.view.workId,
+            sessionFile: live.view.file,
+            recordUsage: (provider, model, usage, note) =>
+              live.session.sessionManager.appendUsage('image', provider, model, usage, note),
+            locateAttachment: attachmentId =>
+              locateSessionAttachment(live.view.file, live.session.sessionId, attachmentId)
+          };
+        }
+      })
+    );
     return tools;
   }
 
@@ -481,6 +563,19 @@ export class HostSessions {
                 const record = this.open.get(request.sessionId);
                 if (!record?.storageSessionId) return false;
                 return isInsideSessionAttachments(record.view.file, record.storageSessionId, target);
+              },
+              authorizeImageGeneration: async () => {
+                const live = this.find(request.sessionId);
+                const override = live?.view.imageGenerationEnabled;
+                const stored = await this.options.images.config.settings();
+                const allowed = override ?? stored.allowAgent;
+                if (!allowed) {
+                  return {
+                    allow: false,
+                    reason: '当前会话未开启 Agent 自动生图，请在图像生成设置或会话选项中开启'
+                  };
+                }
+                return { allow: true };
               }
             },
             signal

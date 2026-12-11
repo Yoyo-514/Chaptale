@@ -1,3 +1,4 @@
+import type { SessionGeneratedImage } from './images.ts';
 import type { AgentInstructions, EditMode } from './instructions.ts';
 import type { ModelRef } from './models.ts';
 import type { SkillInvocationView } from './skills.ts';
@@ -81,6 +82,8 @@ export interface ToolResultInfo {
   /** MCP 工具或资源调用所属服务与短工具名，供界面展示。 */
   mcpServer?: string;
   mcpTool?: string;
+  /** generate_image 工具产出的会话内生成图摘要列表（不含 base64）。 */
+  generatedImages?: SessionGeneratedImage[];
   error?: string;
 }
 
@@ -196,6 +199,8 @@ export interface SessionView {
   /** 只读历史缺少记录时为空列表。 */
   instructions: AgentInstructions;
   mode?: EditMode;
+  /** 本会话的 Agent 生图开关覆写；null 或未设置时沿用全局设置。 */
+  imageGenerationEnabled?: boolean | null;
   messages: ChatMessage[];
   /** 已入队但尚未被模型消费的插话与稍后处理消息。 */
   queued?: QueuedMessage[];

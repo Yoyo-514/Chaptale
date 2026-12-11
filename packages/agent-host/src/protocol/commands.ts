@@ -1,5 +1,11 @@
 import type { RpcClient, RpcCommand, RpcPacket, RpcReply, RpcRequest } from '@chaptale/contracts';
-import type { CleanupFailure, ImportWorkPackageInput, Work, WorkReplacement } from '@chaptale/creation/contracts';
+import type {
+  CleanupFailure,
+  Entry,
+  ImportWorkPackageInput,
+  Work,
+  WorkReplacement
+} from '@chaptale/creation/contracts';
 
 import type {
   BranchView,
@@ -19,6 +25,15 @@ import type {
   SessionUsage,
   SessionView
 } from './conversation.ts';
+import type {
+  ImageGenerationSettingsSave,
+  ImageGenerationSettingsView,
+  ManualImageGenerationInput,
+  SaveGeneratedImageInput,
+  StagedGeneratedImage,
+  TestImageProfileInput,
+  TestImageProfileResult
+} from './images.ts';
 import type { AgentInstructions, EditMode, NamedInstructions } from './instructions.ts';
 import type { ManagedMcpSnapshot, McpConfigScope, McpSelectableExposure, McpServerFormConfig } from './mcp.ts';
 import type { DiscoveredModel, ModelChoice, ModelDiscovery, ModelRef, ProviderSave, ProviderView } from './models.ts';
@@ -242,6 +257,31 @@ export interface HostCommands {
   buildVectorIndex: { input: { workId: string; rebuild: boolean }; output: VectorIndexStatus };
   /** 停止建立，保留已经算好的段落。 */
   cancelVectorIndex: { input: { workId: string }; output: VectorIndexStatus };
+  /** 读取脱敏后的图像生成全局设置与档案列表（不含明文 apiKey）。 */
+  getImageGenerationSettings: { input: undefined; output: ImageGenerationSettingsView };
+  /** 校验并保存图像生成设置，自动同步本机已打开会话的生图工具可用状态。 */
+  saveImageGenerationSettings: { input: ImageGenerationSettingsSave; output: ImageGenerationSettingsView };
+  /** 轻量探测单个生图档案连通性或发现本地模型列表（不触发计费生图）。 */
+  testImageProfile: { input: TestImageProfileInput; output: TestImageProfileResult };
+  /** 在手动生图面板发起单次生图，结果写入作品本机暂存区。 */
+  generateImageManual: { input: ManualImageGenerationInput; output: StagedGeneratedImage[] };
+  /** 按 requestId 中止进行中的手动生图请求（ComfyUI 会同步发送 /interrupt）。 */
+  cancelImageGeneration: { input: { requestId: string }; output: boolean };
+  /** 列出指定作品本机暂存区内的手动生图记录（最新在前）。 */
+  listStagedImages: { input: { workId: string }; output: StagedGeneratedImage[] };
+  /** 定位作品本机暂存区内的单张图片文件，供桌面主进程流式读盘预览。 */
+  locateStagedImage: {
+    input: { workId: string; imageId: string };
+    output: { item: StagedGeneratedImage; path: string };
+  };
+  /** 删除作品暂存区中的单张图片及其磁盘文件。 */
+  deleteStagedImage: { input: { workId: string; imageId: string }; output: boolean };
+  /** 清空作品暂存区中尚未归档到资料树的图片，返回删除数量。 */
+  clearUnarchivedStagedImages: { input: { workId: string }; output: number };
+  /** 将暂存区或会话附件中的生成图原子归档到作品资料树，并写入 image_generations 溯源。 */
+  saveGeneratedImage: { input: SaveGeneratedImageInput; output: Entry };
+  /** 设置或清除单会话 Agent 生图开关覆写（null 恢复跟随全局设置）。 */
+  setSessionImageGeneration: { input: { id: string; enabled: boolean | null }; output: void };
 }
 
 export type HostCommand = RpcCommand<HostCommands>;
@@ -271,7 +311,11 @@ export type HostChange =
   /** 会话索引开始、结束读入新的历史文件。 */
   | { kind: 'history-index'; building: boolean }
   /** 向量索引建立的进度，以及建立完成、失败或停止后的状态。 */
-  | { kind: 'vector-index'; status: VectorIndexStatus };
+  | { kind: 'vector-index'; status: VectorIndexStatus }
+  /** 图像生成全局设置与档案列表变化。 */
+  | { kind: 'image-settings'; settings: ImageGenerationSettingsView }
+  /** 指定作品的手动生图暂存区内容变化。 */
+  | { kind: 'staged-images'; workId: string };
 
 export type HostEvent = HostChange & { cursor: number };
 
