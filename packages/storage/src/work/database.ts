@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { receiptSchema } from '../commands.ts';
 import { prepareSchema, type SchemaPlan } from '../schema.ts';
+import { imageGenerationSchema } from './image-generations.ts';
 import { recordSchema } from './records.ts';
 import { relationSchema } from './relations.ts';
 import { searchSchema } from './search.ts';
@@ -94,6 +95,9 @@ export const workSchema: SchemaPlan = {
           updatedAt INTEGER NOT NULL
         ) STRICT;
       `);
+    },
+    database => {
+      database.exec(imageGenerationSchema);
     }
   ]
 };

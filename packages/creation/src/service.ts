@@ -13,6 +13,8 @@ import type {
   Document,
   DraftState,
   Entry,
+  ImageGenerationMetadata,
+  ImageGenerationRecordInput,
   MoveEntryInput,
   RenameEntryInput,
   Revision,
@@ -156,14 +158,28 @@ export class CreationService {
     parentId: string | null;
     entryId: string;
     fileName: string;
+    title?: string;
+    imageGeneration?: ImageGenerationRecordInput;
   }): Entry {
     return this.commit(
       input.workId,
       input.commandId,
-      ['addFile', input.workId, input.parentId, input.fileName],
+      [
+        'addFile',
+        input.workId,
+        input.parentId,
+        input.fileName,
+        ...(input.title !== undefined || input.imageGeneration !== undefined
+          ? [input.title ?? null, input.imageGeneration ?? null]
+          : [])
+      ],
       { kind: 'entry' },
       () => content.insertFileEntry(this.repository.work(input.workId), input)
     );
+  }
+  readImageGeneration(workId: string, entryId: string, trashed = false): ImageGenerationMetadata | null {
+    this.readFileEntry(workId, entryId, trashed);
+    return this.repository.work(workId).getImageGeneration(entryId);
   }
   workFilesDir(workId: string): string {
     if (!this.repository.library.hasWork(workId)) throw new Error('作品不存在');

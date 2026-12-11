@@ -213,6 +213,7 @@ const inputs = {
     )
   }),
   listRevisions: object(documentTarget),
+  getImageGeneration: object({ workId: id, entryId: id, trashed: Type.Optional(Type.Boolean()) }),
   snapshot: object({ workId: parentId }),
   readChanges: object({
     cursor: object({ workId: parentId, sequence: offset, token: parentId }),

@@ -12,6 +12,7 @@ import type {
 import type {
   Document,
   Entry,
+  ImageGenerationMetadata,
   RecordSnapshot,
   RelationSnapshot,
   StoryRelation,
@@ -24,6 +25,7 @@ import type {
 import { readCommandReceipt } from '../commands.ts';
 import { entryFileDir, workFilesDir } from './database.ts';
 import * as entries from './entries.ts';
+import * as imageGenerations from './image-generations.ts';
 import * as records from './records.ts';
 import * as relations from './relations.ts';
 import { searchWork } from './search.ts';
@@ -74,6 +76,12 @@ export class SqliteWorkRepository implements WorkRepository {
   }
   insertEntry(snapshot: Revision['snapshot'], revision: Revision): void {
     entries.insertEntry(this.connect(), snapshot, revision);
+  }
+  insertImageGeneration(metadata: ImageGenerationMetadata): void {
+    imageGenerations.insertImageGeneration(this.connect(), metadata);
+  }
+  getImageGeneration(entryId: string): ImageGenerationMetadata | null {
+    return imageGenerations.getImageGeneration(this.connect(), entryId);
   }
   updateDocument(document: Document, revision: Revision): void {
     entries.updateDocument(this.connect(), document, revision);

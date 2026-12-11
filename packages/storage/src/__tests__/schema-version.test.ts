@@ -81,7 +81,7 @@ it('历史本机库与作品库逐版升级到当前版本时清理退场结构�
   const currentVersion = version(join(dir, 'library.sqlite')) as number;
   const currentWorkVersion = version(file) as number;
   expect(currentVersion).toBeGreaterThanOrEqual(4);
-  expect(currentWorkVersion).toBeGreaterThanOrEqual(2);
+  expect(currentWorkVersion).toBeGreaterThanOrEqual(3);
   const library = join(dir, 'library.sqlite');
   const sessionId = randomUUID();
   setVersion(
@@ -94,7 +94,7 @@ it('历史本机库与作品库逐版升级到当前版本时清理退场结构�
     INSERT INTO session_selections VALUES ('${workId}', '${sessionId}');
     INSERT OR REPLACE INTO workbench_state (id, state) VALUES (1, '{"legacy":true}')`
   );
-  setVersion(file, 'DROP TABLE work_settings; PRAGMA user_version = 1');
+  setVersion(file, 'DROP TABLE image_generations; DROP TABLE work_settings; PRAGMA user_version = 1');
   const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
   expect(app.executeAuthor({ method: 'listWorks', input: {} })).toMatchObject({ ok: true, value: [{ id: workId }] });
   expect(app.executeAuthor({ method: 'readSessionState', input: {} })).toEqual({
@@ -125,6 +125,37 @@ it('历史本机库与作品库逐版升级到当前版本时清理退场结构�
   database.close();
 });
 
+it('v0.2.0（第 2 版）作品库无损升级到第 3 版，补建 image_generations 并保留写作规范与条目', async () => {
+  const dir = await root();
+  const { workId, file } = await withWork(dir);
+  const setup = new CreationApplication(await openCreationStorage({ rootDir: dir }));
+  setup.executeAuthor({
+    method: 'writeWritingGuidelines',
+    input: { commandId: randomUUID(), workId, writingGuidelines: '保持冷峻克制。' }
+  });
+  setup.close();
+  // 模拟 v0.2.0 发布的第 2 版作品库：已有 work_settings，没有 image_generations。
+  setVersion(file, 'DROP TABLE image_generations; PRAGMA user_version = 2');
+
+  const upgraded = new CreationApplication(await openCreationStorage({ rootDir: dir }));
+  expect(upgraded.executeAuthor({ method: 'readWritingGuidelines', input: { workId } })).toEqual({
+    ok: true,
+    value: '保持冷峻克制。'
+  });
+  expect(upgraded.executeAuthor({ method: 'listEntries', input: { workId } })).toMatchObject({
+    ok: true,
+    value: [{ title: '第一章' }]
+  });
+  upgraded.close();
+  expect(version(file)).toBe(3);
+  expect(existsSync(`${file}.v2.bak`)).toBe(true);
+  const database = new Database(file, { readonly: true });
+  expect(database.prepare("SELECT name FROM sqlite_master WHERE name = 'image_generations'").all()).toEqual([
+    { name: 'image_generations' }
+  ]);
+  database.close();
+});
+
 it('没有版本记录的已有库结构一致时认作第 1 版并保留内容；结构不一致时拒绝打开', async () => {
   const dir = await root();
   const { workId, file } = await withWork(dir);
@@ -139,7 +170,7 @@ it('没有版本记录的已有库结构一致时认作第 1 版并保留内容�
       workId TEXT NOT NULL REFERENCES works(id)
     ) STRICT`
   );
-  setVersion(file, 'DROP TABLE work_settings; PRAGMA user_version = 0');
+  setVersion(file, 'DROP TABLE image_generations; DROP TABLE work_settings; PRAGMA user_version = 0');
   const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
   const listed = app.executeAuthor({ method: 'listEntries', input: { workId } });
   expect(listed).toMatchObject({ ok: true, value: [{ title: '第一章' }] });
@@ -147,7 +178,10 @@ it('没有版本记录的已有库结构一致时认作第 1 版并保留内容�
   expect(version(join(dir, 'library.sqlite'))).toBe(currentVersion);
   expect(version(file)).toBe(currentWorkVersion);
 
-  setVersion(file, 'DROP TABLE work_settings; PRAGMA user_version = 0; ALTER TABLE entries ADD COLUMN extra TEXT');
+  setVersion(
+    file,
+    'DROP TABLE image_generations; DROP TABLE work_settings; PRAGMA user_version = 0; ALTER TABLE entries ADD COLUMN extra TEXT'
+  );
   const reopened = new CreationApplication(await openCreationStorage({ rootDir: dir }));
   expect(reopened.executeAuthor({ method: 'listEntries', input: { workId } })).toEqual({
     ok: false,

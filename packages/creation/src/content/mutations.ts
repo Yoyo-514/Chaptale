@@ -9,6 +9,7 @@ import type {
   RenameEntryInput,
   SaveDocumentInput
 } from '../contracts/content.ts';
+import type { ImageGenerationRecordInput } from '../contracts/image-generation.ts';
 import { assertNotTrashed, EntryLocationConflictError, RevisionConflictError } from '../errors.ts';
 import type { WorkRepository } from '../repository.ts';
 import { countDocumentWords } from '../text.ts';
@@ -42,15 +43,22 @@ export function createEntry(work: WorkRepository, input: CreateEntryInput): Entr
 /** 文件已复制到条目目录后登记文件条目；文件条目只在资料区。 */
 export function insertFileEntry(
   work: WorkRepository,
-  input: { parentId: string | null; entryId: string; fileName: string }
+  input: {
+    parentId: string | null;
+    entryId: string;
+    fileName: string;
+    title?: string;
+    imageGeneration?: ImageGenerationRecordInput;
+  }
 ): Entry {
   const now = Date.now();
+  const title = input.title?.trim() || input.fileName;
   const entry: Entry = {
     id: input.entryId,
     parentId: input.parentId,
     section: 'resource',
     kind: 'file',
-    title: input.fileName,
+    title,
     position: work.nextPosition('resource', input.parentId),
     format: null,
     fileName: input.fileName,
@@ -62,6 +70,9 @@ export function insertFileEntry(
   assertEntryParent(work.listEntries(), entry);
   const snapshot = { ...entry, content: null, attributes: null };
   work.insertEntry(snapshot, revisionFor(snapshot, null));
+  if (input.imageGeneration) {
+    work.insertImageGeneration({ entryId: entry.id, ...input.imageGeneration });
+  }
   return entry;
 }
 

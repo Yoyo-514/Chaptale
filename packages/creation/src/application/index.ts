@@ -4,6 +4,7 @@ import { formalVectorTexts, searchVectorTexts, searchWork, type SearchServices }
 import { CreationAgentService } from '../agent/service.ts';
 import { TrashService } from '../content/trash.ts';
 import type {
+  AddGeneratedImageFileInput,
   CreationAgentCommand,
   CreationAgentCommands,
   CreationAgentContext,
@@ -11,11 +12,12 @@ import type {
   CreationAuthorCommands,
   CreationCommands,
   CreationResult,
+  Entry,
   SearchWorkInput,
   WorkSearchPage
 } from '../contracts/index.ts';
 import { DraftConflictError, EntryLocationConflictError, RevisionConflictError } from '../errors.ts';
-import { addFiles, locateFile, prepareWorkFiles } from '../files/entry-files.ts';
+import { addFiles, addGeneratedImageFile, locateFile, prepareWorkFiles } from '../files/entry-files.ts';
 import { exportFiles, fileCommandValidator, importFiles, prepareImport, type FileCommand } from '../files/exchange.ts';
 import { WorkPackageService } from '../library/work-package.ts';
 import { WorkTrashService } from '../library/work-trash.ts';
@@ -54,6 +56,15 @@ export class CreationApplication {
   /** 供宿主列出备份历史时定位作品目录；纯查询，不创建目录。 */
   workFilesDir(workId: string): string {
     return this.service.workFilesDir(workId);
+  }
+
+  /** 供宿主归档生图文件：直接复制本机已落盘图片并原子写入 entries 与 image_generations。 */
+  async addGeneratedImageFile(input: AddGeneratedImageFileInput): Promise<CreationResult<Entry>> {
+    try {
+      return { ok: true, value: await addGeneratedImageFile(this.service, input) };
+    } catch (error) {
+      return creationFailure(error);
+    }
   }
 
   constructor(repository: CreationRepository) {
@@ -286,6 +297,8 @@ export class CreationApplication {
         return searchText(this.search.repository.work(command.input.workId), command.input);
       case 'listRevisions':
         return this.service.listRevisions(command.input.workId, command.input.documentId);
+      case 'getImageGeneration':
+        return this.service.readImageGeneration(command.input.workId, command.input.entryId, command.input.trashed);
       case 'snapshot':
         return this.service.snapshot(command.input.workId);
       case 'readChanges':

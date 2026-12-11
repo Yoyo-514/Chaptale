@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import type { Document, Entry, TrashBatch } from '@chaptale/creation/contracts';
 
 import { entryColumns, readSnapshot } from './entries.ts';
+import { deletePurgedImageGenerations } from './image-generations.ts';
 import * as records from './records.ts';
 import * as relations from './relations.ts';
 import { indexDocument, unindexDocument } from './search.ts';
@@ -135,6 +136,7 @@ export function purgeBatch(database: Database.Database, batchId: string): Entry[
   database.prepare('INSERT INTO temp.purge_ids SELECT entryId FROM trash WHERE batchId = ?').run(batchId);
   database.prepare('DELETE FROM trash WHERE batchId = ?').run(batchId);
   database.prepare('DELETE FROM resource_attributes WHERE entryId IN (SELECT id FROM temp.purge_ids)').run();
+  deletePurgedImageGenerations(database);
   database.prepare('DELETE FROM entries WHERE id IN (SELECT id FROM temp.purge_ids)').run();
   database.prepare('DELETE FROM temp.purge_ids').run();
   return purged;

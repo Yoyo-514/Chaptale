@@ -10,6 +10,7 @@ import type {
   DraftState,
   Entry,
   EntrySnapshot,
+  ImageGenerationMetadata,
   ReplaceTextReport,
   UndoReplaceTextReport,
   RecoveryDraft,
@@ -181,6 +182,8 @@ export interface WorkRepository {
   listEntries(): Entry[];
   nextPosition(section: Entry['section'], parentId: string | null): number;
   insertEntry(snapshot: Revision['snapshot'], revision: Revision): void;
+  insertImageGeneration(metadata: ImageGenerationMetadata): void;
+  getImageGeneration(entryId: string): ImageGenerationMetadata | null;
   updateDocument(document: Document, revision: Revision): void;
   /** 目录与文件条目改名。 */
   updateTitle(snapshot: Revision['snapshot'], revision: Revision): void;

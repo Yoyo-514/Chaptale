@@ -24,6 +24,7 @@ import type {
   Work,
   WriteWritingGuidelinesInput
 } from './content.ts';
+import type { ImageGenerationMetadata } from './image-generation.ts';
 import type {
   CreateRecordInput,
   MoveRecordInput,
@@ -38,6 +39,7 @@ import type { PendingChange, ReviewCommands } from './review.ts';
 
 export type * from './content.ts';
 export { isImageFile } from './content.ts';
+export type * from './image-generation.ts';
 export type * from './review.ts';
 export type * from './records.ts';
 export { chapterOrder, groupByPlacement, groupRecords } from './records.ts';
@@ -338,6 +340,11 @@ export interface CreationAuthorCommands extends CreationReadCommands, ReviewComm
   undoReplaceText: { input: UndoReplaceTextInput; output: CreationResult<UndoReplaceTextReport> };
   /** 文稿的正文版本，最新在前。 */
   listRevisions: { input: { workId: string; documentId: string }; output: CreationResult<RevisionSummary[]> };
+  /** 查询资料区图片文件条目的生成溯源；普通导入文件返回 null。 */
+  getImageGeneration: {
+    input: { workId: string; entryId: string; trashed?: boolean };
+    output: CreationResult<ImageGenerationMetadata | null>;
+  };
   snapshot: { input: { workId: string | null }; output: CreationResult<CreationSnapshot> };
   readChanges: { input: { cursor: CreationCursor; limit: number }; output: CreationResult<CreationChanges> };
 }
