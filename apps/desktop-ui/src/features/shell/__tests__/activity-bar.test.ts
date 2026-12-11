@@ -29,9 +29,13 @@ describe('ActivityBar', () => {
     expect(images.attributes('aria-pressed')).toBe('false');
   });
 
-  it('活动栏切换协作栏，选中状态随实际布局变化', async () => {
+  it('活动栏底部依次放置会话与设置入口，切换协作栏随实际布局变化', async () => {
     const wrapper = mount(ActivityBar);
     const navigation = useWorkbenchStore();
+    const secondaryLabels = wrapper
+      .findAll('.activity-bar-secondary button')
+      .map(item => item.attributes('aria-label'));
+    expect(secondaryLabels).toEqual(['会话', '打开设置']);
     const button = wrapper.get('button[aria-label="会话"]');
     await button.trigger('click');
     expect(navigation.auxiliaryOpen).toBe(true);

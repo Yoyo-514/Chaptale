@@ -56,6 +56,8 @@ const navigation = useWorkbenchStore();
           <span class="i-mingcute-pic-line activity-icon" aria-hidden="true" />
         </AppButton>
       </AppTooltip>
+    </nav>
+    <div class="activity-bar-secondary">
       <AppTooltip text="会话" side="right" :side-offset="8">
         <AppButton
           class="activity-button"
@@ -70,8 +72,6 @@ const navigation = useWorkbenchStore();
           <span class="i-mingcute-chat-3-line activity-icon" aria-hidden="true" />
         </AppButton>
       </AppTooltip>
-    </nav>
-    <div class="activity-bar-secondary">
       <AppTooltip text="设置" side="right" :side-offset="8">
         <AppButton
           class="activity-button"
@@ -111,16 +111,6 @@ const navigation = useWorkbenchStore();
 }
 .activity-bar .activity-button[aria-pressed='true'] {
   color: var(--primary-solid);
-}
-.activity-bar .activity-button[aria-pressed='true']::before {
-  content: '';
-  position: absolute;
-  left: -4px;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--primary-solid);
 }
 .activity-icon {
   width: 22px;
