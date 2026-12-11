@@ -14,15 +14,15 @@ allowBuilds:
   protobufjs: true
 
 catalog:
-  '@capacitor/android': ^9.1.1
+  '@capacitor/android': ^9.2.0
   '@capacitor/app': ^9.0.2
-  '@capacitor/cli': ^9.1.1
-  '@capacitor/core': ^9.1.1
+  '@capacitor/cli': ^9.2.0
+  '@capacitor/core': ^9.2.0
   '@capacitor/keyboard': ^9.0.0
-  '@earendil-works/pi-agent-core': ^1.9.1
-  '@earendil-works/pi-ai': ^1.9.1
-  '@earendil-works/pi-coding-agent': ^1.9.1
-  '@earendil-works/pi-mcp': ^1.9.1
+  '@earendil-works/pi-agent-core': ^1.10.0
+  '@earendil-works/pi-ai': ^1.10.0
+  '@earendil-works/pi-coding-agent': ^1.10.0
+  '@earendil-works/pi-mcp': ^1.10.0
   '@codemirror/commands': 6.11.2
   '@codemirror/lang-markdown': 6.5.3
   '@codemirror/language': 6.13.1
