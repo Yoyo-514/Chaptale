@@ -2,7 +2,11 @@ import type { Static } from 'typebox';
 
 import type { AppRelease } from './help';
 import type { ScheduledBackupSettings } from './scheduled-backup';
-import type { ChaptaleThemeSchema, UpdateChaptaleSettingsPayloadSchema } from './schemas/settings';
+import type {
+  ChaptaleThemeSchema,
+  EditorWordCountModeSchema,
+  UpdateChaptaleSettingsPayloadSchema
+} from './schemas/settings';
 
 /** 界面主题；每个取值对应样式表里的一套语义色。 */
 export type ChaptaleTheme = Static<typeof ChaptaleThemeSchema>;
@@ -25,9 +29,19 @@ export function isChaptaleTheme(value: unknown): value is ChaptaleTheme {
   return typeof value === 'string' && Object.hasOwn(THEME_VALUES, value);
 }
 
+/** 编辑器字数统计口径。 */
+export type EditorWordCountMode = Static<typeof EditorWordCountModeSchema>;
+
+const WORD_COUNT_MODE_VALUES: Record<EditorWordCountMode, true> = { words: true, characters: true };
+
+/** 校验落盘或外部传入的字数统计口径。 */
+export function isEditorWordCountMode(value: unknown): value is EditorWordCountMode {
+  return typeof value === 'string' && Object.hasOwn(WORD_COUNT_MODE_VALUES, value);
+}
+
 export type ChaptaleSettings = {
   version: 1;
-  editor?: { autoSave: boolean };
+  editor?: { autoSave: boolean; wordCountMode?: EditorWordCountMode };
   /** 界面主题；缺省由主进程补齐，Renderer 拿到的一定是确定值。 */
   theme: ChaptaleTheme;
   /** 作品与会话历史所在的数据目录；未选择时为空，由启动流程询问作者。 */

@@ -44,7 +44,7 @@ describe('设置初始化与更新', () => {
       expect(JSON.parse(await readFile(service.settingsPath, 'utf8')), `第 ${index + 1} 次冷启动`).toEqual({
         version: 1,
         theme: 'light',
-        editor: { autoSave: true },
+        editor: { autoSave: true, wordCountMode: 'words' },
         checkUpdatesOnStartup: false
       });
     }

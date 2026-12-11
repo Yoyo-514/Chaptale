@@ -43,7 +43,10 @@ export class SettingsService {
       const current = await this.readSettingsUnsafe();
       const next: ChaptaleSettings = {
         ...current,
-        editor: { autoSave: payload.editor?.autoSave ?? current.editor?.autoSave ?? false },
+        editor: {
+          autoSave: payload.editor?.autoSave ?? current.editor?.autoSave ?? false,
+          wordCountMode: payload.editor?.wordCountMode ?? current.editor?.wordCountMode ?? 'words'
+        },
         theme: payload.theme ?? current.theme,
         checkUpdatesOnStartup: payload.checkUpdatesOnStartup ?? current.checkUpdatesOnStartup
       };

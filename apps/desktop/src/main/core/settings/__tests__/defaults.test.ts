@@ -21,7 +21,7 @@ describe('settings defaults', () => {
   it('丢弃旧版本留下的字段，只保留当前设置', () => {
     expect(partial({ workspace: { path: 'E:/Stories' }, backup: { auto: false }, theme: 'warm' })).toEqual({
       version: 1,
-      editor: { autoSave: false },
+      editor: { autoSave: false, wordCountMode: 'words' },
       theme: 'warm',
       checkUpdatesOnStartup: true
     });
@@ -33,6 +33,17 @@ describe('settings defaults', () => {
     expect(
       mergeSettings({ editor: { autoSave: 'true' } } as unknown as Partial<ChaptaleSettings>).editor?.autoSave
     ).toBe(false);
+  });
+
+  it('字数口径只接受已声明取值，缺失或异常值回落默认', () => {
+    expect(mergeSettings(undefined).editor?.wordCountMode).toBe('words');
+    expect(mergeSettings({ editor: { autoSave: false, wordCountMode: 'characters' } }).editor?.wordCountMode).toBe(
+      'characters'
+    );
+    expect(
+      mergeSettings({ editor: { autoSave: false, wordCountMode: 'invalid' } } as unknown as Partial<ChaptaleSettings>)
+        .editor?.wordCountMode
+    ).toBe('words');
   });
 
   it('认不出的主题回落默认，而不是原样透传', () => {

@@ -24,7 +24,7 @@ describe('SettingsService', () => {
     expect(state.paths).toEqual({ rootDir, settingsPath: service.settingsPath });
     expect(JSON.parse(await readFile(service.settingsPath, 'utf8'))).toEqual({
       version: 1,
-      editor: { autoSave: false },
+      editor: { autoSave: false, wordCountMode: 'words' },
       theme: 'dark',
       checkUpdatesOnStartup: true
     });
@@ -41,14 +41,14 @@ describe('SettingsService', () => {
 
   it('部分更新只改提交的分组', async () => {
     const service = new SettingsService({ rootDir });
-    await service.update({ theme: 'warm', editor: { autoSave: true } });
+    await service.update({ theme: 'warm', editor: { autoSave: true, wordCountMode: 'characters' } });
 
     const state = await service.update({ theme: 'light' });
 
     expect(state.settings).toEqual({
       version: 1,
       theme: 'light',
-      editor: { autoSave: true },
+      editor: { autoSave: true, wordCountMode: 'characters' },
       checkUpdatesOnStartup: true
     });
   });
