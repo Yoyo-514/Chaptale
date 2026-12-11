@@ -248,10 +248,10 @@ it('导入 v0.2.0（格式 3、第 2 版库）旧作品包时自动升至第 3 �
   const packagePath = join(rootDir, 'v020.chaptale');
   value(await app().execute({ method: 'exportWorkPackage', input: { workId: work.id, path: packagePath } }));
   await toPlainPackage(packagePath);
-  // 降回 v0.2.0 的第 2 版结构（无 image_generations 表）。
+  // 降回 v0.2.0 的第 2 版结构（无 image_generations 表与 charCount 列）。
   const legacyDb = new Database(packagePath);
   try {
-    legacyDb.exec('DROP TABLE image_generations; PRAGMA user_version = 2');
+    legacyDb.exec('DROP TABLE image_generations; ALTER TABLE entries DROP COLUMN charCount; PRAGMA user_version = 2');
   } finally {
     legacyDb.close();
   }

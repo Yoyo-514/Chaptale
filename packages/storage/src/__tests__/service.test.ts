@@ -86,7 +86,8 @@ describe('作品服务', () => {
       title: '破晓',
       format: 'markdown',
       content: '天亮了。\r\n\r\n雨停了。',
-      wordCount: 6,
+      wordCount: 8,
+      charCount: 8,
       revisionId: saved.revisionId
     });
     expect(service.readRevision(work.id, document.revisionId)).toMatchObject({
@@ -519,7 +520,7 @@ describe('作品服务', () => {
     expect(service.listEntries(work.id)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: folder.id, kind: 'directory', parentId: null }),
-        expect.objectContaining({ id: document.id, title: '雨夜', parentId: folder.id, wordCount: 4 })
+        expect.objectContaining({ id: document.id, title: '雨夜', parentId: folder.id, wordCount: 6, charCount: 6 })
       ])
     );
     expect(service.readDocument(work.id, document.id)).toMatchObject({

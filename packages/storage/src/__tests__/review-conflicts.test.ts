@@ -56,7 +56,8 @@ it('重叠改动保留双方，作者解决冲突产生新候选，迟到接受�
     })
   );
   expect(updated.version).not.toBe(view.change.version);
-  expect((updated.candidate as EntrySnapshot).wordCount).toBe(10);
+  expect((updated.candidate as EntrySnapshot).wordCount).toBe(12);
+  expect((updated.candidate as EntrySnapshot).charCount).toBe(12);
   expect(
     app.executeAuthor({
       method: 'decideReview',

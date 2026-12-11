@@ -8,6 +8,7 @@ import type {
   Revision,
   RevisionSummary
 } from '@chaptale/creation/contracts';
+import { countDocumentStats } from '@chaptale/creation/text';
 
 import { indexDocument } from './search.ts';
 
@@ -21,6 +22,7 @@ const columns = [
   'format',
   'fileName',
   'wordCount',
+  'charCount',
   'revisionId',
   'createdAt',
   'updatedAt'
@@ -101,8 +103,8 @@ function writeAttributes(database: Database.Database, entryId: string, attribute
 export function insertEntry(database: Database.Database, snapshot: Revision['snapshot'], revision: Revision): void {
   database
     .prepare(`
-    INSERT INTO entries (id, parentId, section, kind, title, position, format, fileName, content, wordCount, revisionId, createdAt, updatedAt)
-    VALUES (@id, @parentId, @section, @kind, @title, @position, @format, @fileName, @content, @wordCount, @revisionId, @createdAt, @updatedAt)
+    INSERT INTO entries (id, parentId, section, kind, title, position, format, fileName, content, wordCount, charCount, revisionId, createdAt, updatedAt)
+    VALUES (@id, @parentId, @section, @kind, @title, @position, @format, @fileName, @content, @wordCount, @charCount, @revisionId, @createdAt, @updatedAt)
   `)
     .run(snapshot);
   writeAttributes(database, snapshot.id, snapshot.attributes);
@@ -112,7 +114,7 @@ export function insertEntry(database: Database.Database, snapshot: Revision['sna
 export function updateDocument(database: Database.Database, document: Document, revision: Revision): void {
   database
     .prepare(`
-    UPDATE entries SET title = @title, format = @format, content = @content, wordCount = @wordCount,
+    UPDATE entries SET title = @title, format = @format, content = @content, wordCount = @wordCount, charCount = @charCount,
       revisionId = @revisionId, updatedAt = @updatedAt WHERE id = @id
   `)
     .run(document);
@@ -154,17 +156,33 @@ export function getRevision(database: Database.Database, id: string): Revision |
   return { ...row, snapshot: JSON.parse(row.snapshot) as Revision['snapshot'] };
 }
 export function listRevisions(database: Database.Database, entryId: string): RevisionSummary[] {
-  return database
+  const rows = database
     .prepare(
-      `SELECT id, source, wordCount, createdAt FROM (
+      `SELECT id, source, format, content, createdAt FROM (
         SELECT id, source, createdAt, rowid AS seq,
-          snapshot ->> '$.wordCount' AS wordCount,
+          snapshot ->> '$.format' AS format,
           snapshot ->> '$.content' AS content,
           LAG(snapshot ->> '$.content') OVER (ORDER BY createdAt, rowid) AS previous
         FROM revisions WHERE entryId = ?
       ) WHERE previous IS NULL OR content IS NOT previous ORDER BY createdAt DESC, seq DESC`
     )
-    .all(entryId) as RevisionSummary[];
+    .all(entryId) as {
+    id: string;
+    source: Revision['source'];
+    format: 'txt' | 'markdown' | null;
+    content: string | null;
+    createdAt: number;
+  }[];
+  return rows.map(({ id, source, format, content, createdAt }) => {
+    const stats = content === null ? null : countDocumentStats(content, format);
+    return {
+      id,
+      source,
+      wordCount: stats?.words ?? 0,
+      charCount: stats?.characters ?? 0,
+      createdAt
+    };
+  });
 }
 export function getRevisionEntryId(database: Database.Database, id: string): string | undefined {
   const row = database.prepare('SELECT entryId FROM revisions WHERE id = ?').get(id) as { entryId: string } | undefined;

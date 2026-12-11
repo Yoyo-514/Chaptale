@@ -2,6 +2,8 @@ import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
+import { countDocumentStats } from '@chaptale/creation/text';
+
 import { receiptSchema } from '../commands.ts';
 import { prepareSchema, type SchemaPlan } from '../schema.ts';
 import { imageGenerationSchema } from './image-generations.ts';
@@ -98,6 +100,19 @@ export const workSchema: SchemaPlan = {
     },
     database => {
       database.exec(imageGenerationSchema);
+    },
+    database => {
+      database.exec('ALTER TABLE entries ADD COLUMN charCount INTEGER NOT NULL DEFAULT 0;');
+      const rows = database.prepare("SELECT id, format, content FROM entries WHERE kind = 'document'").all() as {
+        id: string;
+        format: 'txt' | 'markdown' | null;
+        content: string | null;
+      }[];
+      const update = database.prepare('UPDATE entries SET wordCount = ?, charCount = ? WHERE id = ?');
+      for (const row of rows) {
+        const stats = countDocumentStats(row.content ?? '', row.format ?? 'txt');
+        update.run(stats.words, stats.characters, row.id);
+      }
     }
   ]
 };

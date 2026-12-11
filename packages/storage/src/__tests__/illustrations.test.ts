@@ -14,7 +14,7 @@ it('插图只认独占一行的 entry 引用，行尾 \\r 保留在原文中', (
   expect(parseIllustration('看见 ![城门](entry:img-1)')).toBeNull();
   expect(parseIllustration('![城门](img.png)')).toBeNull();
   expect(formatIllustration({ caption: '', entryId: 'a' })).toBe('![](entry:a)');
-  expect(countDocumentWords('雨停了。\n![城门 夜景](entry:a)')).toBe(3);
+  expect(countDocumentWords('雨停了。\n![城门 夜景](entry:a)')).toBe(4);
   const content = '![城门](entry:a)\r\n文字 ![x](entry:b)\n![雪](entry:c)';
   expect([...illustrationIds(content)]).toEqual(['a', 'c']);
   expect(toIllustrationPlaceholders(content)).toBe('[插图：城门 entry:a]\r\n文字 ![x](entry:b)\n[插图：雪 entry:c]');

@@ -94,7 +94,10 @@ it('历史本机库与作品库逐版升级到当前版本时清理退场结构�
     INSERT INTO session_selections VALUES ('${workId}', '${sessionId}');
     INSERT OR REPLACE INTO workbench_state (id, state) VALUES (1, '{"legacy":true}')`
   );
-  setVersion(file, 'DROP TABLE image_generations; DROP TABLE work_settings; PRAGMA user_version = 1');
+  setVersion(
+    file,
+    'DROP TABLE image_generations; DROP TABLE work_settings; ALTER TABLE entries DROP COLUMN charCount; PRAGMA user_version = 1'
+  );
   const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
   expect(app.executeAuthor({ method: 'listWorks', input: {} })).toMatchObject({ ok: true, value: [{ id: workId }] });
   expect(app.executeAuthor({ method: 'readSessionState', input: {} })).toEqual({
@@ -125,7 +128,7 @@ it('历史本机库与作品库逐版升级到当前版本时清理退场结构�
   database.close();
 });
 
-it('v0.2.0（第 2 版）作品库无损升级到第 3 版，补建 image_generations 并保留写作规范与条目', async () => {
+it('v0.2.0（第 2 版）作品库无损升级到当前版本，补建 image_generations、charCount 并重算字数', async () => {
   const dir = await root();
   const { workId, file } = await withWork(dir);
   const setup = new CreationApplication(await openCreationStorage({ rootDir: dir }));
@@ -133,9 +136,26 @@ it('v0.2.0（第 2 版）作品库无损升级到第 3 版，补建 image_genera
     method: 'writeWritingGuidelines',
     input: { commandId: randomUUID(), workId, writingGuidelines: '保持冷峻克制。' }
   });
+  const md = setup.executeAuthor({
+    method: 'createEntry',
+    input: {
+      commandId: randomUUID(),
+      workId,
+      parentId: null,
+      section: 'manuscript',
+      kind: 'document',
+      title: '第二章',
+      format: 'markdown',
+      content: '## 雨夜\n“林深，2026年了。”Alice说。[见注](https://a.com)'
+    }
+  });
+  if (!md.ok) throw new Error(md.error.message);
   setup.close();
-  // 模拟 v0.2.0 发布的第 2 版作品库：已有 work_settings，没有 image_generations。
-  setVersion(file, 'DROP TABLE image_generations; PRAGMA user_version = 2');
+  // 模拟 v0.2.0 发布的第 2 版作品库：已有 work_settings，没有 image_generations 与 charCount，且存着旧口径字数。
+  setVersion(
+    file,
+    'DROP TABLE image_generations; ALTER TABLE entries DROP COLUMN charCount; UPDATE entries SET wordCount = 1; PRAGMA user_version = 2'
+  );
 
   const upgraded = new CreationApplication(await openCreationStorage({ rootDir: dir }));
   expect(upgraded.executeAuthor({ method: 'readWritingGuidelines', input: { workId } })).toEqual({
@@ -144,10 +164,18 @@ it('v0.2.0（第 2 版）作品库无损升级到第 3 版，补建 image_genera
   });
   expect(upgraded.executeAuthor({ method: 'listEntries', input: { workId } })).toMatchObject({
     ok: true,
-    value: [{ title: '第一章' }]
+    value: [
+      { title: '第一章', wordCount: 6, charCount: 6 },
+      { title: '第二章', wordCount: 16, charCount: 23 }
+    ]
   });
+  const revisions = upgraded.executeAuthor({
+    method: 'listRevisions',
+    input: { workId, documentId: md.value.id }
+  });
+  expect(revisions).toMatchObject({ ok: true, value: [{ wordCount: 16, charCount: 23 }] });
   upgraded.close();
-  expect(version(file)).toBe(3);
+  expect(version(file)).toBe(4);
   expect(existsSync(`${file}.v2.bak`)).toBe(true);
   const database = new Database(file, { readonly: true });
   expect(database.prepare("SELECT name FROM sqlite_master WHERE name = 'image_generations'").all()).toEqual([
@@ -170,7 +198,10 @@ it('没有版本记录的已有库结构一致时认作第 1 版并保留内容�
       workId TEXT NOT NULL REFERENCES works(id)
     ) STRICT`
   );
-  setVersion(file, 'DROP TABLE image_generations; DROP TABLE work_settings; PRAGMA user_version = 0');
+  setVersion(
+    file,
+    'DROP TABLE image_generations; DROP TABLE work_settings; ALTER TABLE entries DROP COLUMN charCount; PRAGMA user_version = 0'
+  );
   const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
   const listed = app.executeAuthor({ method: 'listEntries', input: { workId } });
   expect(listed).toMatchObject({ ok: true, value: [{ title: '第一章' }] });
@@ -180,7 +211,7 @@ it('没有版本记录的已有库结构一致时认作第 1 版并保留内容�
 
   setVersion(
     file,
-    'DROP TABLE image_generations; DROP TABLE work_settings; PRAGMA user_version = 0; ALTER TABLE entries ADD COLUMN extra TEXT'
+    'DROP TABLE image_generations; DROP TABLE work_settings; ALTER TABLE entries DROP COLUMN charCount; PRAGMA user_version = 0; ALTER TABLE entries ADD COLUMN extra TEXT'
   );
   const reopened = new CreationApplication(await openCreationStorage({ rootDir: dir }));
   expect(reopened.executeAuthor({ method: 'listEntries', input: { workId } })).toEqual({
