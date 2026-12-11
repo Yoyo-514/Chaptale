@@ -9,7 +9,15 @@ import { AppAlertDialog } from '@/components/AppDialog';
 import { AppDropdownMenu, AppDropdownMenuItem } from '@/components/AppDropdownMenu';
 import { AppTooltip } from '@/components/AppTooltip';
 import { canChooseOpener, FilePreview, readFileBlob, runFileAction, useCreationStore } from '@/features/creation';
-import { useEditorStore, useHistoryStore, useReviewStore } from '@/features/editor';
+import {
+  buildLiveTabCounts,
+  computeDirectoryTotals,
+  effectiveDocumentCount,
+  formatWordCount,
+  useEditorStore,
+  useHistoryStore,
+  useReviewStore
+} from '@/features/editor';
 import { useNotificationStore } from '@/features/notifications';
 import { useWorkbenchStore } from '@/features/workbench';
 import { copyImageBlobToClipboard } from '@/utils/clipboard-image';
@@ -33,6 +41,15 @@ const target = ref<Entry>();
 const preview = ref<Entry | null>(null);
 const tree = computed(() => creation.view![creation.view!.section]);
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+const liveTabCounts = computed(() => buildLiveTabCounts(editor.tabs, editor.wordCountMode));
+const directoryTotals = computed(() => computeDirectoryTotals(creation.entries, editor.wordCountMode, editor.tabs));
+function documentCountText(entry: Entry): string {
+  return `${formatWordCount(effectiveDocumentCount(entry, editor.wordCountMode, liveTabCounts.value))} 字`;
+}
+function directoryCountText(entryId: string): string | null {
+  const total = directoryTotals.value.get(entryId);
+  return total === undefined ? null : `${formatWordCount(total)} 字`;
+}
 const rows = computed(() =>
   buildRows({
     entries: creation.entries,
@@ -398,10 +415,14 @@ const treeDrop = useTreeDrop({
               ><span v-if="mark === 'new'" class="entry-meta">待接受</span
               ><span v-else-if="mark === 'deleting'" class="entry-meta entry-deleting">待接受删除</span
               ><span v-else-if="entry.kind === 'document'" class="entry-meta" :title="date.format(entry.updatedAt)"
-                >{{ entry.wordCount }} 字
+                >{{ documentCountText(entry) }}
                 <time :datetime="new Date(entry.updatedAt).toISOString()">{{
                   date.format(entry.updatedAt)
                 }}</time></span
+              ><span
+                v-else-if="entry.kind === 'directory' && directoryCountText(entry.id) !== null"
+                class="entry-meta"
+                >{{ directoryCountText(entry.id) }}</span
               ><span v-else-if="entry.kind === 'file'" class="entry-meta"
                 >{{ fileType(entry) }}
                 <time :datetime="new Date(entry.updatedAt).toISOString()">{{

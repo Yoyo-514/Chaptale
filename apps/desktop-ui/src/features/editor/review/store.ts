@@ -127,6 +127,7 @@ export const useReviewStore = defineStore('review', () => {
   const batchErrors = ref<Record<string, string>>({});
   const batchBusy = ref<Record<string, boolean>>({});
   const activeTab = computed(() => tabs.value.find(tab => tab.key === activeId.value) ?? null);
+  const editVersion = ref(0);
   const states = new Map<string, EditorState>();
   const ownCommands = new Set<string>();
   const loads = new Map<string, Promise<void>>();
@@ -191,6 +192,7 @@ export const useReviewStore = defineStore('review', () => {
         }
         if (review) states.set(key, createReviewState(review));
         else states.delete(key);
+        editVersion.value += 1;
         patch(key, {
           review,
           records,
@@ -253,6 +255,7 @@ export const useReviewStore = defineStore('review', () => {
   /** 关闭当前标签时切到相邻的审阅标签，没有则交还文稿标签。 */
   function remove(key: string) {
     states.delete(key);
+    editVersion.value += 1;
     const index = tabs.value.findIndex(tab => tab.key === key);
     tabs.value = tabs.value.filter(tab => tab.key !== key);
     if (activeId.value === key) activeId.value = (tabs.value[index] ?? tabs.value[index - 1])?.key ?? '';
@@ -311,6 +314,7 @@ export const useReviewStore = defineStore('review', () => {
   }
   function updateState(key: string, state: EditorState) {
     states.set(key, state);
+    editVersion.value += 1;
     const tab = find(key);
     if (!tab?.review) return;
     const dirty = state.doc.toString() !== (tab.review.candidate.content ?? '').replaceAll(/\r\n?/g, '\n');
@@ -522,6 +526,7 @@ export const useReviewStore = defineStore('review', () => {
     () => creation.workId,
     () => {
       states.clear();
+      editVersion.value += 1;
       tabs.value = [];
       activeId.value = '';
     }
@@ -542,6 +547,7 @@ export const useReviewStore = defineStore('review', () => {
     tabs,
     activeId,
     activeTab,
+    editVersion,
     viewingSessionId,
     summaries,
     batchErrors,

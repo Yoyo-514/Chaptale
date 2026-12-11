@@ -6,16 +6,21 @@ import { EditorState } from '@codemirror/state';
 import { drawSelection, EditorView, lineNumbers } from '@codemirror/view';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import { pickWordCount } from '@chaptale/creation/text';
+
 import { AppButton } from '@/components/AppButton';
 import { AppListItem } from '@/components/AppListItem';
 import { AppNotice } from '@/components/AppNotice';
 import { AppScrollArea } from '@/components/AppScrollArea';
 
 import { diffOptions, diffPhrases, diffTheme, theme, writingHighlight } from '../codemirror/theme';
+import { useEditorStore } from '../store';
+import { formatWordCount } from '../word-count';
 import { type HistoryTab, useHistoryStore } from './store';
 
 const props = defineProps<{ tab: HistoryTab }>();
 const history = useHistoryStore();
+const editor = useEditorStore();
 const time = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' });
 const sources = { author: '作者保存', agent: 'Agent 修改', review: '接受修改' } as const;
 const selected = computed(() => props.tab.revisions.find(item => item.id === props.tab.selectedId) ?? null);
@@ -67,7 +72,7 @@ onBeforeUnmount(() => view?.destroy());
           v-for="(revision, index) in tab.revisions"
           :key="revision.id"
           :title="time.format(revision.createdAt)"
-          :description="`${index ? sources[revision.source] : '当前版本'} · ${revision.wordCount} 字`"
+          :description="`${index ? sources[revision.source] : '当前版本'} · ${formatWordCount(pickWordCount(revision, editor.wordCountMode))} 字`"
           :selected="revision.id === tab.selectedId"
           @click="history.selectRevision(tab.documentId, revision.id)"
         />

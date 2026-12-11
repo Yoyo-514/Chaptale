@@ -1,11 +1,15 @@
+import { EditorState } from '@codemirror/state';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import type { Entry } from '@chaptale/creation/contracts';
+import { countDocumentStats } from '@chaptale/creation/text';
 import type { ScheduledBackupState } from '@chaptale/desktop/bridge';
 
 import { useCloudSyncStore, useScheduledBackupStore } from '@/features/cloud-sync';
 import { useCreationStore } from '@/features/creation';
+import { useEditorStore, useReadingStore, useReviewStore } from '@/features/editor';
 import { useNotificationStore } from '@/features/notifications';
 import { useSettingsStore } from '@/features/settings';
 
@@ -15,6 +19,7 @@ const connectedAt = '2026-11-21T01:43:00Z';
 const backupWork = vi.fn().mockResolvedValue({ ok: true, uploads: [{ provider: 'onedrive', result: { ok: true } }] });
 const backupNow = vi.fn();
 const pickBackup = vi.fn();
+const updateSettings = vi.fn();
 let wrapper: VueWrapper;
 
 function backupState(patch: Partial<ScheduledBackupState> = {}): ScheduledBackupState {
@@ -29,11 +34,49 @@ function backupState(patch: Partial<ScheduledBackupState> = {}): ScheduledBackup
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  updateSettings.mockReset();
+  updateSettings.mockImplementation(async (patch: { editor?: { wordCountMode?: 'words' | 'characters' } }) => {
+    const store = useSettingsStore();
+    const next = {
+      settings: {
+        version: 1 as const,
+        theme: store.state?.settings.theme ?? ('light' as const),
+        checkUpdatesOnStartup: false,
+        editor: {
+          autoSave: store.state?.settings.editor?.autoSave ?? false,
+          wordCountMode:
+            patch.editor?.wordCountMode ?? store.state?.settings.editor?.wordCountMode ?? ('words' as const)
+        }
+      },
+      paths: { rootDir: 'root', settingsPath: 'settings.json' }
+    };
+    return next;
+  });
   window.chaptaleDesktop = {
-    settings: { getState: async () => ({ settings: { theme: 'light', editor: { autoSave: false } } }) },
+    settings: {
+      getState: async () => ({
+        settings: {
+          version: 1,
+          theme: 'light',
+          checkUpdatesOnStartup: false,
+          editor: { autoSave: false, wordCountMode: 'words' }
+        },
+        paths: { rootDir: 'root', settingsPath: 'settings.json' }
+      }),
+      update: updateSettings
+    },
     cloudSync: { backupWork },
     scheduledBackup: { backupNow, pickBackup }
   } as unknown as NonNullable<typeof window.chaptaleDesktop>;
+  useSettingsStore().state = {
+    settings: {
+      version: 1,
+      theme: 'light',
+      checkUpdatesOnStartup: false,
+      editor: { autoSave: false, wordCountMode: 'words' }
+    },
+    paths: { rootDir: 'root', settingsPath: 'settings.json' }
+  };
   useCloudSyncStore().state = { accounts: [], authorizing: null, availability: [] };
   useScheduledBackupStore().state = backupState({ settings: { enabled: false, directory: null, intervalMinutes: 30 } });
   useCreationStore().connected = true;
@@ -138,4 +181,205 @@ it('没有打开作品时，上传当前作品的菜单项不可用', async () =
 
   expect(upload.textContent?.trim()).toBe('上传当前作品到 Dropbox');
   expect(upload.getAttribute('aria-disabled')).toBe('true');
+});
+
+function sampleEntry(fields: Partial<Entry> & Pick<Entry, 'id'>): Entry {
+  return {
+    parentId: null,
+    section: 'manuscript',
+    kind: 'document',
+    title: fields.id,
+    position: 0,
+    format: 'markdown',
+    fileName: null,
+    wordCount: 0,
+    charCount: 0,
+    revisionId: 'rev-1',
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    ...fields
+  };
+}
+
+async function setupWorkWithChapters() {
+  const creation = useCreationStore();
+  creation.works = [{ id: 'w1', title: '长夜行', kind: 'novel', createdAt: 1, updatedAt: 2 }];
+  creation.state.activeWorkId = 'w1';
+  creation.libraryOpen = false;
+  // 先等待切换作品的 store watcher 完成清理，再注入当前作品的条目与已加载标签。
+  await flushPromises();
+  creation.entries = [
+    sampleEntry({ id: 'vol-1', kind: 'directory', title: '第一卷', format: null }),
+    sampleEntry({ id: 'ch-1', parentId: 'vol-1', title: '第一章', wordCount: 12, charCount: 19, format: 'txt' }),
+    sampleEntry({
+      id: 'ch-2',
+      parentId: 'vol-1',
+      title: '第二章',
+      wordCount: 1200,
+      charCount: 1450,
+      format: 'markdown'
+    }),
+    sampleEntry({ id: 'res-1', section: 'resource', title: '林深', wordCount: 300, charCount: 360, format: 'markdown' })
+  ];
+  const view = creation.viewFor('w1');
+  view.groups = [
+    { tabs: [{ documentId: 'ch-1', anchor: 0, head: 0, scrollTop: 0, scrollLeft: 0 }], activeDocumentId: 'ch-1' }
+  ];
+  view.activeGroup = 0;
+
+  const editor = useEditorStore();
+  const sample = '“林深，2026年了。”Alice说。';
+  editor.tabs = [
+    {
+      id: 'ch-1',
+      workId: 'w1',
+      title: '第一章',
+      format: 'txt',
+      attributes: null,
+      document: {
+        ...creation.entries[1]!,
+        kind: 'document',
+        format: 'txt',
+        content: sample,
+        attributes: null
+      },
+      status: 'ready',
+      error: '',
+      dirty: false,
+      saving: false,
+      saveError: '',
+      recoveryError: '',
+      draftVersion: null,
+      recovery: null,
+      conflict: null,
+      stats: countDocumentStats(sample, 'txt'),
+      generation: 1
+    }
+  ];
+  return { creation, editor, sample };
+}
+
+it('状态栏展示字数、展开明细弹层，并可快捷切换统计口径', async () => {
+  await setupWorkWithChapters();
+  await flushPromises();
+
+  const trigger = wrapper.find('button[aria-label="字数统计详情"]');
+  expect(trigger.text()).toBe('12 字');
+
+  await trigger.trigger('click');
+  await flushPromises();
+
+  const popover = document.body.querySelector<HTMLElement>('.word-count-popover')!;
+  expect(popover.textContent).toContain('含标点按词');
+  expect(popover.textContent).toContain('非空白全字符');
+  expect(popover.textContent).toContain('19');
+  expect(popover.textContent).toContain('不含标点');
+  expect(popover.textContent).toContain('当前目录 · 第一卷');
+  expect(popover.textContent).toContain('1,212 字');
+  expect(popover.textContent).toContain('资料区');
+  expect(popover.textContent).toContain('300 字');
+
+  const charOption = [...popover.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(btn =>
+    btn.textContent?.includes('非空白全字符')
+  )!;
+  charOption.click();
+  await flushPromises();
+
+  expect(updateSettings).toHaveBeenCalledWith({ editor: { wordCountMode: 'characters' } });
+  expect(trigger.text()).toBe('19 字');
+  expect(popover.textContent).toContain('1,469 字');
+  expect(popover.textContent).toContain('360 字');
+});
+
+it('阅读模式翻到下一章及选中文字时，状态栏同步更新当前章节字数与选区字数', async () => {
+  await setupWorkWithChapters();
+  const reading = useReadingStore();
+  const slot = reading.slotKey(0, 'ch-1');
+  reading.remember(slot, { documentId: 'ch-2', offset: 0 });
+  reading.setChapter(slot, {
+    id: 'ch-2',
+    title: '第二章',
+    format: 'markdown',
+    stats: { words: 1200, characters: 1450, wordsWithoutPunctuation: 1050, paragraphs: 24 }
+  });
+  await flushPromises();
+
+  const trigger = wrapper.find('button[aria-label="字数统计详情"]');
+  expect(trigger.text()).toBe('1,200 字');
+  expect(wrapper.find('.document-status').text()).toContain('Markdown');
+
+  reading.setSelection(slot, '雨停了。');
+  await flushPromises();
+  expect(trigger.text()).toBe('已选 4 / 1,200 字');
+});
+
+it('审阅模式显示候选字数及相对正式稿的增减变化，并随作者手改实时更新', async () => {
+  await setupWorkWithChapters();
+  const review = useReviewStore();
+  const currentContent = '雨夜未停。';
+  const candidateContent = '雨夜未停，风声渐急。';
+  const entrySnapshot = (content: string) => {
+    const counts = countDocumentStats(content, 'txt');
+    return {
+      ...sampleEntry({
+        id: 'ch-1',
+        parentId: 'vol-1',
+        title: '第一章',
+        format: 'txt',
+        wordCount: counts.words,
+        charCount: counts.characters
+      }),
+      content,
+      attributes: null
+    };
+  };
+  review.tabs = [
+    {
+      key: 's1:ch-1',
+      sessionId: 's1',
+      workId: 'w1',
+      entryId: 'ch-1',
+      title: '第一章',
+      section: 'manuscript',
+      review: {
+        change: {
+          id: 'chg-1',
+          sessionId: 's1',
+          workId: 'w1',
+          target: 'entry',
+          targetId: 'ch-1',
+          status: 'pending',
+          version: '1',
+          order: 1,
+          authorEdited: false,
+          base: entrySnapshot(currentContent),
+          candidate: entrySnapshot(candidateContent),
+          conflicts: [],
+          updatedAt: 1
+        },
+        current: entrySnapshot(currentContent),
+        candidate: entrySnapshot(candidateContent),
+        conflicts: []
+      },
+      records: [],
+      relations: [],
+      waiting: new Map(),
+      status: 'ready',
+      error: '',
+      dirty: false,
+      busy: false,
+      outdated: false,
+      generation: 1
+    }
+  ];
+  review.activeId = 's1:ch-1';
+  await flushPromises();
+
+  const trigger = wrapper.find('button[aria-label="字数统计详情"]');
+  expect(trigger.text()).toBe('10 字 (+5)');
+
+  // 模拟作者在审阅页里手改候选正文
+  review.updateState('s1:ch-1', EditorState.create({ doc: '雨停。' }));
+  await flushPromises();
+  expect(trigger.text()).toBe('3 字 (-2)');
 });

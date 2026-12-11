@@ -4,6 +4,7 @@ import { computed, ref, shallowRef, watch } from 'vue';
 
 import type { EditorContext } from '@chaptale/agent-host/protocol';
 import type { EditorGroupIndex, EditorGroupState } from '@chaptale/creation/contracts';
+import { countDocumentStats, type WordCountMode } from '@chaptale/creation/text';
 
 import { requestCreation, useCreationStore, useTrashStore } from '@/features/creation';
 import { useSettingsStore } from '@/features/settings';
@@ -27,6 +28,7 @@ import { useReadingStore } from './reading/store';
 import { reviewDone, useReviewStore } from './review/store';
 import { useDocumentSaving } from './saving';
 import type { DocumentViewState, EditorTab, RevealTarget } from './types';
+import { entryStatsFallback } from './word-count';
 
 /** 编辑器里发起、由对话完成的操作；对话在编辑器上层，由工作台布局接入。 */
 interface EditorChat {
@@ -66,6 +68,7 @@ export const useEditorStore = defineStore('editor', () => {
     activeId.value ? (tabs.value.find(tab => tab.id === activeId.value) ?? null) : null
   );
   const autoSave = computed(() => settings.state?.settings.editor?.autoSave ?? false);
+  const wordCountMode = computed<WordCountMode>(() => settings.state?.settings.editor?.wordCountMode ?? 'words');
   const saving = useDocumentSaving(documents, autoSave);
   const closeFlow = useCloseFlow(documents, saving);
   const mountedStates = new Map<string, () => EditorState>();
@@ -93,7 +96,7 @@ export const useEditorStore = defineStore('editor', () => {
         draftVersion: null,
         recovery: null,
         conflict: null,
-        words: entry.wordCount,
+        stats: entryStatsFallback(entry),
         generation: 0
       }
     ];
@@ -159,7 +162,7 @@ export const useEditorStore = defineStore('editor', () => {
         error: '',
         draftVersion: draft.version,
         recovery: draft.draft,
-        words: document.wordCount,
+        stats: countDocumentStats(document.content, document.format),
         generation: (find(id)?.generation ?? 0) + 1,
         conflict: null,
         saveError: ''
@@ -195,7 +198,11 @@ export const useEditorStore = defineStore('editor', () => {
   function rememberView(workId: string, id: string, state: DocumentViewState, groupIndex: EditorGroupIndex = 0) {
     const group = creation.viewFor(workId).groups[groupIndex];
     const position = group?.tabs.find(tab => tab.documentId === id);
-    if (position) Object.assign(position, state);
+    if (!position) return;
+    if (position.anchor !== state.anchor) position.anchor = state.anchor;
+    if (position.head !== state.head) position.head = state.head;
+    if (position.scrollTop !== state.scrollTop) position.scrollTop = state.scrollTop;
+    if (position.scrollLeft !== state.scrollLeft) position.scrollLeft = state.scrollLeft;
   }
 
   function viewState(tab: EditorTab, groupIndex: EditorGroupIndex = activeGroup.value) {
@@ -285,6 +292,9 @@ export const useEditorStore = defineStore('editor', () => {
     await settings.update({ editor: { autoSave: value } });
     if (value) await saving.saveAll();
   }
+  async function setWordCountMode(mode: WordCountMode) {
+    await settings.update({ editor: { wordCountMode: mode } });
+  }
 
   watch(
     () => [review.activeId, useHistoryStore().activeId, useCheckStore().activeId] as const,
@@ -351,6 +361,7 @@ export const useEditorStore = defineStore('editor', () => {
     activeTab,
     hasUnsaved: saving.hasUnsaved,
     autoSave,
+    wordCountMode,
     searchRequest,
     command,
     reveal,
@@ -388,6 +399,7 @@ export const useEditorStore = defineStore('editor', () => {
     requestCommand,
     requestSearch,
     setAutoSave,
+    setWordCountMode,
     requestWindowClose: closeFlow.requestWindowClose,
     handleBeforeUnload: closeFlow.handleBeforeUnload
   };

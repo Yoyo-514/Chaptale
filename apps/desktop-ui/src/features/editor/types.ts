@@ -1,4 +1,5 @@
 import type { Document, DocumentPosition, RecoveryDraft, ResourceAttributes } from '@chaptale/creation/contracts';
+import type { DocumentTextStats } from '@chaptale/creation/text';
 
 export type DocumentViewState = DocumentPosition;
 
@@ -25,6 +26,6 @@ export interface EditorTab {
   draftVersion: string | null;
   recovery: RecoveryDraft | null;
   conflict: Document | null;
-  words: number;
+  stats: DocumentTextStats;
   generation: number;
 }

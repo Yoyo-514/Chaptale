@@ -8,14 +8,16 @@ import { AppDropdownMenu, AppDropdownMenuItem, AppDropdownMenuSeparator } from '
 import { AppTooltip } from '@/components/AppTooltip';
 import { formatWhen, useCloudSyncStore, useScheduledBackupStore } from '@/features/cloud-sync';
 import { useCreationStore, useWorkPackageStore } from '@/features/creation';
-import { useEditorStore } from '@/features/editor';
+import { useActiveWordStats, useEditorStore } from '@/features/editor';
 import { useNotificationStore } from '@/features/notifications';
 import { useSettingsStore } from '@/features/settings';
 import { useWorkbenchStore } from '@/features/workbench';
 
 import { useAppUpdateStore } from './help/updates';
+import WordCountPopover from './WordCountPopover.vue';
 
 const editor = useEditorStore();
+const wordStats = useActiveWordStats();
 const updates = useAppUpdateStore();
 const creation = useCreationStore();
 const cloud = useCloudSyncStore();
@@ -97,10 +99,10 @@ const status = computed(() => (editor.activeTab?.saving ? '正在保存…' : ed
       creation.busy ? '正在连接作品库…' : '作品库已断开'
     }}</span>
     <div class="status-spacer" />
-    <div v-if="editor.activeTab && !creation.libraryOpen" class="document-status">
-      <span>{{ editor.activeTab.words }} 字</span
-      ><span>{{ editor.activeTab.format === 'markdown' ? 'Markdown' : 'TXT' }}</span
-      ><span v-if="status" role="status">{{ status }}</span>
+    <div v-if="wordStats" class="document-status">
+      <WordCountPopover :stats="wordStats" />
+      <span>{{ wordStats.format === 'markdown' ? 'Markdown' : 'TXT' }}</span>
+      <span v-if="wordStats.kind === 'edit' && status" role="status">{{ status }}</span>
     </div>
     <AppButton v-if="navigation.focusMode" size="xs" variant="ghost" @click="navigation.focusMode = false"
       >退出专注</AppButton

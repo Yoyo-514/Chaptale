@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia';
-import { ref, watch } from 'vue';
+import { ref, shallowRef, watch } from 'vue';
 
 import type { Document, EditorGroupIndex } from '@chaptale/creation/contracts';
+import type { DocumentTextStats } from '@chaptale/creation/text';
 
 import { requestCreation, useCreationStore } from '@/features/creation';
 
@@ -13,6 +14,14 @@ export interface ReadingPosition {
   offset: number;
 }
 
+/** 阅读视图当前加载章节的元数据与统计，随翻章和同文档编辑同步更新。 */
+export interface ReadingChapterInfo {
+  id: string;
+  title: string;
+  format: Document['format'];
+  stats: DocumentTextStats;
+}
+
 export function readingSlotKey(groupIndex: EditorGroupIndex, tabId: string): string {
   return groupIndex === 0 ? tabId : `1:${tabId}`;
 }
@@ -22,11 +31,26 @@ export const useReadingStore = defineStore('reading', () => {
   const editor = useEditorStore();
   const creation = useCreationStore();
   const positions = ref<Record<string, ReadingPosition>>({});
+  const chapters = shallowRef<Record<string, ReadingChapterInfo>>({});
+  const selections = shallowRef<Record<string, string>>({});
   const viewports = new Map<string, HTMLElement>();
 
   function bindViewport(slot: string, element: HTMLElement | null) {
     if (element) viewports.set(slot, element);
     else viewports.delete(slot);
+  }
+  function setChapter(slot: string, info: ReadingChapterInfo) {
+    chapters.value = { ...chapters.value, [slot]: info };
+  }
+  function setSelection(slot: string, text: string) {
+    if ((selections.value[slot] ?? '') === text) return;
+    if (!text) {
+      const next = { ...selections.value };
+      delete next[slot];
+      selections.value = next;
+      return;
+    }
+    selections.value = { ...selections.value, [slot]: text };
   }
   function selectedText(slot: string): string {
     const viewport = viewports.get(slot);
@@ -41,6 +65,12 @@ export const useReadingStore = defineStore('reading', () => {
     const next = { ...positions.value };
     delete next[slot];
     positions.value = next;
+    if (slot in chapters.value) {
+      const nextChapters = { ...chapters.value };
+      delete nextChapters[slot];
+      chapters.value = nextChapters;
+    }
+    setSelection(slot, '');
     viewports.delete(slot);
   }
 
@@ -61,13 +91,18 @@ export const useReadingStore = defineStore('reading', () => {
 
   /** 双栏合并回单栏时迁移保留组的阅读状态。 */
   function onGroupCollapsed(keptGroup: EditorGroupIndex) {
-    const next: Record<string, ReadingPosition> = {};
-    for (const [key, pos] of Object.entries(positions.value)) {
-      const isRight = key.startsWith('1:');
-      if (keptGroup === 0 && !isRight) next[key] = pos;
-      else if (keptGroup === 1 && isRight) next[key.slice(2)] = pos;
-    }
-    positions.value = next;
+    const migrate = <T>(record: Record<string, T>) => {
+      const next: Record<string, T> = {};
+      for (const [key, value] of Object.entries(record)) {
+        const isRight = key.startsWith('1:');
+        if (keptGroup === 0 && !isRight) next[key] = value;
+        else if (keptGroup === 1 && isRight) next[key.slice(2)] = value;
+      }
+      return next;
+    };
+    positions.value = migrate(positions.value);
+    chapters.value = migrate(chapters.value);
+    selections.value = migrate(selections.value);
   }
 
   /** 从当前编辑组的光标所在位置开始阅读。 */
@@ -99,10 +134,14 @@ export const useReadingStore = defineStore('reading', () => {
   }
   return {
     positions,
+    chapters,
+    selections,
     slotKey: readingSlotKey,
     start,
     stop,
     remember,
+    setChapter,
+    setSelection,
     onGroupCollapsed,
     bindViewport,
     selectedText,

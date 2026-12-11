@@ -2,7 +2,7 @@ import type { EditorState } from '@codemirror/state';
 import { computed, onScopeDispose, watch, type Ref } from 'vue';
 
 import type { Document, ResourceAttributes, SaveDocumentInput } from '@chaptale/creation/contracts';
-import { countDocumentWords } from '@chaptale/creation/text';
+import { countDocumentStats } from '@chaptale/creation/text';
 
 import { CreationRequestError, requestCreation, useCreationStore } from '@/features/creation';
 import { toErrorMessage } from '@/utils/desktop-api';
@@ -96,7 +96,7 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
       dirty: false,
       conflict: null,
       saveError: '',
-      words: document.wordCount,
+      stats: countDocumentStats(document.content, document.format),
       generation: tab.generation + 1
     });
   }
@@ -118,7 +118,7 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
     const tab = find(id);
     if (!tab?.document) return;
     buffers.set(id, buffer);
-    patch(id, { dirty: isDirty(tab, buffer), words: countDocumentWords(buffer.content) });
+    patch(id, { dirty: isDirty(tab, buffer), stats: countDocumentStats(buffer.content, tab.format) });
     bumpBufferVersion(id);
     schedule(id);
   }

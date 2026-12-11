@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 
 import type { EditorGroupIndex } from '@chaptale/creation/contracts';
+import { countDocumentStats } from '@chaptale/creation/text';
 
 import { AppButton } from '@/components/AppButton';
 import { AppContextMenu, type AppContextMenuItem } from '@/components/AppContextMenu';
@@ -91,6 +92,13 @@ async function load(documentId: string, target: number | 'end') {
     const content = await reading.readChapter(documentId);
     if (version !== loadVersion) return;
     reading.remember(slot.value, { documentId, offset: target === 'end' ? position.value.offset : target });
+    reading.setChapter(slot.value, {
+      id: content.id,
+      title: content.title,
+      format: content.format,
+      stats: countDocumentStats(content.content, content.format)
+    });
+    reading.setSelection(slot.value, '');
     const blocks = readingBlocks(content.content, content.format);
     for (const block of blocks) if (block.illustration) void illustrations.load(block.illustration.entryId);
     chapter.value = { ...content, blocks };
@@ -126,8 +134,13 @@ function keydown(event: KeyboardEvent) {
   else previous();
 }
 
+function syncSelection() {
+  reading.setSelection(slot.value, reading.selectedText(slot.value));
+}
+
 onMounted(() => {
   reading.bindViewport(slot.value, viewport.value!);
+  document.addEventListener('selectionchange', syncSelection);
   observer = new ResizeObserver(([entry]) => {
     const { width, height } = entry!.contentRect;
     if (width === size.value.width && height === size.value.height) return;
@@ -139,6 +152,8 @@ onMounted(() => {
   viewport.value!.focus();
 });
 onBeforeUnmount(() => {
+  document.removeEventListener('selectionchange', syncSelection);
+  reading.setSelection(slot.value, '');
   reading.bindViewport(slot.value, null);
   observer?.disconnect();
 });

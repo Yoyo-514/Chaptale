@@ -13,6 +13,7 @@ function entry(fields: Partial<Entry> & Pick<Entry, 'id' | 'position'>): Entry {
     format: 'txt',
     fileName: null,
     wordCount: 0,
+    charCount: 0,
     revisionId: 'r',
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_000_000,
