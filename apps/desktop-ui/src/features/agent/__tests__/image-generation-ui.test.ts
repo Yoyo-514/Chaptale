@@ -48,6 +48,8 @@ let closeServer: () => Promise<unknown>;
 let wrapper: ReturnType<typeof mount> | undefined;
 let pinia: ReturnType<typeof createPinia>;
 
+let copyImageSpy: ReturnType<typeof vi.fn>;
+
 beforeEach(async () => {
   requestedPaths = [];
   const server = createServer((request, response) => {
@@ -121,9 +123,11 @@ beforeEach(async () => {
     onDisconnected: () => () => {}
   };
 
+  copyImageSpy = vi.fn(async () => undefined);
   Object.defineProperty(window, 'chaptaleDesktop', {
     configurable: true,
     value: {
+      copyImage: copyImageSpy,
       agentHost,
       creation: {
         request: (method: string, input: unknown) => creation.execute({ method, input } as never),
@@ -378,6 +382,13 @@ describe('图像生成设置页、会话开关与对话结果卡片', () => {
     expect(card.text()).toContain('模糊, 水印');
     expect(card.text()).toContain('参考线稿.png');
 
+    // 归档前即可直接复制图片本体到剪贴板，不再存在 Markdown“复制插图”按钮。
+    expect(buttonByText(card.element, '复制插图')).toBeUndefined();
+    await buttonByText(card.element, '复制图片')!.click();
+    await flushPromises();
+    expect(copyImageSpy).toHaveBeenCalledTimes(1);
+    expect(Array.from(copyImageSpy.mock.calls[0]![0] as Uint8Array)).toEqual(Array.from(samplePng));
+
     // 打开“保存到资料树”弹窗并提交。
     await buttonByText(card.element, '保存到资料树')!.click();
     await flushPromises();
@@ -399,12 +410,13 @@ describe('图像生成设置页、会话开关与对话结果卡片', () => {
     const savedEntry = useCreationStore().entries.find(entry => entry.title === '雨夜古镇.png');
     expect(savedEntry).toBeDefined();
 
-    // 归档后可一键复制正文 Markdown 插图语法。
-    const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    await buttonByText(card.element, '复制插图')!.click();
+    // 归档后依然保持复制图片能力（按钮在冷却期内可能显示“已复制”）。
+    expect(buttonByText(card.element, '复制插图')).toBeUndefined();
+    const copyButtonAfterArchive = buttonByText(card.element, '复制图片') ?? buttonByText(card.element, '已复制');
+    expect(copyButtonAfterArchive).toBeDefined();
+    copyButtonAfterArchive!.click();
     await flushPromises();
-    expect(writeText).toHaveBeenCalledWith(`![雨夜古镇](entry:${savedEntry!.id})`);
+    expect(copyImageSpy).toHaveBeenCalledTimes(2);
 
     expect(resourceDirId).toBeTruthy();
     const meta = creation.executeAuthor({

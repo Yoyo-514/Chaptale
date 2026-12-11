@@ -9,13 +9,15 @@ import {
 
 import { AppBadge } from '@/components/AppBadge';
 import { AppButton } from '@/components/AppButton';
+import { AppContextMenu, type AppContextMenuItem } from '@/components/AppContextMenu';
 import { AppAlertDialog } from '@/components/AppDialog';
 import { AppImageLightbox, type AppImagePreviewItem } from '@/components/AppImagePreview';
 import { AppTooltip } from '@/components/AppTooltip';
+import { copyImageBlobToClipboard } from '@/utils/clipboard-image';
 import { getDesktopApi, hasDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
 import { useAgentStore } from '../store';
-import { formatGenerationMetaTags, formatIllustrationSnippet, truncatePrompt } from './constants';
+import { formatGenerationMetaTags, truncatePrompt } from './constants';
 import SaveGeneratedImageDialog, { type SaveGeneratedImageTarget } from './SaveGeneratedImageDialog.vue';
 import { useImageGenerationStore } from './store';
 
@@ -31,6 +33,7 @@ const unarchivedCount = computed(() => items.value.filter(item => !item.archived
 
 const loadedUrls = ref<Record<string, string>>({});
 const failedIds = ref<Record<string, boolean>>({});
+const loadedBlobs = new Map<string, Blob>();
 const loadingIds = new Set<string>();
 const error = ref('');
 const copiedId = ref<string | null>(null);
@@ -43,6 +46,7 @@ let disposed = false;
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 function revokeUrl(imageId: string) {
+  loadedBlobs.delete(imageId);
   const url = loadedUrls.value[imageId];
   if (!url) return;
   URL.revokeObjectURL(url);
@@ -52,6 +56,8 @@ function revokeUrl(imageId: string) {
 }
 
 async function readStagedBlob(item: StagedGeneratedImage): Promise<Blob> {
+  const cached = loadedBlobs.get(item.id);
+  if (cached) return cached;
   if (!hasDesktopApi()) throw new Error('当前环境无法读取暂存图片');
   const read = getDesktopApi().agentHost.readStagedImage;
   if (!read) throw new Error('当前环境不支持读取暂存图片');
@@ -70,6 +76,7 @@ async function ensurePreview(item: StagedGeneratedImage) {
     const blob = await readStagedBlob(item);
     if (disposed) return;
     if (!items.value.some(candidate => candidate.id === id)) return;
+    loadedBlobs.set(id, blob);
     loadedUrls.value = { ...loadedUrls.value, [id]: URL.createObjectURL(blob) };
   } catch {
     if (!disposed) failedIds.value = { ...failedIds.value, [id]: true };
@@ -93,6 +100,7 @@ watch(
 onBeforeUnmount(() => {
   disposed = true;
   if (copiedTimer) clearTimeout(copiedTimer);
+  loadedBlobs.clear();
   for (const url of Object.values(loadedUrls.value)) URL.revokeObjectURL(url);
   loadedUrls.value = {};
 });
@@ -137,18 +145,64 @@ function openArchived(item: StagedGeneratedImage) {
   if (refItem) void agent.openReference(refItem, null);
 }
 
-async function copyIllustration(item: StagedGeneratedImage) {
-  if (!item.archivedEntryId || !navigator.clipboard?.writeText) return;
+async function copyImage(item: StagedGeneratedImage) {
+  error.value = '';
   try {
-    await navigator.clipboard.writeText(formatIllustrationSnippet(item.archivedEntryId, item.fileName));
+    const blob = await readStagedBlob(item);
+    await copyImageBlobToClipboard(blob);
     copiedId.value = item.id;
     if (copiedTimer) clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => {
       if (copiedId.value === item.id) copiedId.value = null;
     }, 1800);
-  } catch {
-    // 剪贴板不可写时忽略。
+  } catch (cause) {
+    error.value = toErrorMessage(cause);
   }
+}
+
+function imageMenuItems(item: StagedGeneratedImage): AppContextMenuItem[] {
+  const menu: AppContextMenuItem[] = [
+    { id: 'preview', label: '查看大图', icon: 'i-mingcute-zoom-in-line' },
+    { id: 'copy', label: '复制图片', icon: 'i-mingcute-copy-2-line' }
+  ];
+  if (item.archivedEntryId) {
+    if (canOpenArchived(item)) {
+      menu.push({
+        id: 'open-archived',
+        label: '在资料树中查看',
+        icon: 'i-mingcute-folder-open-line',
+        separatorBefore: true
+      });
+    }
+  } else {
+    menu.push({
+      id: 'save',
+      label: '保存到资料树',
+      icon: 'i-mingcute-save-2-line',
+      separatorBefore: true
+    });
+  }
+  menu.push(
+    { id: 'regenerate', label: '以此参数再生成', icon: 'i-mingcute-refresh-2-line', separatorBefore: true },
+    {
+      id: 'open-external',
+      label: '用系统程序打开',
+      icon: 'i-mingcute-external-link-line',
+      disabled: !hasDesktopApi()
+    },
+    { id: 'delete', label: '删除暂存图', icon: 'i-mingcute-delete-2-line', separatorBefore: true, danger: true }
+  );
+  return menu;
+}
+
+function handleMenuSelect(item: StagedGeneratedImage, index: number, id: string) {
+  if (id === 'preview') lightboxIndex.value = index;
+  else if (id === 'copy') void copyImage(item);
+  else if (id === 'open-archived') openArchived(item);
+  else if (id === 'save') openSaveDialog(item);
+  else if (id === 'regenerate') reuseParameters(item);
+  else if (id === 'open-external') void openExternal(item);
+  else if (id === 'delete') void removeItem(item);
 }
 
 function reuseParameters(item: StagedGeneratedImage) {
@@ -217,24 +271,26 @@ async function confirmClearUnarchived() {
 
     <div v-else class="image-staging-grid">
       <article v-for="(item, index) in items" :key="item.id" class="image-staging-card">
-        <button
-          type="button"
-          class="image-staging-preview"
-          :aria-label="`查看大图 ${item.fileName}`"
-          @click="lightboxIndex = index"
-        >
-          <img
-            v-if="loadedUrls[item.id]"
-            class="image-staging-thumb"
-            :src="loadedUrls[item.id]"
-            :alt="item.fileName"
-            decoding="async"
-          />
-          <span v-else class="image-staging-placeholder">
-            <span class="i-mingcute-pic-line size-5" aria-hidden="true" />
-            <span>{{ failedIds[item.id] ? '读取失败' : '加载中…' }}</span>
-          </span>
-        </button>
+        <AppContextMenu :items="imageMenuItems(item)" @select="handleMenuSelect(item, index, $event)">
+          <button
+            type="button"
+            class="image-staging-preview"
+            :aria-label="`查看大图 ${item.fileName}`"
+            @click="lightboxIndex = index"
+          >
+            <img
+              v-if="loadedUrls[item.id]"
+              class="image-staging-thumb"
+              :src="loadedUrls[item.id]"
+              :alt="item.fileName"
+              decoding="async"
+            />
+            <span v-else class="image-staging-placeholder">
+              <span class="i-mingcute-pic-line size-5" aria-hidden="true" />
+              <span>{{ failedIds[item.id] ? '读取失败' : '加载中…' }}</span>
+            </span>
+          </button>
+        </AppContextMenu>
 
         <div class="image-staging-body">
           <p class="image-staging-prompt" :title="item.generation.prompt">
@@ -252,9 +308,6 @@ async function confirmClearUnarchived() {
             <div class="image-staging-archive">
               <template v-if="item.archivedEntryId">
                 <AppBadge>已归档</AppBadge>
-                <AppButton type="button" size="xs" variant="ghost" @click="copyIllustration(item)">
-                  {{ copiedId === item.id ? '已复制' : '复制插图' }}
-                </AppButton>
                 <AppButton
                   v-if="canOpenArchived(item)"
                   type="button"
@@ -271,6 +324,15 @@ async function confirmClearUnarchived() {
             </div>
 
             <div class="image-staging-tools">
+              <AppTooltip :text="copiedId === item.id ? '已复制' : '复制图片'">
+                <AppButton type="button" icon size="xs" variant="ghost" aria-label="复制图片" @click="copyImage(item)">
+                  <span
+                    :class="copiedId === item.id ? 'i-mingcute-check-line' : 'i-mingcute-copy-2-line'"
+                    class="size-3.5"
+                    aria-hidden="true"
+                  />
+                </AppButton>
+              </AppTooltip>
               <AppTooltip text="以此参数再生成">
                 <AppButton
                   type="button"

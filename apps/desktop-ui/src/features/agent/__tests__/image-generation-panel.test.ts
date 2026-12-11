@@ -38,6 +38,7 @@ let releaseHeldRequest: (() => void) | undefined;
 let heldRequestAborted = false;
 let wrapper: ReturnType<typeof mount> | undefined;
 let pinia: ReturnType<typeof createPinia>;
+let copyImageSpy: ReturnType<typeof vi.fn>;
 
 beforeEach(async () => {
   recordedRequests = [];
@@ -130,9 +131,11 @@ beforeEach(async () => {
     onDisconnected: () => () => {}
   };
 
+  copyImageSpy = vi.fn(async () => undefined);
   Object.defineProperty(window, 'chaptaleDesktop', {
     configurable: true,
     value: {
+      copyImage: copyImageSpy,
       agentHost,
       creation: {
         request: (method: string, input: unknown) => creation.execute({ method, input } as never),
@@ -190,7 +193,7 @@ describe('手动图像生成面板与暂存画廊', () => {
     expect(openPanel).toHaveBeenCalledWith('images');
   });
 
-  it('支持参考图生图、暂存画廊归档与复制插图、清理未归档及以此参数再生成回填', async () => {
+  it('支持参考图生图、暂存画廊归档与复制图片、清理未归档及以此参数再生成回填', async () => {
     await useImageGenerationStore().saveSettings({
       allowAgent: false,
       defaultProfileId: 'sd-local',
@@ -262,6 +265,13 @@ describe('手动图像生成面板与暂存画廊', () => {
     expect(wrapper.text()).toContain('江南烟雨客栈灯火');
     expect(wrapper.text()).toContain('Seed 4242');
 
+    // 未归档时即可直接复制图片本体到剪贴板。
+    const copyButton = wrapper.element.querySelector('button[aria-label="复制图片"]') as HTMLButtonElement;
+    expect(copyButton).not.toBeNull();
+    copyButton.click();
+    await vi.waitFor(() => expect(copyImageSpy).toHaveBeenCalledTimes(1));
+    expect(Array.from(copyImageSpy.mock.calls[0]![0] as Uint8Array)).toEqual(Array.from(samplePng));
+
     // 将第一张图保存到作品资料树。
     buttonByText(wrapper.element, '保存到资料树')!.click();
     await flushPromises();
@@ -273,14 +283,12 @@ describe('手动图像生成面板与暂存画廊', () => {
     buttonByText(saveDialog, '保存到资料树')!.click();
     await vi.waitFor(() => expect(wrapper!.text()).toContain('已归档'));
 
-    // 验证复制正文插图语法。
+    // 归档后不存在旧“复制插图”文字按钮，图标复制按钮继续可用。
     const savedEntry = useCreationStore().entries.find(entry => entry.title === '客栈夜景.png');
     expect(savedEntry).toBeDefined();
-    const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    buttonByText(wrapper.element, '复制插图')!.click();
-    await flushPromises();
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining(`(entry:${savedEntry!.id})`));
+    expect(buttonByText(wrapper.element, '复制插图')).toBeUndefined();
+    (wrapper.element.querySelector('button[aria-label="复制图片"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(copyImageSpy).toHaveBeenCalledTimes(2));
 
     // 移除参考图与 Seed 后生成第二张不归档图片，再点击“清理未归档”确认。
     const removeRef = wrapper.element.querySelector('button[aria-label^="移除参考图"]') as HTMLButtonElement;

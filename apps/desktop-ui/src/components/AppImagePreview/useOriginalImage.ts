@@ -1,8 +1,13 @@
-import { onBeforeUnmount, ref, watch, type Ref } from 'vue';
+import { onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue';
 
 import type { AppImagePreviewItem } from './types';
 
 const ORIGINAL_IMAGE_CACHE_LIMIT = 5;
+
+interface CachedOriginal {
+  objectUrl: string;
+  blob: Blob;
+}
 
 /**
  * 懒加载当前原图，并预加载相邻图片。
@@ -15,44 +20,45 @@ export function useOriginalImage(
   preloadItems: Ref<readonly AppImagePreviewItem[]>
 ) {
   const originalSrc = ref('');
+  const currentBlob = shallowRef<Blob | null>(null);
   const isLoading = ref(false);
   const errorMessage = ref('');
   let requestSequence = 0;
   let isActive = false;
   let activeGeneration = 0;
   let currentItemId = '';
-  const objectUrls = new Map<string, string>();
-  const pendingLoads = new Map<string, Promise<string | undefined>>();
+  const cache = new Map<string, CachedOriginal>();
+  const pendingLoads = new Map<string, Promise<CachedOriginal | undefined>>();
 
-  function releaseObjectUrl(itemId: string) {
-    const objectUrl = objectUrls.get(itemId);
+  function releaseEntry(itemId: string) {
+    const entry = cache.get(itemId);
 
-    if (objectUrl) {
-      URL.revokeObjectURL(objectUrl);
-      objectUrls.delete(itemId);
+    if (entry) {
+      URL.revokeObjectURL(entry.objectUrl);
+      cache.delete(itemId);
     }
   }
 
   function clearCache() {
-    while (objectUrls.size > 0) {
-      releaseObjectUrl(objectUrls.keys().next().value!);
+    while (cache.size > 0) {
+      releaseEntry(cache.keys().next().value!);
     }
   }
 
-  function getCachedObjectUrl(itemId: string) {
-    const objectUrl = objectUrls.get(itemId);
+  function getCachedEntry(itemId: string) {
+    const entry = cache.get(itemId);
 
-    if (objectUrl) {
+    if (entry) {
       // Map 保持插入顺序；重新插入命中项，使首项始终是最久未使用的缓存。
-      objectUrls.delete(itemId);
-      objectUrls.set(itemId, objectUrl);
+      cache.delete(itemId);
+      cache.set(itemId, entry);
     }
 
-    return objectUrl;
+    return entry;
   }
 
   function getOldestEvictableItemId() {
-    for (const itemId of objectUrls.keys()) {
+    for (const itemId of cache.keys()) {
       if (itemId !== currentItemId) {
         return itemId;
       }
@@ -61,22 +67,22 @@ export function useOriginalImage(
     return undefined;
   }
 
-  function cacheObjectUrl(itemId: string, objectUrl: string) {
-    objectUrls.set(itemId, objectUrl);
+  function storeEntry(itemId: string, entry: CachedOriginal) {
+    cache.set(itemId, entry);
 
-    while (objectUrls.size > ORIGINAL_IMAGE_CACHE_LIMIT) {
+    while (cache.size > ORIGINAL_IMAGE_CACHE_LIMIT) {
       const oldestItemId = getOldestEvictableItemId();
 
       if (!oldestItemId) {
         break;
       }
 
-      releaseObjectUrl(oldestItemId);
+      releaseEntry(oldestItemId);
     }
   }
 
   function loadIntoCache(item: AppImagePreviewItem) {
-    const cached = getCachedObjectUrl(item.id);
+    const cached = getCachedEntry(item.id);
 
     if (cached) {
       return Promise.resolve(cached);
@@ -97,9 +103,9 @@ export function useOriginalImage(
           return undefined;
         }
 
-        const objectUrl = URL.createObjectURL(blob);
-        cacheObjectUrl(item.id, objectUrl);
-        return objectUrl;
+        const entry: CachedOriginal = { objectUrl: URL.createObjectURL(blob), blob };
+        storeEntry(item.id, entry);
+        return entry;
       })
       .finally(() => {
         // 关闭后重新打开可能已为同一图片创建新请求，旧请求不得移除新的索引。
@@ -118,6 +124,7 @@ export function useOriginalImage(
     isActive = Boolean(item);
     currentItemId = item?.id ?? '';
     originalSrc.value = '';
+    currentBlob.value = null;
     errorMessage.value = '';
     isLoading.value = Boolean(item);
 
@@ -129,9 +136,10 @@ export function useOriginalImage(
     }
 
     void loadIntoCache(item)
-      .then(objectUrl => {
-        if (sequence === requestSequence && objectUrl) {
-          originalSrc.value = objectUrl;
+      .then(entry => {
+        if (sequence === requestSequence && entry) {
+          originalSrc.value = entry.objectUrl;
+          currentBlob.value = entry.blob;
         }
       })
       .catch(error => {
@@ -163,9 +171,10 @@ export function useOriginalImage(
     isActive = false;
     activeGeneration += 1;
     currentItemId = '';
+    currentBlob.value = null;
     pendingLoads.clear();
     clearCache();
   });
 
-  return { originalSrc, isLoading, errorMessage };
+  return { originalSrc, currentBlob, isLoading, errorMessage };
 }

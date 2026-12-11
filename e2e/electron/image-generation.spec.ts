@@ -30,6 +30,19 @@ async function onlyWork(target: Page): Promise<string> {
   });
 }
 
+async function readClipboardImageSize(target: Workbench) {
+  return target.application.evaluate(async ({ clipboard, nativeImage }) => {
+    const items = await clipboard.read();
+    for (const item of items) {
+      if (!item.types.includes('image/png')) continue;
+      const blob = await item.getType('image/png');
+      const image = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()));
+      if (!image.isEmpty()) return image.getSize();
+    }
+    return null;
+  });
+}
+
 test.beforeEach(async () => {
   workbench = await Workbench.start('image-generation');
   page = workbench.page;
@@ -129,17 +142,30 @@ test('配置本地生图档案、手动生图、重启保留暂存画廊、归�
     await saveDialog.getByPlaceholder('例如 character-portrait.png').fill('朱雀雪夜.png');
     await saveDialog.getByRole('button', { name: '保存到资料树', exact: true }).click();
     await expect(reopenedGallery).toContainText('已归档');
-    await expect(reopenedGallery.getByRole('button', { name: '复制插图', exact: true })).toBeVisible();
 
-    // 4) 切回资料树打开该归档图 Lightbox，验证生成溯源并点击“以此参数再生成”。
+    // 验证暂存画廊“复制图片”将真实图片写入系统剪贴板。
+    await workbench.application.evaluate(({ clipboard }) => clipboard.clear());
+    const copyStagedButton = reopenedGallery.getByRole('button', { name: '复制图片', exact: true });
+    await expect(copyStagedButton).toBeVisible();
+    await copyStagedButton.click();
+    await expect.poll(() => readClipboardImageSize(workbench)).toEqual({ width: 1, height: 1 });
+
+    // 4) 切回资料树，验证图片右键菜单复制图片，再打开 Lightbox 溯源并点击“以此参数再生成”。
     await page.getByRole('button', { name: '作品', exact: true }).click();
     await page.getByRole('tablist', { name: '内容区域' }).getByRole('tab', { name: '资料', exact: true }).click();
     const savedTreeItem = page.getByRole('treeitem', { name: '朱雀雪夜.png', exact: true });
     await expect(savedTreeItem).toBeVisible();
+
+    await workbench.application.evaluate(({ clipboard }) => clipboard.clear());
+    await savedTreeItem.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '复制图片', exact: true }).click();
+    await expect.poll(() => readClipboardImageSize(workbench)).toEqual({ width: 1, height: 1 });
+
     await savedTreeItem.click();
 
     const lightbox = page.getByRole('dialog', { name: '朱雀雪夜.png', exact: true });
     await expect(lightbox.locator('img')).toBeVisible();
+    await expect(lightbox.getByRole('button', { name: '复制图片', exact: true })).toBeVisible();
     await lightbox.getByRole('button', { name: '查看生成信息', exact: true }).click();
 
     const aside = lightbox.getByRole('complementary', { name: '生成信息', exact: true });
@@ -353,7 +379,11 @@ test('Agent 自动生图默认关闭并支持单会话覆写，会话生成图�
     await saveDialog.getByPlaceholder('例如 character-portrait.png').fill('雪夜古堡.png');
     await saveDialog.getByRole('button', { name: '保存到资料树', exact: true }).click();
     await expect(chatGallery).toContainText('已保存至资料树');
-    await expect(chatGallery.getByRole('button', { name: '复制插图', exact: true })).toBeVisible();
+    await workbench.application.evaluate(({ clipboard }) => clipboard.clear());
+    const copyChatImageButton = chatGallery.getByRole('button', { name: '复制图片', exact: true });
+    await expect(copyChatImageButton).toBeVisible();
+    await copyChatImageButton.click();
+    await expect.poll(() => readClipboardImageSize(workbench)).toEqual({ width: 1, height: 1 });
 
     // 切回先前的会话并收起右侧协作栏，再从资料树打开“雪夜古堡.png”验证“查看来源会话”一键回跳。
     await page.getByRole('button', { name: '切换会话', exact: true }).click();

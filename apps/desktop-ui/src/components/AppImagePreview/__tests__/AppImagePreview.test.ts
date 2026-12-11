@@ -48,6 +48,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete (window as { chaptaleDesktop?: unknown }).chaptaleDesktop;
   vi.restoreAllMocks();
 });
 
@@ -229,6 +230,28 @@ describe('AppImagePreview', () => {
     await wrapper.find('[aria-label="下一张图片"]').trigger('click');
     await flushPromises();
     expect(scaleOfStyle(imageStyle())).toBe(1);
+  });
+
+  it('copies the loaded original image to clipboard without re-fetching it', async () => {
+    const copyImage = vi.fn<(data: Uint8Array) => Promise<void>>(async () => undefined);
+    Object.defineProperty(window, 'chaptaleDesktop', {
+      configurable: true,
+      value: { copyImage }
+    });
+    const items = createItems(2);
+    const wrapper = mountPreview(items);
+
+    await wrapper.findAll('.app-image-thumbnail-trigger')[0]!.trigger('click');
+    await flushPromises();
+    expect(items[0]!.loadOriginal).toHaveBeenCalledTimes(1);
+
+    await wrapper.find('[aria-label="复制图片"]').trigger('click');
+    await flushPromises();
+
+    expect(items[0]!.loadOriginal).toHaveBeenCalledTimes(1);
+    expect(copyImage).toHaveBeenCalledTimes(1);
+    expect(new TextDecoder().decode(copyImage.mock.calls[0]![0])).toBe('image-0');
+    expect(wrapper.find('[aria-label="已复制图片"]').exists()).toBe(true);
   });
 
   it('emits removal without opening the lightbox', async () => {

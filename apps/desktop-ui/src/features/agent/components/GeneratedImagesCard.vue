@@ -10,12 +10,15 @@ import type { Entry } from '@chaptale/creation/contracts';
 
 import { AppBadge } from '@/components/AppBadge';
 import { AppButton } from '@/components/AppButton';
+import { AppContextMenu, type AppContextMenuItem } from '@/components/AppContextMenu';
 import type { AppImagePreviewItem } from '@/components/AppImagePreview';
 import { AppTooltip } from '@/components/AppTooltip';
+import { useNotificationStore } from '@/features/notifications';
 import { useWorkbenchStore } from '@/features/workbench';
-import { getDesktopApi, hasDesktopApi } from '@/utils/desktop-api';
+import { copyImageBlobToClipboard } from '@/utils/clipboard-image';
+import { getDesktopApi, hasDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
-import { formatGenerationMetaTags, formatIllustrationSnippet, formatImageProviderLabel } from '../images/constants';
+import { formatGenerationMetaTags, formatImageProviderLabel } from '../images/constants';
 import SaveGeneratedImageDialog, { type SaveGeneratedImageTarget } from '../images/SaveGeneratedImageDialog.vue';
 import { useImageGenerationStore } from '../images/store';
 import { useAgentStore } from '../store';
@@ -37,12 +40,14 @@ const hasPinia = Boolean(getCurrentInstance()?.appContext.config.globalPropertie
 const agent = hasPinia ? useAgentStore() : null;
 const imagesStore = hasPinia ? useImageGenerationStore() : null;
 const navigation = hasPinia ? useWorkbenchStore() : null;
+const notifications = hasPinia ? useNotificationStore() : null;
 
 const loadedUrls = ref<Record<string, string>>({});
 const failedIds = ref<Record<string, boolean>>({});
 const expandedIds = ref<Record<string, boolean>>({});
 const archivedOverrides = ref<Record<string, { entryId: string; title: string }>>({});
 const copiedId = ref<string | null>(null);
+const loadedBlobs = new Map<string, Blob>();
 const loadingIds = new Set<string>();
 let disposed = false;
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -52,6 +57,7 @@ const saveTarget = ref<SaveGeneratedImageTarget | null>(null);
 const savingAttachmentId = ref<string | null>(null);
 
 function revokeUrl(attachmentId: string) {
+  loadedBlobs.delete(attachmentId);
   const url = loadedUrls.value[attachmentId];
   if (!url) return;
   URL.revokeObjectURL(url);
@@ -61,6 +67,8 @@ function revokeUrl(attachmentId: string) {
 }
 
 async function readImageBlob(image: SessionGeneratedImage): Promise<Blob> {
+  const cached = loadedBlobs.get(image.attachmentId);
+  if (cached) return cached;
   if (!hasDesktopApi()) throw new Error('当前环境无法读取生成图片');
   const read = getDesktopApi().agentHost.readAttachment;
   if (!read) throw new Error('当前环境不支持读取会话附件');
@@ -79,6 +87,7 @@ async function ensurePreview(image: SessionGeneratedImage) {
     const blob = await readImageBlob(image);
     if (disposed) return;
     if (!props.images.some(item => item.attachmentId === id)) return;
+    loadedBlobs.set(id, blob);
     loadedUrls.value = { ...loadedUrls.value, [id]: URL.createObjectURL(blob) };
   } catch {
     if (!disposed) failedIds.value = { ...failedIds.value, [id]: true };
@@ -102,6 +111,7 @@ watch(
 onBeforeUnmount(() => {
   disposed = true;
   if (copiedTimer) clearTimeout(copiedTimer);
+  loadedBlobs.clear();
   for (const url of Object.values(loadedUrls.value)) URL.revokeObjectURL(url);
   loadedUrls.value = {};
 });
@@ -110,22 +120,17 @@ function archivedEntryId(image: SessionGeneratedImage): string | undefined {
   return image.archivedEntryId ?? archivedOverrides.value[image.attachmentId]?.entryId;
 }
 
-function archivedLabel(image: SessionGeneratedImage): string {
-  return archivedOverrides.value[image.attachmentId]?.title || image.fileName;
-}
-
-async function copyIllustration(image: SessionGeneratedImage) {
-  const entryId = archivedEntryId(image);
-  if (!entryId || !navigator.clipboard?.writeText) return;
+async function copyImage(image: SessionGeneratedImage) {
   try {
-    await navigator.clipboard.writeText(formatIllustrationSnippet(entryId, archivedLabel(image)));
+    const blob = await readImageBlob(image);
+    await copyImageBlobToClipboard(blob);
     copiedId.value = image.attachmentId;
     if (copiedTimer) clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => {
       if (copiedId.value === image.attachmentId) copiedId.value = null;
     }, 1800);
-  } catch {
-    // 剪贴板在部分受限上下文不可写时静默忽略。
+  } catch (cause) {
+    notifications?.error('复制图片失败', toErrorMessage(cause));
   }
 }
 
@@ -205,6 +210,55 @@ function openLightbox(index: number) {
   emit('previewImages', { items, index });
 }
 
+function imageMenuItems(image: SessionGeneratedImage): AppContextMenuItem[] {
+  const items: AppContextMenuItem[] = [
+    { id: 'preview', label: '查看大图', icon: 'i-mingcute-zoom-in-line' },
+    { id: 'copy', label: '复制图片', icon: 'i-mingcute-copy-2-line' }
+  ];
+  if (archivedEntryId(image)) {
+    if (canOpenArchived(image)) {
+      items.push({
+        id: 'open-archived',
+        label: '在资料树中查看',
+        icon: 'i-mingcute-folder-open-line',
+        separatorBefore: true
+      });
+    }
+  } else {
+    items.push({
+      id: 'save',
+      label: '保存到资料树',
+      icon: 'i-mingcute-save-2-line',
+      disabled: Boolean(saveDisabledReason.value),
+      separatorBefore: true
+    });
+  }
+  if (hasPinia) {
+    items.push({
+      id: 'regenerate',
+      label: '以此参数再生成',
+      icon: 'i-mingcute-refresh-2-line',
+      separatorBefore: true
+    });
+  }
+  items.push({
+    id: 'toggle-details',
+    label: expandedIds.value[image.attachmentId] ? '收起参数' : '参数详情',
+    icon: 'i-mingcute-information-line',
+    separatorBefore: !hasPinia
+  });
+  return items;
+}
+
+function handleMenuSelect(image: SessionGeneratedImage, index: number, id: string) {
+  if (id === 'preview') openLightbox(index);
+  else if (id === 'copy') void copyImage(image);
+  else if (id === 'open-archived') openArchived(image);
+  else if (id === 'save') openSaveDialog(image);
+  else if (id === 'regenerate') regenerate(image);
+  else if (id === 'toggle-details') toggleDetails(image.attachmentId);
+}
+
 function extraParamSummary(image: SessionGeneratedImage): string {
   const params = image.generation.params;
   if (!params) return '';
@@ -225,24 +279,26 @@ function extraParamSummary(image: SessionGeneratedImage): string {
     aria-label="生成的图片"
   >
     <article v-for="(image, index) in props.images" :key="image.attachmentId" class="agent-generated-card">
-      <button
-        type="button"
-        class="agent-generated-preview"
-        :aria-label="`查看大图 ${image.fileName}`"
-        @click="openLightbox(index)"
-      >
-        <img
-          v-if="loadedUrls[image.attachmentId]"
-          class="agent-generated-thumb"
-          :src="loadedUrls[image.attachmentId]"
-          :alt="image.fileName"
-          decoding="async"
-        />
-        <span v-else class="agent-generated-placeholder">
-          <span class="i-mingcute-pic-line size-6" aria-hidden="true" />
-          <span>{{ failedIds[image.attachmentId] ? '图片读取失败' : '正在加载预览…' }}</span>
-        </span>
-      </button>
+      <AppContextMenu :items="imageMenuItems(image)" @select="handleMenuSelect(image, index, $event)">
+        <button
+          type="button"
+          class="agent-generated-preview"
+          :aria-label="`查看大图 ${image.fileName}`"
+          @click="openLightbox(index)"
+        >
+          <img
+            v-if="loadedUrls[image.attachmentId]"
+            class="agent-generated-thumb"
+            :src="loadedUrls[image.attachmentId]"
+            :alt="image.fileName"
+            decoding="async"
+          />
+          <span v-else class="agent-generated-placeholder">
+            <span class="i-mingcute-pic-line size-6" aria-hidden="true" />
+            <span>{{ failedIds[image.attachmentId] ? '图片读取失败' : '正在加载预览…' }}</span>
+          </span>
+        </button>
+      </AppContextMenu>
 
       <div class="agent-generated-body">
         <div class="agent-generated-meta">
@@ -254,6 +310,9 @@ function extraParamSummary(image: SessionGeneratedImage): string {
 
         <div class="agent-generated-actions">
           <div class="agent-generated-secondary">
+            <AppButton type="button" size="xs" variant="ghost" @click="copyImage(image)">
+              {{ copiedId === image.attachmentId ? '已复制' : '复制图片' }}
+            </AppButton>
             <AppButton
               type="button"
               size="xs"
@@ -271,9 +330,6 @@ function extraParamSummary(image: SessionGeneratedImage): string {
           <div class="agent-generated-archive">
             <template v-if="archivedEntryId(image)">
               <AppBadge>已保存至资料树</AppBadge>
-              <AppButton type="button" size="xs" variant="ghost" @click="copyIllustration(image)">
-                {{ copiedId === image.attachmentId ? '已复制' : '复制插图' }}
-              </AppButton>
               <AppButton
                 v-if="canOpenArchived(image)"
                 type="button"
@@ -422,6 +478,7 @@ function extraParamSummary(image: SessionGeneratedImage): string {
 .agent-generated-secondary,
 .agent-generated-archive {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }

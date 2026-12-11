@@ -8,9 +8,11 @@ import { AppContextMenu, type AppContextMenuItem } from '@/components/AppContext
 import { AppAlertDialog } from '@/components/AppDialog';
 import { AppDropdownMenu, AppDropdownMenuItem } from '@/components/AppDropdownMenu';
 import { AppTooltip } from '@/components/AppTooltip';
-import { canChooseOpener, FilePreview, runFileAction, useCreationStore } from '@/features/creation';
+import { canChooseOpener, FilePreview, readFileBlob, runFileAction, useCreationStore } from '@/features/creation';
 import { useEditorStore, useHistoryStore, useReviewStore } from '@/features/editor';
+import { useNotificationStore } from '@/features/notifications';
 import { useWorkbenchStore } from '@/features/workbench';
+import { copyImageBlobToClipboard } from '@/utils/clipboard-image';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
 import EntryDialogs from './EntryDialogs.vue';
@@ -43,7 +45,12 @@ const rows = computed(() =>
 );
 const fileMenu = computed<AppContextMenuItem[]>(() => [
   { id: 'open', label: '打开' },
-  ...(target.value && isImageFile(target.value) ? [{ id: 'open-external', label: '用外部程序打开' }] : []),
+  ...(target.value && isImageFile(target.value)
+    ? [
+        { id: 'copy-image', label: '复制图片' },
+        { id: 'open-external', label: '用外部程序打开' }
+      ]
+    : []),
   ...(canChooseOpener ? [{ id: 'open-with', label: '打开方式…' }] : []),
   { id: 'show-in-folder', label: '在文件夹中显示' }
 ]);
@@ -172,6 +179,16 @@ async function selectAction(id: string) {
     return;
   }
   const entry = target.value!;
+  if (id === 'copy-image') {
+    try {
+      const blob = await readFileBlob(creation.workId!, entry);
+      await copyImageBlobToClipboard(blob);
+      useNotificationStore().info('已复制图片', entry.title);
+    } catch (cause) {
+      error.value = toErrorMessage(cause);
+    }
+    return;
+  }
   if (id === 'open-external') {
     await openFile(entry, 'open', true);
     return;

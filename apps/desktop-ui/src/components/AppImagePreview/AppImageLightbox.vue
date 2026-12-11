@@ -8,7 +8,11 @@ import {
   DialogTitle,
   VisuallyHidden
 } from 'reka-ui';
-import { computed, ref, useSlots, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, useSlots, watch } from 'vue';
+
+import { AppContextMenu, type AppContextMenuItem } from '@/components/AppContextMenu';
+import { provideOverlayLayer } from '@/composables';
+import { copyImageBlobToClipboard } from '@/utils/clipboard-image';
 
 import AppImageLightboxFilmstrip from './AppImageLightboxFilmstrip.vue';
 import type { AppImagePreviewItem } from './types';
@@ -30,6 +34,7 @@ const props = withDefaults(
 );
 
 const activeIndex = defineModel<number | null>('activeIndex', { required: true });
+provideOverlayLayer('modal-control');
 const slots = useSlots();
 const hasAside = computed(() => props.asideAvailable !== false && Boolean(slots.aside));
 const asideOpen = ref(props.defaultAsideOpen);
@@ -51,7 +56,44 @@ const adjacentItems = computed(() => {
   // 两张图片时前后邻项相同；按 id 去重，避免重复预加载。
   return previous.id === next.id ? [previous] : [previous, next];
 });
-const { originalSrc, isLoading, errorMessage } = useOriginalImage(currentItem, adjacentItems);
+const { originalSrc, currentBlob, isLoading, errorMessage } = useOriginalImage(currentItem, adjacentItems);
+const copying = ref(false);
+const copyState = ref<'idle' | 'copied' | 'error'>('idle');
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+function resetCopyState() {
+  if (copyTimer) {
+    clearTimeout(copyTimer);
+    copyTimer = null;
+  }
+  copyState.value = 'idle';
+}
+
+async function copyCurrentImage() {
+  const item = currentItem.value;
+  if (!item || copying.value) return;
+  copying.value = true;
+  try {
+    const blob = currentBlob.value ?? (await item.loadOriginal());
+    await copyImageBlobToClipboard(blob);
+    copyState.value = 'copied';
+  } catch {
+    copyState.value = 'error';
+  } finally {
+    copying.value = false;
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyState.value = 'idle';
+      copyTimer = null;
+    }, 1800);
+  }
+}
+
+const copyButtonLabel = computed(() => {
+  if (copyState.value === 'copied') return '已复制图片';
+  if (copyState.value === 'error') return '复制图片失败';
+  return '复制图片';
+});
 
 const viewportRef = ref<HTMLElement | null>(null);
 const imageRef = ref<HTMLImageElement | null>(null);
@@ -71,6 +113,36 @@ const {
   onKeydown: onZoomKeydown
 } = useImageZoom({ viewportRef, imageRef, resetKey: activeIndex });
 const zoomPercentage = computed(() => `${Math.round(zoomScale.value * 100)}%`);
+
+const contextMenuItems = computed<AppContextMenuItem[]>(() => [
+  {
+    id: 'copy-image',
+    label: '复制图片',
+    icon: 'i-mingcute-copy-2-line',
+    disabled: !currentItem.value || isLoading.value || copying.value
+  },
+  { id: 'zoom-in', label: '放大', icon: 'i-mingcute-zoom-in-line', separatorBefore: true },
+  { id: 'zoom-out', label: '缩小', icon: 'i-mingcute-zoom-out-line' },
+  { id: 'zoom-reset', label: '重置缩放', disabled: !isZoomed.value },
+  ...(hasAside.value
+    ? [
+        {
+          id: 'toggle-aside',
+          label: asideOpen.value ? `收起${props.asideLabel}` : `查看${props.asideLabel}`,
+          icon: 'i-mingcute-information-line',
+          separatorBefore: true
+        }
+      ]
+    : [])
+]);
+
+function handleContextAction(id: string) {
+  if (id === 'copy-image') void copyCurrentImage();
+  else if (id === 'zoom-in') zoomIn();
+  else if (id === 'zoom-out') zoomOut();
+  else if (id === 'zoom-reset') resetZoom();
+  else if (id === 'toggle-aside' && hasAside.value) asideOpen.value = !asideOpen.value;
+}
 
 function close() {
   activeIndex.value = null;
@@ -108,6 +180,14 @@ watch(isOpen, open => {
 watch(hasAside, available => {
   if (!available) asideOpen.value = false;
 });
+
+watch(currentItem, () => {
+  resetCopyState();
+});
+
+onBeforeUnmount(() => {
+  resetCopyState();
+});
 </script>
 
 <template>
@@ -132,6 +212,20 @@ watch(hasAside, available => {
         </div>
 
         <div class="app-image-lightbox-top-actions">
+          <button
+            class="app-image-lightbox-button"
+            type="button"
+            :aria-label="copyButtonLabel"
+            :title="copyButtonLabel"
+            :disabled="!currentItem || isLoading || copying"
+            @click="copyCurrentImage"
+          >
+            <span
+              :class="copyState === 'copied' ? 'i-mingcute-check-line' : 'i-mingcute-copy-2-line'"
+              class="size-5"
+              aria-hidden="true"
+            />
+          </button>
           <button
             v-if="hasAside"
             class="app-image-lightbox-button"
@@ -160,32 +254,41 @@ watch(hasAside, available => {
               <span class="i-mingcute-left-line size-5" aria-hidden="true" />
             </button>
 
-            <div ref="viewportRef" class="app-image-lightbox-viewport" @click.self="close" @wheel.prevent="onZoomWheel">
-              <span v-if="isLoading" class="app-image-lightbox-hint">正在加载原图...</span>
-              <span v-else-if="errorMessage" class="app-image-lightbox-hint app-image-lightbox-error">
-                {{ errorMessage }}
-              </span>
-              <img
-                v-else-if="originalSrc"
-                ref="imageRef"
-                :class="[
-                  'app-image-lightbox-image',
-                  isZoomed && 'app-image-lightbox-image-pannable',
-                  isPanning && 'app-image-lightbox-image-panning'
-                ]"
-                :src="originalSrc"
-                :alt="currentItem?.alt"
-                :style="imageStyle"
-                decoding="async"
-                draggable="false"
-                @error="markOriginalRenderFailed"
-                @dblclick="onZoomDoubleClick"
-                @pointerdown="onZoomPointerDown"
-                @pointermove="onZoomPointerMove"
-                @pointerup="onZoomPointerUp"
-                @pointercancel="onZoomPointerUp"
-              />
-            </div>
+            <AppContextMenu :items="contextMenuItems" @select="handleContextAction">
+              <div class="app-image-lightbox-context-area" @click.self="close">
+                <div
+                  ref="viewportRef"
+                  class="app-image-lightbox-viewport"
+                  @click.self="close"
+                  @wheel.prevent="onZoomWheel"
+                >
+                  <span v-if="isLoading" class="app-image-lightbox-hint">正在加载原图...</span>
+                  <span v-else-if="errorMessage" class="app-image-lightbox-hint app-image-lightbox-error">
+                    {{ errorMessage }}
+                  </span>
+                  <img
+                    v-else-if="originalSrc"
+                    ref="imageRef"
+                    :class="[
+                      'app-image-lightbox-image',
+                      isZoomed && 'app-image-lightbox-image-pannable',
+                      isPanning && 'app-image-lightbox-image-panning'
+                    ]"
+                    :src="originalSrc"
+                    :alt="currentItem?.alt"
+                    :style="imageStyle"
+                    decoding="async"
+                    draggable="false"
+                    @error="markOriginalRenderFailed"
+                    @dblclick="onZoomDoubleClick"
+                    @pointerdown="onZoomPointerDown"
+                    @pointermove="onZoomPointerMove"
+                    @pointerup="onZoomPointerUp"
+                    @pointercancel="onZoomPointerUp"
+                  />
+                </div>
+              </div>
+            </AppContextMenu>
 
             <button
               v-if="props.items.length > 1"
@@ -267,6 +370,10 @@ watch(hasAside, available => {
   box-shadow: var(--media-overlay-focus-shadow);
 }
 
+.app-image-lightbox-button:disabled {
+  @apply cursor-not-allowed opacity-50;
+}
+
 .app-image-lightbox-top-actions {
   @apply absolute right-4 top-4 z-$z-modal-control flex items-center gap-2;
 }
@@ -292,6 +399,10 @@ watch(hasAside, available => {
   background: var(--popover);
   border-color: var(--border-subtle);
   color: var(--foreground);
+}
+
+.app-image-lightbox-context-area {
+  @apply flex min-h-0 min-w-0 flex-1 self-stretch;
 }
 
 .app-image-lightbox-viewport {

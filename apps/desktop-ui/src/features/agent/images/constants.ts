@@ -12,7 +12,6 @@ import {
   type ImageResolutionSize
 } from '@chaptale/agent-host/protocol';
 import type { ImageGenerationRecordInput } from '@chaptale/creation/contracts';
-import { formatIllustration } from '@chaptale/creation/text';
 
 export interface ImageApiDescriptor {
   value: ImageGenerationApi;
@@ -210,13 +209,4 @@ export function truncatePrompt(prompt: string, maxLength = 36): string {
   const collapsed = prompt.replace(/\s+/g, ' ').trim();
   if (!collapsed) return '';
   return collapsed.length > maxLength ? `${collapsed.slice(0, maxLength)}…` : collapsed;
-}
-
-/** 构造正文 Markdown 插图语法 `![说明](entry:<id>)`，与编辑器插图逻辑保持一致。 */
-export function formatIllustrationSnippet(entryId: string, label: string): string {
-  const caption = label
-    .replace(/\.[^.]+$/, '')
-    .replace(/[\]\r\n]/g, '')
-    .trim();
-  return formatIllustration({ caption: caption || '插图', entryId });
 }
