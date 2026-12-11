@@ -10,3 +10,6 @@ export function createGetPlatformApi(): ChaptaleDesktopApi['getPlatform'] {
 export function createEditCommandApi(): ChaptaleDesktopApi['editCommand'] {
   return command => ipcRenderer.invoke(IPC_CHANNELS.app.editCommand, command);
 }
+export function createCopyImageApi(): NonNullable<ChaptaleDesktopApi['copyImage']> {
+  return data => ipcRenderer.invoke(IPC_CHANNELS.app.copyImage, data);
+}

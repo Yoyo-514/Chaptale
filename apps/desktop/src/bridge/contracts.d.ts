@@ -124,6 +124,8 @@ export type ChaptaleDesktopApi = {
   };
   getPlatform: () => Promise<AppPlatformResult>;
   editCommand: (command: EditCommand) => Promise<void>;
+  /** 把 PNG/JPEG 等图片字节写入系统剪贴板。 */
+  copyImage?: (data: Uint8Array) => Promise<void>;
   help: {
     getAbout: () => Promise<AppAboutInfo>;
     reportIssue: () => Promise<void>;

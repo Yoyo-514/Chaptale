@@ -54,7 +54,8 @@ export const IPC_CHANNELS = {
   },
   app: {
     getPlatform: 'app:get-platform',
-    editCommand: 'app:edit-command'
+    editCommand: 'app:edit-command',
+    copyImage: 'app:copy-image'
   },
   help: {
     getAbout: 'help:get-about',

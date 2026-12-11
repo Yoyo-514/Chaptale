@@ -5,7 +5,7 @@ import type { CreationCommands, CreationEvent } from '@chaptale/creation/contrac
 
 import { APPLICATION_HOST_CHANNELS } from '../bridge/channels';
 import type { ChaptaleDesktopApi } from '../bridge/contracts';
-import { createEditCommandApi, createGetPlatformApi } from './api/app';
+import { createCopyImageApi, createEditCommandApi, createGetPlatformApi } from './api/app';
 import { createCloudSyncApi } from './api/cloud-sync';
 import { createDataDirectoryApi } from './api/data-directory';
 import { createHelpApi } from './api/help';
@@ -40,6 +40,7 @@ const desktopApi: ChaptaleDesktopApi = {
   scheduledBackup: createScheduledBackupApi(),
   getPlatform: createGetPlatformApi(),
   editCommand: createEditCommandApi(),
+  copyImage: createCopyImageApi(),
   help: createHelpApi(),
   windowControl: createWindowControlApi(),
   dataDirectory: createDataDirectoryApi(),

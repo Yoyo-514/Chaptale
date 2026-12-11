@@ -1,3 +1,4 @@
+import { ClipboardItem, clipboard, nativeImage } from 'electron';
 import { hostname } from 'node:os';
 
 import type { CreationClient } from '@chaptale/creation/contracts';
@@ -52,6 +53,13 @@ export function registerApplicationIpc(
   registerHelpIpc(context.settingsService);
   handleValidatedIpc(IPC_CHANNELS.app.editCommand, EditCommandValidator, (event, command: EditCommand) => {
     if (!event.sender.isDestroyed()) event.sender[command]();
+  });
+  handleTrustedIpc(IPC_CHANNELS.app.copyImage, async (_event, data: Uint8Array) => {
+    if (!(data instanceof Uint8Array) || data.byteLength === 0) throw new Error('图片数据无效');
+    const image = nativeImage.createFromBuffer(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+    if (image.isEmpty()) throw new Error('无法解码图片数据');
+    const png = image.toPNG();
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) })]);
   });
   handleTrustedIpc(
     IPC_CHANNELS.app.getPlatform,

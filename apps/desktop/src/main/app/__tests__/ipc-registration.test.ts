@@ -20,16 +20,21 @@ import { registerApplicationIpc } from '../ipc-registry';
 
 type IpcValidator = { Check(value: unknown): boolean };
 type Registration =
-  | { kind: 'trusted'; channel: string }
+  | { kind: 'trusted'; channel: string; handler?: (...args: unknown[]) => unknown }
   | { kind: 'validated'; channel: string; validator: IpcValidator };
 
 const registrationMock = vi.hoisted(() => ({
-  registrations: [] as Registration[]
+  registrations: [] as Registration[],
+  write: vi.fn(async () => undefined),
+  createFromBuffer: vi.fn((buffer: Buffer) => ({
+    isEmpty: () => buffer.byteLength === 0 || buffer[0] === 0,
+    toPNG: () => buffer
+  }))
 }));
 
 vi.mock('../../infra/security/trusted-ipc', () => ({
-  handleTrustedIpc: vi.fn((channel: string) => {
-    registrationMock.registrations.push({ kind: 'trusted', channel });
+  handleTrustedIpc: vi.fn((channel: string, handler?: (...args: unknown[]) => unknown) => {
+    registrationMock.registrations.push({ kind: 'trusted', channel, handler });
   })
 }));
 
@@ -41,6 +46,15 @@ vi.mock('../../infra/security/validated-ipc', () => ({
 
 vi.mock('electron', () => ({
   app: { getVersion: () => '0.1.0' },
+  ClipboardItem: class FakeClipboardItem {
+    constructor(readonly items: Record<string, unknown>) {}
+  },
+  clipboard: {
+    write: registrationMock.write
+  },
+  nativeImage: {
+    createFromBuffer: registrationMock.createFromBuffer
+  },
   BrowserWindow: {
     fromWebContents: vi.fn()
   }
@@ -57,6 +71,7 @@ const expectedRegistrations: Registration[] = [
   validated(IPC_CHANNELS.window.zoom, WindowZoomArgsValidator),
   trusted(IPC_CHANNELS.app.getPlatform),
   validated(IPC_CHANNELS.app.editCommand, EditCommandValidator),
+  trusted(IPC_CHANNELS.app.copyImage),
   trusted(IPC_CHANNELS.settings.getState),
   validated(IPC_CHANNELS.settings.update, UpdateChaptaleSettingsArgsValidator),
   trusted(IPC_CHANNELS.settings.openConfigDir),
@@ -143,5 +158,24 @@ describe('renderer → main IPC 注册边界', () => {
         }
       }
     }
+  });
+
+  it('app:copy-image 将有效图片字节写入系统剪贴板并拒绝空或不可解码数据', async () => {
+    registrationMock.write.mockClear();
+    registrationMock.createFromBuffer.mockClear();
+    registerApplicationIpc(createContext(), {} as CreationClient);
+
+    const copyRegistration = registrationMock.registrations.find(item => item.channel === IPC_CHANNELS.app.copyImage);
+    expect(copyRegistration?.kind).toBe('trusted');
+    const handler = copyRegistration?.kind === 'trusted' ? copyRegistration.handler : undefined;
+    expect(handler).toBeTypeOf('function');
+
+    const payload = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    await handler!({}, payload);
+    expect(registrationMock.createFromBuffer).toHaveBeenCalledTimes(1);
+    expect(registrationMock.write).toHaveBeenCalledTimes(1);
+
+    await expect(handler!({}, new Uint8Array())).rejects.toThrow('图片数据无效');
+    await expect(handler!({}, new Uint8Array([0x00]))).rejects.toThrow('无法解码图片数据');
   });
 });
