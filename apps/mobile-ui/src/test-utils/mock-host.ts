@@ -61,6 +61,7 @@ export function createSampleEntry(overrides: Partial<Entry> = {}): Entry {
     format: 'markdown',
     fileName: null,
     wordCount: 4,
+    charCount: 4,
     revisionId: 'rev-1',
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_000_000,
