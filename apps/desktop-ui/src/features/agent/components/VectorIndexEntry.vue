@@ -114,7 +114,7 @@ function openSettings() {
       </AppTooltip>
     </PopoverTrigger>
     <PopoverPortal>
-      <PopoverContent class="vector-index-popover" side="top" align="start" :side-offset="6">
+      <PopoverContent class="vector-index-popover" side="top" align="end" :side-offset="6">
         <h3>语义检索索引</h3>
         <p v-if="!status && !error">正在读取…</p>
         <template v-else-if="status?.running">

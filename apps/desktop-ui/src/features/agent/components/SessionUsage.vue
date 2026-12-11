@@ -4,11 +4,17 @@ import { computed } from 'vue';
 
 import type { SessionUsage } from '@chaptale/agent-host/protocol';
 
+import { AppTooltip } from '@/components/AppTooltip';
+
 const props = defineProps<{ usage?: SessionUsage }>();
 const numbers = new Intl.NumberFormat('zh-CN');
 const format = (value: number | null | undefined) =>
   value === null || value === undefined ? '未知' : numbers.format(value);
 const label = computed(() => {
+  const percent = props.usage?.context?.percent;
+  return percent === null || percent === undefined ? '未知' : `${Math.round(percent)}%`;
+});
+const tooltipText = computed(() => {
   const percent = props.usage?.context?.percent;
   return percent === null || percent === undefined ? '上下文未知' : `上下文约 ${Math.round(percent)}%`;
 });
@@ -16,7 +22,11 @@ const label = computed(() => {
 
 <template>
   <PopoverRoot>
-    <PopoverTrigger type="button" class="agent-usage-trigger" aria-label="会话用量">{{ label }}</PopoverTrigger>
+    <PopoverTrigger as-child>
+      <AppTooltip :text="tooltipText">
+        <button type="button" class="agent-usage-trigger" aria-label="会话用量">{{ label }}</button>
+      </AppTooltip>
+    </PopoverTrigger>
     <PopoverPortal>
       <PopoverContent class="agent-usage-details" side="top" align="end" :side-offset="6">
         <h3>本会话累计用量</h3>
@@ -40,6 +50,7 @@ const label = computed(() => {
 
 <style lang="scss">
 .agent-usage-trigger {
+  flex-shrink: 0;
   border: 0;
   border-radius: var(--radius-control-sm);
   background: transparent;
@@ -47,6 +58,7 @@ const label = computed(() => {
   padding: 3px 6px;
   font-size: var(--ui-caption-size);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
   &:hover,
   &[data-state='open'] {

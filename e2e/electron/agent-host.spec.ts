@@ -456,7 +456,7 @@ test('会话用量可用键盘查看，手动压缩走真实宿主且保留草�
   await page.getByRole('button', { name: '切换会话', exact: true }).click();
   await page.getByRole('menuitem', { name: '查看用量验收历史', exact: true }).click();
   const usage = page.getByRole('button', { name: '会话用量', exact: true });
-  await expect(usage).toHaveText('上下文约 32%');
+  await expect(usage).toHaveText('32%');
   await usage.focus();
   await page.keyboard.press('Enter');
   const details = page.getByRole('dialog', { name: '会话用量', exact: true });
@@ -470,13 +470,13 @@ test('会话用量可用键盘查看，手动压缩走真实宿主且保留草�
   // 无需压缩是一条普通提示，不按错误播报。
   await expect(page.getByRole('status').filter({ hasText: '对话内容较少，暂时无需压缩' })).toBeVisible();
   await expect(page.getByLabel('消息', { exact: true })).toHaveValue('压缩操作保留草稿');
-  await expect(usage).toHaveText('上下文约 32%');
+  await expect(usage).toHaveText('32%');
   // 刷新后回到作品库，从会话菜单重新打开同一会话。
   await page.reload();
   await openSessions();
   await page.getByRole('button', { name: '切换会话', exact: true }).click();
   await page.getByRole('menuitem', { name: '查看用量验收历史', exact: true }).click();
-  await expect(usage).toHaveText('上下文约 32%');
+  await expect(usage).toHaveText('32%');
   await usage.click();
   await expect(details).toBeVisible();
   await page.keyboard.press('Escape');

@@ -357,7 +357,7 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
         </div>
         <p class="agent-user-queue-status">
           <span
-            :class="queuedItem.delivery === 'followUp' ? 'i-mingcute-time-line' : 'i-mingcute-send-plane-line'"
+            :class="queuedItem.delivery === 'followUp' ? 'i-mingcute-time-line' : 'i-mingcute-arrow-up-line'"
             class="size-3.5 shrink-0"
             aria-hidden="true"
           />
@@ -404,7 +404,7 @@ onBeforeUnmount(() => clearStreamingMarkdownCache(streamKey(lastIndex.value)));
         </div>
         <p v-if="!item.error && item.delivery" class="agent-user-queue-status">
           <span
-            :class="item.delivery === 'followUp' ? 'i-mingcute-time-line' : 'i-mingcute-send-plane-line'"
+            :class="item.delivery === 'followUp' ? 'i-mingcute-time-line' : 'i-mingcute-arrow-up-line'"
             class="size-3.5 shrink-0"
             aria-hidden="true"
           />

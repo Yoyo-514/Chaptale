@@ -17,9 +17,9 @@ afterEach(() => {
   wrapper?.unmount();
 });
 
-it('上下文用约字提示估算，详情展示SDK记录的四项累计用量', async () => {
+it('触发按钮以紧凑百分比展示，详情展示SDK记录的四项累计用量', async () => {
   wrapper = mount(SessionUsage, { props: { usage }, attachTo: document.body });
-  expect(wrapper.get('button').text()).toBe('上下文约 32%');
+  expect(wrapper.get('button').text()).toBe('32%');
   await wrapper.get('button').trigger('click');
   await flushPromises();
   const details = document.querySelector('[role="dialog"]')!;
@@ -38,9 +38,9 @@ it('压缩后的未知上下文保留累计统计，取得新用量后恢复百�
   wrapper = mount(SessionUsage, {
     props: { usage: { ...usage, context: { tokens: null, percent: null, contextWindow: 100000 } } }
   });
-  expect(wrapper.get('button').text()).toBe('上下文未知');
+  expect(wrapper.get('button').text()).toBe('未知');
   await wrapper.setProps({ usage });
-  expect(wrapper.get('button').text()).toBe('上下文约 32%');
+  expect(wrapper.get('button').text()).toBe('32%');
   await wrapper.setProps({ usage: { ...usage, context: undefined } });
-  expect(wrapper.get('button').text()).toBe('上下文未知');
+  expect(wrapper.get('button').text()).toBe('未知');
 });

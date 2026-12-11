@@ -68,7 +68,9 @@ it('压缩期间保留草稿并禁用发送和切换模型，停止按钮明确�
   agent.state.sessions[0].compacting = false;
   await flushPromises();
   expect(wrapper.find('button[aria-label="稍后处理"]').exists()).toBe(true);
-  expect(wrapper.find('button[aria-label="立即插话"]').exists()).toBe(true);
+  const steerButton = wrapper.get('button[aria-label="立即插话"]');
+  expect(steerButton.classes()).toContain('app-button-secondary');
+  expect(steerButton.find('.i-mingcute-arrow-up-line').exists()).toBe(true);
   expect(wrapper.find('button[aria-label="停止生成"]').exists()).toBe(true);
   expect(wrapper.get('textarea').attributes('placeholder')).toContain('Enter 插话');
   expect(wrapper.get('textarea').attributes('placeholder')).toContain('Ctrl + Shift + Enter 稍后处理');
@@ -83,6 +85,19 @@ it('压缩期间保留草稿并禁用发送和切换模型，停止按钮明确�
   expect(wrapper.find('[role="status"]').exists()).toBe(false);
   expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined();
   expect(wrapper.get('[aria-label="会话模型"]').attributes('disabled')).toBeUndefined();
+
+  // 模型与模式位于输入框下方元信息行左侧，输入框内左侧首项为添加附件，发送/插话/停止始终留在右侧分组。
+  const toolsStart = wrapper.get('.agent-composer-tools-start');
+  const toolsEnd = wrapper.get('.agent-composer-tools-end');
+  const metaStart = wrapper.get('.agent-composer-meta-start');
+  const metaEnd = wrapper.get('.agent-composer-meta-end');
+  expect(toolsStart.find('[aria-label="会话模型"]').exists()).toBe(false);
+  expect(toolsStart.find('[aria-label="修改模式"]').exists()).toBe(false);
+  expect(toolsStart.find('button').attributes('aria-label')).toBe('添加附件');
+  expect(toolsEnd.find('button[aria-label="发送"]').exists()).toBe(true);
+  expect(metaStart.find('[aria-label="会话模型"]').exists()).toBe(true);
+  expect(metaStart.find('[aria-label="修改模式"]').exists()).toBe(true);
+  expect(metaEnd.find('button[aria-label="会话用量"]').exists()).toBe(true);
 });
 
 it('引用到对话显示待发选区芯片并聚焦输入框，移除或发送后清理芯片', async () => {
@@ -116,8 +131,13 @@ it('引用到对话显示待发选区芯片并聚焦输入框，移除或发送�
     }
   };
   agent.connected = true;
+  agent.scope = 'work-1';
   agent.activeId = session.id;
   wrapper = mount(MessageComposer, { attachTo: document.body, global: { plugins: [pinia] } });
+
+  // 输入框下方底行右侧分组最右为语义检索索引入口，左侧分组依次为会话模型和修改模式。
+  const metaEndButtons = wrapper.get('.agent-composer-meta-end').findAll('button');
+  expect(metaEndButtons.map(button => button.attributes('aria-label'))).toEqual(['会话用量', '语义检索索引']);
 
   const quote = {
     workId: 'work-1',

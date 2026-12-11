@@ -393,114 +393,121 @@ function mode(value: string) {
           @focus="syncCaret"
         />
         <div class="agent-composer-tools">
-          <AppSelect
-            aria-label="会话模型"
-            variant="ghost"
-            content-size="md"
-            class="agent-model-picker"
-            :disabled="agent.active?.running"
-            :model-value="modelKey"
-            :placeholder="modelPlaceholder"
-            @update:model-value="model"
-          >
-            <AppSelectItem
-              v-for="item in agent.state?.models"
-              :key="JSON.stringify([item.provider, item.id])"
-              :value="JSON.stringify({ provider: item.provider, id: item.id })"
-            >
-              {{ item.name }}
-              <template v-if="item.supportsImages" #hint>图片</template>
-            </AppSelectItem>
-            <AppSelectItem value="configure">配置模型…</AppSelectItem>
-          </AppSelect>
-          <AppSelect
-            aria-label="修改模式"
-            variant="ghost"
-            content-size="sm"
-            :model-value="agent.active ? agent.active.mode : agent.composeMode"
-            @update:model-value="mode"
-          >
-            <AppSelectItem v-for="item in modes" :key="item.value" :value="item.value">{{ item.label }}</AppSelectItem>
-          </AppSelect>
-          <span class="flex-1" />
-          <AppTooltip v-if="canMention" text="引用作品条目 (@)">
-            <AppButton type="button" icon size="sm" variant="ghost" aria-label="引用作品条目" @click="triggerMention">
-              <span class="i-mingcute-at-line size-4" aria-hidden="true" />
-            </AppButton>
-          </AppTooltip>
-          <AppTooltip text="添加附件">
-            <AppButton
-              type="button"
-              icon
-              size="sm"
-              variant="ghost"
-              aria-label="添加附件"
-              :disabled="!editable"
-              @click="agent.pickAttachments()"
-            >
-              <span class="i-mingcute-attachment-line size-4" aria-hidden="true" />
-            </AppButton>
-          </AppTooltip>
-          <template v-if="agent.active?.running">
-            <template v-if="canQueueWhileRunning">
-              <AppTooltip text="稍后处理 (Ctrl+Shift+Enter)">
-                <AppButton
-                  type="button"
-                  icon
-                  size="sm"
-                  variant="ghost"
-                  aria-label="稍后处理"
-                  @click="agent.send('followUp')"
-                >
-                  <span class="i-mingcute-time-line size-4" aria-hidden="true" />
-                </AppButton>
-              </AppTooltip>
-              <AppTooltip text="立即插话 (Enter)">
-                <AppButton
-                  class="agent-send-button"
-                  type="submit"
-                  icon
-                  size="sm"
-                  variant="primary"
-                  aria-label="立即插话"
-                >
-                  <span class="i-mingcute-send-plane-line size-4" aria-hidden="true" />
-                </AppButton>
-              </AppTooltip>
-            </template>
-            <AppTooltip :text="agent.active.compacting ? '停止压缩' : '停止生成'">
+          <div class="agent-composer-tools-start">
+            <AppTooltip text="添加附件">
               <AppButton
                 type="button"
                 icon
                 size="sm"
                 variant="ghost"
-                :aria-label="agent.active.compacting ? '停止压缩' : '停止生成'"
-                @click="agent.perform(() => getDesktopApi().agentHost.request('cancel', { id: agent.activeId! }))"
-                ><span class="i-mingcute-stop-fill size-4" aria-hidden="true"
-              /></AppButton>
+                aria-label="添加附件"
+                :disabled="!editable"
+                @click="agent.pickAttachments()"
+              >
+                <span class="i-mingcute-attachment-line size-4" aria-hidden="true" />
+              </AppButton>
             </AppTooltip>
-          </template>
-          <AppTooltip v-else text="发送 (Enter)">
-            <AppButton
-              class="agent-send-button"
-              type="submit"
-              icon
-              size="sm"
-              variant="primary"
-              aria-label="发送"
-              :disabled="!canSend"
-            >
-              <span class="i-mingcute-send-plane-line size-4" aria-hidden="true" />
-            </AppButton>
-          </AppTooltip>
+            <AppTooltip v-if="canMention" text="引用作品条目 (@)">
+              <AppButton type="button" icon size="sm" variant="ghost" aria-label="引用作品条目" @click="triggerMention">
+                <span class="i-mingcute-at-line size-4" aria-hidden="true" />
+              </AppButton>
+            </AppTooltip>
+          </div>
+          <div class="agent-composer-tools-end">
+            <template v-if="agent.active?.running">
+              <template v-if="canQueueWhileRunning">
+                <AppTooltip text="稍后处理 (Ctrl+Shift+Enter)">
+                  <AppButton
+                    type="button"
+                    icon
+                    size="sm"
+                    variant="ghost"
+                    aria-label="稍后处理"
+                    @click="agent.send('followUp')"
+                  >
+                    <span class="i-mingcute-time-line size-4" aria-hidden="true" />
+                  </AppButton>
+                </AppTooltip>
+                <AppTooltip text="立即插话 (Enter)">
+                  <AppButton
+                    class="agent-send-button"
+                    type="submit"
+                    icon
+                    size="sm"
+                    variant="secondary"
+                    aria-label="立即插话"
+                  >
+                    <span class="i-mingcute-arrow-up-line size-4" aria-hidden="true" />
+                  </AppButton>
+                </AppTooltip>
+              </template>
+              <AppTooltip :text="agent.active.compacting ? '停止压缩' : '停止生成'">
+                <AppButton
+                  type="button"
+                  icon
+                  size="sm"
+                  variant="ghost"
+                  :aria-label="agent.active.compacting ? '停止压缩' : '停止生成'"
+                  @click="agent.perform(() => getDesktopApi().agentHost.request('cancel', { id: agent.activeId! }))"
+                  ><span class="i-mingcute-stop-fill size-4" aria-hidden="true"
+                /></AppButton>
+              </AppTooltip>
+            </template>
+            <AppTooltip v-else text="发送 (Enter)">
+              <AppButton
+                class="agent-send-button"
+                type="submit"
+                icon
+                size="sm"
+                variant="primary"
+                aria-label="发送"
+                :disabled="!canSend"
+              >
+                <span class="i-mingcute-send-plane-line size-4" aria-hidden="true" />
+              </AppButton>
+            </AppTooltip>
+          </div>
         </div>
       </div>
     </div>
-    <div v-if="agent.active || agent.scope" class="agent-composer-meta agent-column">
-      <VectorIndexEntry v-if="agent.scope" :work-id="agent.scope" />
-      <span v-if="agent.active?.compacting" role="status">正在压缩…</span>
-      <span class="flex-1" />
-      <SessionUsage v-if="agent.active" :key="agent.active.id" :usage="agent.active.usage" />
+    <div class="agent-composer-meta agent-column">
+      <div class="agent-composer-meta-start">
+        <AppSelect
+          aria-label="会话模型"
+          variant="ghost"
+          content-size="md"
+          class="agent-model-picker"
+          :disabled="agent.active?.running"
+          :model-value="modelKey"
+          :placeholder="modelPlaceholder"
+          @update:model-value="model"
+        >
+          <AppSelectItem
+            v-for="item in agent.state?.models"
+            :key="JSON.stringify([item.provider, item.id])"
+            :value="JSON.stringify({ provider: item.provider, id: item.id })"
+          >
+            {{ item.name }}
+            <template v-if="item.supportsImages" #hint>图片</template>
+          </AppSelectItem>
+          <AppSelectItem value="configure">配置模型…</AppSelectItem>
+        </AppSelect>
+        <AppSelect
+          aria-label="修改模式"
+          variant="ghost"
+          content-size="sm"
+          class="agent-mode-picker"
+          :model-value="agent.active ? agent.active.mode : agent.composeMode"
+          @update:model-value="mode"
+        >
+          <AppSelectItem v-for="item in modes" :key="item.value" :value="item.value">{{ item.label }}</AppSelectItem>
+        </AppSelect>
+        <span v-if="agent.active?.compacting" role="status" class="agent-composer-status">正在压缩…</span>
+      </div>
+      <div v-if="agent.active || agent.scope" class="agent-composer-meta-end">
+        <SessionUsage v-if="agent.active" :key="agent.active.id" :usage="agent.active.usage" />
+        <VectorIndexEntry v-if="agent.scope" :work-id="agent.scope" />
+      </div>
     </div>
   </AppForm>
 </template>
@@ -514,11 +521,38 @@ function mode(value: string) {
 }
 .agent-composer-meta {
   display: flex;
+  min-width: 0;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding-top: 4px;
+  padding-top: 6px;
   color: var(--muted-foreground);
   font-size: var(--ui-caption-size);
+}
+.agent-composer-meta-start {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+}
+.agent-composer-meta-end {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.agent-composer-meta .app-select-trigger-ghost {
+  min-height: 28px;
+  padding: 3px 6px;
+  gap: 4px;
+  font-size: var(--ui-caption-size);
+  line-height: 18px;
+}
+.agent-composer-status {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .agent-composer-anchor {
   position: relative;
@@ -551,12 +585,26 @@ function mode(value: string) {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 2px;
+  justify-content: space-between;
+  gap: 8px;
   padding: 2px 8px 8px 6px;
+}
+.agent-composer-tools-start,
+.agent-composer-tools-end {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.agent-composer-tools-end {
+  flex-shrink: 0;
+  margin-left: auto;
 }
 .agent-model-picker {
   min-width: 0;
-  flex-shrink: 1;
+  flex: 0 1 auto;
+}
+.agent-mode-picker {
+  flex-shrink: 0;
 }
 .agent-send-button {
   border-radius: var(--radius-pill);
