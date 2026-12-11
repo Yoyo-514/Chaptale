@@ -5,7 +5,7 @@ import type { Entry, EntrySnapshot } from '../contracts/content.ts';
 import type { AgentWriteCommand, EntryChange } from '../contracts/review.ts';
 import { EntryLocationConflictError, RevisionConflictError } from '../errors.ts';
 import { mergeCandidate } from '../review/entry/merge.ts';
-import { countDocumentWords } from '../text.ts';
+import { countDocumentStats } from '../text.ts';
 
 /** 写入条目内容与目录的 Agent 指令。 */
 export type EntryWriteCommand = Exclude<
@@ -53,6 +53,7 @@ export function proposeEntry(
       content: input.kind === 'document' ? input.content : null,
       attributes: initialAttributes(input),
       wordCount: 0,
+      charCount: 0,
       revisionId: randomUUID(),
       createdAt: now,
       updatedAt: now
@@ -108,6 +109,8 @@ export function proposeEntry(
   assertEntryParent(entries, candidate);
   candidate.revisionId = randomUUID();
   candidate.updatedAt = Date.now();
-  candidate.wordCount = candidate.content === null ? 0 : countDocumentWords(candidate.content);
+  const stats = candidate.content === null ? null : countDocumentStats(candidate.content, candidate.format);
+  candidate.wordCount = stats?.words ?? 0;
+  candidate.charCount = stats?.characters ?? 0;
   return { base: existing?.base === null ? null : current, candidate };
 }

@@ -19,6 +19,8 @@ export interface Entry {
   /** 文件条目在作品目录中的文件名，添加时取原文件名，改名不变；其他条目为 null。 */
   fileName: string | null;
   wordCount: number;
+  /** 非空白全字符数（网文平台口径）；目录与文件条目为 0。 */
+  charCount: number;
   revisionId: string;
   createdAt: number;
   updatedAt: number;
@@ -63,6 +65,7 @@ export interface RevisionSummary {
   id: string;
   source: Revision['source'];
   wordCount: number;
+  charCount: number;
   createdAt: number;
 }
 

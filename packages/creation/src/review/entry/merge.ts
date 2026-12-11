@@ -2,7 +2,7 @@ import { diff3Merge } from 'node-diff3';
 
 import type { EntrySnapshot } from '../../contracts/content.ts';
 import type { EntryChange, EntryReviewView } from '../../contracts/review.ts';
-import { countDocumentWords } from '../../text.ts';
+import { countDocumentStats } from '../../text.ts';
 
 /** 合并正式稿的后续修改，冲突区保留双方原文，不改写任何已保存快照。 */
 export function mergeCandidate(change: EntryChange, current: EntrySnapshot | null): EntryReviewView {
@@ -52,7 +52,9 @@ export function mergeCandidate(change: EntryChange, current: EntrySnapshot | nul
       candidate.content = merged;
     }
   }
-  candidate.wordCount = candidate.content === null ? 0 : countDocumentWords(candidate.content);
+  const stats = candidate.content === null ? null : countDocumentStats(candidate.content, candidate.format);
+  candidate.wordCount = stats?.words ?? 0;
+  candidate.charCount = stats?.characters ?? 0;
   return { change, current, candidate, conflicts };
 }
 function display(value: string | number | string[] | null): string | null {

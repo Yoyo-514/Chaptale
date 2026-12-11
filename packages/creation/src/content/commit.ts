@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Document, Entry, EntrySnapshot, Revision } from '../contracts/content.ts';
 import { EntryLocationConflictError } from '../errors.ts';
 import type { CommitEffect, WorkRepository } from '../repository.ts';
-import { countDocumentWords } from '../text.ts';
+import { countDocumentStats } from '../text.ts';
 import { assertEntryParent } from './entries.ts';
 
 export interface SnapshotCommit {
@@ -34,11 +34,13 @@ export function applySnapshot(
   if (base && current && (current.parentId !== base.parentId || current.position !== base.position))
     throw new EntryLocationConflictError(current.parentId, current.position);
   assertEntryParent(work.listEntries(), candidate);
+  const stats = candidate.content === null ? null : countDocumentStats(candidate.content, candidate.format);
   const saved: EntrySnapshot = {
     ...candidate,
     revisionId: randomUUID(),
     updatedAt: Date.now(),
-    wordCount: candidate.content === null ? 0 : countDocumentWords(candidate.content)
+    wordCount: stats?.words ?? 0,
+    charCount: stats?.characters ?? 0
   };
   const revision = revisionFor(saved, base?.revisionId ?? null, source);
   if (!current) {

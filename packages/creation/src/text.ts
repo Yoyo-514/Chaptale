@@ -1,12 +1,17 @@
-/** 汉字逐字计数，其他字母数字连续段计一个词；插图行不计，标题与资料属性由调用方分开。 */
-export function countDocumentWords(content: string): number {
-  return (
-    content.replace(illustrationLine, '').match(/\p{Script=Han}|(?:(?!\p{Script=Han})[\p{L}\p{N}])+/gu)?.length ?? 0
-  );
-}
+import { ILLUSTRATION_LINE_PATTERN } from './word-count.ts';
 
-/** 插图独占一行：`![说明](entry:<图片文件条目ID>)`，只在 Markdown 文稿中生效；行尾的 \r 留在原文中。 */
-const illustrationLine = /^!\[([^\]\n]*)\]\(entry:([\w-]+)\)(?=\r?$)/gmu;
+export {
+  countDocumentCharacters,
+  countDocumentStats,
+  countDocumentWords,
+  pickWordCount,
+  stripMarkdownForCount,
+  type DocumentTextFormat,
+  type DocumentTextStats,
+  type WordCountMode
+} from './word-count.ts';
+
+const illustrationLine = ILLUSTRATION_LINE_PATTERN;
 /** Agent 看到的插图占位：`[插图：说明 entry:<ID>]`。 */
 const placeholderLine = /^\[插图：([^\]\n]*?) entry:([\w-]+)\](?=\r?$)/gmu;
 

@@ -12,7 +12,7 @@ import type {
 import type { ImageGenerationRecordInput } from '../contracts/image-generation.ts';
 import { assertNotTrashed, EntryLocationConflictError, RevisionConflictError } from '../errors.ts';
 import type { WorkRepository } from '../repository.ts';
-import { countDocumentWords } from '../text.ts';
+import { countDocumentStats } from '../text.ts';
 import { revisionFor } from './commit.ts';
 import { assertCover, assertEntryParent, initialAttributes } from './entries.ts';
 
@@ -20,6 +20,8 @@ import { assertCover, assertEntryParent, initialAttributes } from './entries.ts'
 export function createEntry(work: WorkRepository, input: CreateEntryInput): Entry {
   const now = Date.now();
   const content = input.kind === 'document' ? input.content : null;
+  const format = input.kind === 'document' ? input.format : null;
+  const stats = content === null ? null : countDocumentStats(content, format);
   const entry: Entry = {
     id: randomUUID(),
     parentId: input.parentId,
@@ -27,9 +29,10 @@ export function createEntry(work: WorkRepository, input: CreateEntryInput): Entr
     kind: input.kind,
     title: input.title,
     position: work.nextPosition(input.section, input.parentId),
-    format: input.kind === 'document' ? input.format : null,
+    format,
     fileName: null,
-    wordCount: content === null ? 0 : countDocumentWords(content),
+    wordCount: stats?.words ?? 0,
+    charCount: stats?.characters ?? 0,
     revisionId: randomUUID(),
     createdAt: now,
     updatedAt: now
@@ -63,6 +66,7 @@ export function insertFileEntry(
     format: null,
     fileName: input.fileName,
     wordCount: 0,
+    charCount: 0,
     revisionId: randomUUID(),
     createdAt: now,
     updatedAt: now
@@ -126,13 +130,15 @@ export function saveDocument(work: WorkRepository, input: SaveDocumentInput): En
     JSON.stringify(currentAttributes) === JSON.stringify(attributes)
   )
     return metadata;
+  const stats = countDocumentStats(input.content, input.format);
   const saved: Document = {
     ...current,
     title: input.title,
     format: input.format,
     content: input.content,
     attributes,
-    wordCount: countDocumentWords(input.content),
+    wordCount: stats.words,
+    charCount: stats.characters,
     revisionId: randomUUID(),
     updatedAt: Date.now()
   };

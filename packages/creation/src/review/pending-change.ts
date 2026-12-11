@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { EntrySnapshot } from '../contracts/content.ts';
 import type { PendingChange, ReviewTarget, ReviewView } from '../contracts/review.ts';
-import { countDocumentWords } from '../text.ts';
+import { countDocumentStats } from '../text.ts';
 
 /** 候选每次演进都有新身份；作者开始处理后保留其版本，不允许 Agent 覆盖。 */
 export function advanceChange<T extends PendingChange>(change: T, fields: Partial<T>): T {
@@ -11,11 +11,13 @@ export function advanceChange<T extends PendingChange>(change: T, fields: Partia
   const next: PendingChange = { ...change, ...fields, version, updatedAt };
   if (next.target === 'entry') {
     const { candidate } = next;
+    const stats = candidate.content === null ? null : countDocumentStats(candidate.content, candidate.format);
     next.candidate = {
       ...candidate,
       revisionId: version,
       updatedAt,
-      wordCount: candidate.content === null ? 0 : countDocumentWords(candidate.content)
+      wordCount: stats?.words ?? 0,
+      charCount: stats?.characters ?? 0
     };
   }
   return next as T;
