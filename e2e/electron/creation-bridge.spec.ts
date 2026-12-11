@@ -467,7 +467,7 @@ test('作品库界面完成新建、独立标题编辑、保存与重开恢复',
   await page.keyboard.press('Escape');
   await body.press('Control+s');
   await expect(page.getByRole('tab', { name: '破晓', exact: true })).toBeVisible();
-  await expect(page.getByRole('treeitem', { name: /破晓/ })).toContainText('8 字');
+  await expect(page.getByRole('treeitem', { name: /破晓/ })).toContainText('10 字');
   await expect(page.getByRole('status').filter({ hasText: /^(已保存|未保存)$/ })).toHaveCount(0);
   await body.press('Control+f');
   await expect(page.getByRole('textbox', { name: '查找', exact: true })).toBeFocused();

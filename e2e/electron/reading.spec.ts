@@ -71,6 +71,7 @@ test('编辑 → 阅读翻页 → 跨章与反向翻页 → 编辑读到的章�
     return block.textContent!;
   });
   await page.getByRole('region', { name: '阅读：第一章' }).getByRole('button', { name: '编辑', exact: true }).click();
+  await expect(body).toBeFocused();
   await page.keyboard.type('【');
-  await expect(page.getByRole('textbox', { name: '文档正文', exact: true })).toContainText(`【${firstVisible}`);
+  await expect(body).toContainText(`【${firstVisible}`);
 });
