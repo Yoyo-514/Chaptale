@@ -10,6 +10,7 @@ import type {
   Document,
   Entry,
   FileLocation,
+  LibraryWork,
   MoveEntryInput,
   RenameEntryInput,
   Revision,
@@ -68,7 +69,7 @@ export interface CreationCursor {
   token: string | null;
 }
 export type CreationSnapshot =
-  | { kind: 'library'; cursor: CreationCursor; works: Work[] }
+  | { kind: 'library'; cursor: CreationCursor; works: LibraryWork[] }
   | {
       kind: 'work';
       workId: string;
@@ -132,8 +133,8 @@ export type WorkPackageSummary = { manuscripts: number; resources: number; image
 /** 导出结果：包里与 Agent 的会话数，含恢复的只读历史。 */
 export type WorkPackageExport = { sessions: number };
 
-/** 一部作品可归档内容的最近改动时间（毫秒）。 */
-export type WorkBackupSource = { workId: string; modifiedAt: number };
+/** 逐部返回可归档内容的最近改动时间（毫秒）或本次读取失败的原因。 */
+export type WorkBackupSource = { workId: string; modifiedAt: number } | { workId: string; error: string };
 
 /** 作品包里的作品；exists 为作品库中已有同一部作品。 */
 export interface WorkPackageInfo {
@@ -291,6 +292,8 @@ export interface CreationAuthorCommands extends CreationReadCommands, ReviewComm
   readWorkbench: { input: Record<string, never>; output: CreationResult<WorkbenchState> };
   writeWorkbench: { input: WorkbenchState; output: CreationResult<WorkbenchState> };
   createWork: { input: CreateWorkInput; output: CreationResult<Work> };
+  /** 作者确认后为已登记、缺少作品库的作品创建空库。 */
+  initializeWork: { input: WorkCommandInput; output: CreationResult<Work> };
   writeWritingGuidelines: {
     input: WriteWritingGuidelinesInput;
     output: CreationResult<{ writingGuidelines: string }>;

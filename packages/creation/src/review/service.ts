@@ -46,34 +46,34 @@ export class ReviewService {
   }
 
   list(workId: string | null, sessionId: string | null): PendingChange[] {
-    this.recover();
+    this.recover(workId, sessionId);
     return this.ledger.pending(workId, sessionId);
   }
   read(id: string): ReviewView {
-    this.recover();
+    this.recover(this.ledger.get(id).workId);
     return this.ledger.view(this.ledger.get(id));
   }
 
   update(input: UpdateReviewInput): PendingChange {
-    this.recover();
+    this.recover(this.ledger.get(input.changeId).workId);
     return this.creation.commit(null, input.commandId, ['updateReview', input], { kind: 'review' }, () =>
       this.entries.update(input)
     );
   }
   updateRecord(input: UpdateRecordReviewInput): PendingChange {
-    this.recover();
+    this.recover(this.ledger.get(input.changeId).workId);
     return this.creation.commit(null, input.commandId, ['updateRecordReview', input], { kind: 'review' }, () =>
       this.stories.updateRecord(input)
     );
   }
   updateRelation(input: UpdateRelationReviewInput): PendingChange {
-    this.recover();
+    this.recover(this.ledger.get(input.changeId).workId);
     return this.creation.commit(null, input.commandId, ['updateRelationReview', input], { kind: 'review' }, () =>
       this.stories.updateRelation(input)
     );
   }
   relink(input: RelinkResourceInput): PendingChange {
-    this.recover();
+    this.recover(this.ledger.get(input.changeId).workId);
     const results = this.results.prepare(this.ledger.view(this.ledger.get(input.changeId)), {
       commandId: input.commandId,
       decision: 'reject'
@@ -89,7 +89,7 @@ export class ReviewService {
 
   /** 单项决定；被拒绝的新资料由 rejectTrashed 一并拒绝依赖它的事件与关系。 */
   decide(input: DecideReviewInput): PendingChange {
-    this.recover();
+    this.recover(this.ledger.get(input.changeId).workId);
     const parameters = ['decideReview', input] as const;
     // 在写入恢复意图前校验命令身份，避免冲突命令留下阻塞后续恢复的意图。
     const existing = this.repository.library.readReceipt<PendingChange>(input.commandId, parameters);
@@ -172,7 +172,7 @@ export class ReviewService {
     });
   }
   listResults(sessionId: string) {
-    this.recover();
+    this.recover(null, sessionId);
     return this.results.list(sessionId);
   }
   reportResults(sessionId: string, resultIds: string[]) {
@@ -181,7 +181,7 @@ export class ReviewService {
 
   /** 本会话的一部作品一次提交；回执先落作品库，本机进度失败后只补进度。 */
   decidePending(input: DecidePendingInput): { sessionId: string; count: number } {
-    this.recover();
+    this.recover(input.workId);
     const parameters = ['decidePending', input] as const;
     const existing = this.repository.library.readReceipt<{ sessionId: string; count: number }>(
       input.commandId,
@@ -241,8 +241,8 @@ export class ReviewService {
    * 删除提交后拒绝指向回收站内容的待审修改，包括挂在其下的新建候选，
    * 以及所引用新资料已被拒绝或撤回的事件与关系候选；恢复时再次执行即补齐。
    */
-  rejectTrashed(workId: string | null): void {
-    const changes = this.ledger.pending(workId, null);
+  rejectTrashed(workId: string | null, sessionId: string | null = null): void {
+    const changes = this.ledger.pending(workId, sessionId);
     const removal = (owner: PendingChange): Removal => {
       const work = this.repository.work(owner.workId);
       return {
@@ -292,8 +292,12 @@ export class ReviewService {
   }
 
   /** 恢复只补齐已有作品回执的进度；未提交或已识别为命令号冲突的意图清除，损坏记录照常报错。 */
-  private recover(): void {
+  private recover(workId: string | null, sessionId: string | null = null): void {
+    // 只向本次请求涉及的作品查回执。其他作品离线时，保留它们的意图和候选。
+    const matches = (owner: { workId: string; sessionId: string }) =>
+      (workId === null || owner.workId === workId) && (sessionId === null || owner.sessionId === sessionId);
     for (const { input, results } of this.repository.library.listReviewBatchIntents()) {
+      if (!matches(input)) continue;
       const parameters = ['decidePending', input] as const;
       try {
         if (this.repository.work(input.workId).readReceipt<Entry[]>(input.commandId, parameters))
@@ -315,6 +319,7 @@ export class ReviewService {
     }
     for (const { input, results } of this.repository.library.listReviewIntents()) {
       const change = this.ledger.get(input.changeId);
+      if (!matches(change)) continue;
       const parameters = ['decideReview', input] as const;
       try {
         if (this.repository.work(change.workId).readReceipt(input.commandId, parameters))
@@ -329,7 +334,7 @@ export class ReviewService {
       }
       this.repository.library.clearReviewIntent(input.commandId);
     }
-    this.rejectTrashed(null);
+    this.rejectTrashed(workId, sessionId);
   }
 
   private rejectWithResult(

@@ -6,6 +6,7 @@ import type {
   CreationSnapshot,
   Entry,
   EntryChange,
+  LibraryWork,
   PendingChange,
   RecordChange,
   RelationChange,
@@ -37,7 +38,7 @@ export function storyResources(change: RecordChange | RelationChange): string[] 
 
 /** 作品与目录取服务快照；本机导航只保存稳定身份和位置。 */
 export const useCreationStore = defineStore('creation', () => {
-  const works = ref<Work[]>([]);
+  const works = ref<LibraryWork[]>([]);
   const entries = ref<Entry[]>([]);
   /** 当前作品所有会话的待接受修改，供目录标记与显示新建候选；修改本身在审阅标签中处理。 */
   const pendingChanges = ref<PendingChange[]>([]);
@@ -227,11 +228,17 @@ export const useCreationStore = defineStore('creation', () => {
     cursor = event.cursor.sequence;
   }
 
+  function reportOpenFailure(id: string, cause: unknown) {
+    const target = works.value.find(item => item.id === id);
+    workError.value = `无法打开${target ? `《${target.title}》` : '作品'}：${toErrorMessage(cause)}`;
+  }
+
   function connect(): Promise<void> {
     if (connecting) return connecting;
     connecting = (async () => {
       busy.value = true;
       error.value = '';
+      workError.value = '';
       offEvent?.();
       offDisconnect?.();
       const client = getDesktopApi().creation;
@@ -252,7 +259,7 @@ export const useCreationStore = defineStore('creation', () => {
             const snapshot = await requestCreation('snapshot', { workId: restored.activeWorkId });
             if (snapshot.kind === 'work') applySnapshot(snapshot);
           } catch (cause) {
-            workError.value = `无法打开上次的作品：${toErrorMessage(cause)}`;
+            reportOpenFailure(restored.activeWorkId, cause);
             reopened = false;
           }
         }
@@ -278,13 +285,20 @@ export const useCreationStore = defineStore('creation', () => {
 
   async function openWork(id: string): Promise<boolean> {
     if (id === workId.value) {
+      workError.value = '';
       libraryOpen.value = false;
       return true;
     }
-    if (!(await confirmWorkspaceTransition())) return false;
     busy.value = true;
     workError.value = '';
     try {
+      // 原文件可能已经找回。仍不可读时，避免让作者为一次无效切换处理当前作品的输入。
+      if (works.value.find(item => item.id === id)?.issue) {
+        await refreshLibrary();
+        const issue = works.value.find(item => item.id === id)?.issue;
+        if (issue) throw new Error(issue.message);
+      }
+      if (!(await confirmWorkspaceTransition())) return false;
       // 先完成目标读取，失败时原作品和输入继续留在界面。
       const snapshot = await requestCreation('snapshot', { workId: id });
       if (snapshot.kind !== 'work') throw new Error('作品快照类型错误');
@@ -294,7 +308,7 @@ export const useCreationStore = defineStore('creation', () => {
       libraryOpen.value = false;
       return true;
     } catch (cause) {
-      workError.value = toErrorMessage(cause);
+      reportOpenFailure(id, cause);
       return false;
     } finally {
       busy.value = false;
@@ -340,6 +354,21 @@ export const useCreationStore = defineStore('creation', () => {
     } catch (cause) {
       error.value = toErrorMessage(cause);
     }
+  }
+
+  async function initializeWork(id: string) {
+    busy.value = true;
+    workError.value = '';
+    try {
+      await requestCreation('initializeWork', { workId: id, commandId: crypto.randomUUID() });
+    } catch (cause) {
+      reportOpenFailure(id, cause);
+      await refreshLibrary();
+      return;
+    } finally {
+      busy.value = false;
+    }
+    await openWork(id);
   }
 
   async function createWork(title: string, kind: Work['kind'], commandId: string) {
@@ -440,6 +469,7 @@ export const useCreationStore = defineStore('creation', () => {
     showLibrary,
     trashWork,
     replaceWork,
+    initializeWork,
     createWork,
     saveWritingGuidelines,
     createEntry,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 
-import type { TrashedWork, Work } from '@chaptale/creation/contracts';
+import type { LibraryWork, TrashedWork, Work } from '@chaptale/creation/contracts';
 
 import { AppButton } from '@/components/AppButton';
 import { AppContextMenu, type AppContextMenuItem } from '@/components/AppContextMenu';
@@ -27,10 +27,11 @@ function workMenu(work: Work): AppContextMenuItem[] {
   ];
 }
 // 确认框先关闭再派发 confirm，目标与开关分开保存。
+const initializing = ref<Work | null>(null);
+const initializeOpen = ref(false);
 const restoring = ref<Work | null>(null);
 const restoreOpen = ref(false);
 const actionError = ref('');
-// 确认框先关闭再派发 confirm，目标与开关分开保存。
 const removing = ref<{ work: Work; pendingCount: number } | null>(null);
 const removeOpen = ref(false);
 const purging = ref<TrashedWork | null>(null);
@@ -43,6 +44,18 @@ async function run(action: () => Promise<unknown>) {
   } catch (cause) {
     actionError.value = toErrorMessage(cause);
   }
+}
+function open(work: LibraryWork) {
+  if (creation.busy) return;
+  actionError.value = '';
+  if (work.issue?.kind === 'missing') {
+    initializing.value = work;
+    initializeOpen.value = true;
+  } else void creation.openWork(work.id);
+}
+function initialize() {
+  const target = initializing.value;
+  if (target) void run(() => creation.initializeWork(target.id));
 }
 function selectWorkAction(id: string, work: Work) {
   if (cloud.selectBackup(id, work)) return;
@@ -148,12 +161,16 @@ function purge() {
           >
             <tr
               :aria-disabled="creation.busy"
-              @click="!creation.busy && creation.openWork(work.id)"
+              @click="open(work)"
               @keydown="event => event.key === 'Delete' && askRemove(work)"
             >
               <td>
                 <button class="work-title" :disabled="creation.busy">
-                  <span class="i-mingcute-book-2-line" aria-hidden="true" />{{ work.title }}
+                  <span class="i-mingcute-book-2-line" aria-hidden="true" />
+                  <span>
+                    {{ work.title }}
+                    <small v-if="work.issue" class="work-issue">{{ work.issue.message }}</small>
+                  </span>
                 </button>
               </td>
               <td>{{ work.kind === 'novel' ? '小说' : '剧本' }}</td>
@@ -166,6 +183,13 @@ function purge() {
       </table>
     </div>
     <CloudRestoreDialog @restore="packages.chooseImport({ path: $event, downloaded: true })" />
+    <AppAlertDialog
+      v-model:open="initializeOpen"
+      :title="`为《${initializing?.title}》创建空白作品库？`"
+      description="找不到 work.sqlite。旧版新建后从未打开的作品可能还没有这个文件。如果写过内容，请取消并找回原文件或导入备份。继续会沿用原作品 ID，从空白开始。"
+      confirm-label="创建空白作品库"
+      @confirm="initialize"
+    />
     <AppAlertDialog
       v-model:open="restoreOpen"
       :title="`恢复《${restoring?.title}》导入前的版本？`"
@@ -279,7 +303,13 @@ td:last-child {
   cursor: pointer;
   overflow-wrap: anywhere;
 }
-.work-title span {
+.work-issue {
+  display: block;
+  margin-top: 4px;
+  color: var(--destructive);
+  font-size: var(--ui-caption-size);
+}
+.work-title > span[aria-hidden] {
   flex-shrink: 0;
   width: 18px;
   height: 18px;

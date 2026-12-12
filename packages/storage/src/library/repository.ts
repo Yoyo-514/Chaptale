@@ -6,6 +6,7 @@ import type {
   ReviewIntent,
   ReviewResult,
   DraftState,
+  LibraryWork,
   PendingChange,
   RecoveryDraft,
   SessionSelection,
@@ -18,14 +19,14 @@ import type {
 import { readCommandReceipt } from '../commands.ts';
 import * as reviews from './reviews.ts';
 
-/** 本机库 library.sqlite；作品更新时间由作品库条目派生，经 latestEntryUpdate 读取。 */
+/** 本机库只保存登记信息，读取列表时逐部派生最近编辑时间与故障信息。 */
 export class SqliteLibraryRepository implements LibraryRepository {
   private readonly database: Database.Database;
-  private readonly latestEntryUpdate: (workId: string) => number | null;
+  private readonly inspect: (work: Work) => LibraryWork;
 
-  constructor(database: Database.Database, latestEntryUpdate: (workId: string) => number | null) {
+  constructor(database: Database.Database, inspect: (work: Work) => LibraryWork) {
     this.database = database;
-    this.latestEntryUpdate = latestEntryUpdate;
+    this.inspect = inspect;
   }
 
   transaction<T>(apply: () => T): T {
@@ -44,14 +45,19 @@ export class SqliteLibraryRepository implements LibraryRepository {
     );
   }
 
-  getWork(workId: string): Work | undefined {
-    const work = this.database
+  registeredWork(workId: string): Work | undefined {
+    return this.database
       .prepare(
         'SELECT id, title, kind, createdAt, updatedAt FROM works WHERE id = ? AND id NOT IN (SELECT workId FROM work_trash)'
       )
       .get(workId) as Work | undefined;
+  }
+
+  getWork(workId: string): Work | undefined {
+    const work = this.registeredWork(workId);
     if (!work) return undefined;
-    work.updatedAt = Math.max(work.updatedAt, this.latestEntryUpdate(work.id) ?? work.createdAt);
+    // 回收站、作品包与命令回执只使用作品信息，不带本机的读取状态。
+    work.updatedAt = this.inspect(work).updatedAt;
     return work;
   }
 
@@ -69,16 +75,13 @@ export class SqliteLibraryRepository implements LibraryRepository {
       .run(work);
   }
 
-  listWorks(): Work[] {
+  listWorks(): LibraryWork[] {
     const works = this.database
       .prepare(
         'SELECT id, title, kind, createdAt, updatedAt FROM works WHERE id NOT IN (SELECT workId FROM work_trash)'
       )
       .all() as Work[];
-    for (const work of works)
-      work.updatedAt = Math.max(work.updatedAt, this.latestEntryUpdate(work.id) ?? work.createdAt);
-    // 本次查询独占的数组，按最近编辑排序。
-    return works.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    return works.map(this.inspect).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
   }
 
   listTrashedWorks(): TrashedWork[] {

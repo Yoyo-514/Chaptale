@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
+import { rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
@@ -78,6 +79,59 @@ it('作品提交失败后重启只保留候选，不恢复尚未执行的接受�
   } finally {
     fault.close();
   }
+});
+
+it('甲缺库且有待审修改时，乙仍能列出和处理自己的修改；找回甲后候选原样保留', async () => {
+  const fixture = await application();
+  const first = fixture.propose('甲的候选');
+  const second = value(
+    fixture.app.executeAuthor({
+      method: 'createWork',
+      input: { commandId: randomUUID(), title: '第二部', kind: 'novel' }
+    })
+  );
+  const sessionId = 'session-b';
+  const proposed = value(
+    fixture.app.executeAgent(
+      { sessionId, mode: 'review' },
+      {
+        method: 'createEntry',
+        input: {
+          commandId: randomUUID(),
+          workId: second.id,
+          parentId: null,
+          section: 'manuscript',
+          kind: 'document',
+          title: '乙章',
+          format: 'txt',
+          content: '旧雪。'
+        }
+      }
+    )
+  );
+  if (proposed.kind !== 'pending') throw new Error('预期生成待接受修改');
+  await fixture.reopen();
+  const file = join(fixture.rootDir, 'works', fixture.work.id, 'work.sqlite');
+  await rename(file, `${file}.original`);
+  const { app } = fixture;
+  expect(
+    value(app.executeAuthor({ method: 'listPendingChanges', input: { workId: second.id, sessionId: null } }))
+  ).toEqual([proposed.change]);
+  expect(value(app.executeAuthor({ method: 'listReviewItems', input: { sessionId } }))).toHaveLength(1);
+  const view = value(app.executeAuthor({ method: 'readReview', input: { changeId: proposed.change.id } }));
+  expect(
+    value(
+      app.executeAuthor({
+        method: 'decideReview',
+        input: { commandId: randomUUID(), ...target(view), decision: 'accept' }
+      })
+    ).status
+  ).toBe('accepted');
+  expect(value(app.executeAuthor({ method: 'listReviewResults', input: { sessionId } }))).toHaveLength(1);
+  await rename(`${file}.original`, file);
+  expect(
+    value(app.executeAuthor({ method: 'listPendingChanges', input: { workId: fixture.work.id, sessionId: null } }))
+  ).toEqual([first]);
 });
 
 it('审阅命令号冲突不会留下阻塞恢复的意图，重启后两部作品都可继续审阅', async () => {

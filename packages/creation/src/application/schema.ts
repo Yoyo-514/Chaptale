@@ -109,6 +109,7 @@ const updateRecord = { commandId: id, workId: id, recordId: id, expectedRevision
 const removeRecord = { commandId: id, workId: id, recordId: id, expectedRevisionId: id };
 const inputs = {
   listWorks: object({}),
+  initializeWork: object({ commandId: id, workId: id }),
   listEntries: object({ workId: id }),
   readWritingGuidelines: object({ workId: id }),
   writeWritingGuidelines: object({ commandId: id, workId: id, writingGuidelines: text }),

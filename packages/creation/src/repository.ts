@@ -11,6 +11,7 @@ import type {
   Entry,
   EntrySnapshot,
   ImageGenerationMetadata,
+  LibraryWork,
   ReplaceTextReport,
   UndoReplaceTextReport,
   RecoveryDraft,
@@ -137,7 +138,7 @@ export interface LibraryRepository {
   insertWork(work: Work): void;
   /** 覆盖导入时换上作品包里的标题与类型。 */
   updateWork(work: Work): void;
-  listWorks(): Work[];
+  listWorks(): LibraryWork[];
   listTrashedWorks(): TrashedWork[];
   getTrashedWork(workId: string): TrashedWork | undefined;
   trashWork(workId: string, now: number): void;
@@ -308,6 +309,8 @@ export interface CreationRepository {
   readonly library: LibraryRepository;
   readonly sessionIndex: SessionIndexRepository;
   work(workId: string): WorkRepository;
+  /** 仅创建新库；返回本机登记事务失败时撤回此次创建的操作。 */
+  createWorkDatabase(workId: string): () => void;
   command<T extends CommitResult>(
     workId: string | null,
     commandId: string,

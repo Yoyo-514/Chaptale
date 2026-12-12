@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { mkdirSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
 import { countDocumentStats } from '@chaptale/creation/text';
@@ -31,16 +31,67 @@ export function workDatabaseFile(rootDir: string, workId: string): string {
   return path.join(workDir(rootDir, workId), 'work.sqlite');
 }
 
-export function openWorkDatabase(rootDir: string, workId: string): Database.Database {
-  mkdirSync(workDir(rootDir, workId), { recursive: true });
+export class MissingWorkDatabaseError extends Error {}
+
+export function workDatabaseError(cause: unknown): Error {
+  if (cause instanceof Error && 'code' in cause && (cause.code === 'SQLITE_NOTADB' || cause.code === 'SQLITE_CORRUPT'))
+    return new Error('作品数据库损坏，请找回原文件或从备份恢复', { cause });
+  return cause instanceof Error ? cause : new Error(String(cause));
+}
+
+/** 旧版空作品和意外丢库在磁盘上可能完全相同，只有作者确认后才能补建。 */
+export function createWorkDatabase(rootDir: string, workId: string): () => void {
   const file = workDatabaseFile(rootDir, workId);
-  const database = new Database(file);
+  const dir = workDir(rootDir, workId);
+  const created = mkdirSync(dir, { recursive: true });
+  if (['-journal', '-wal', '-shm'].some(suffix => existsSync(file + suffix)))
+    throw new Error('作品目录里仍有数据库日志，请先找回原作品库或从备份恢复');
+  // 独占创建，确认期间找回的原库不能被截断。撤回时只移除本次创建的文件和空目录。
+  try {
+    closeSync(openSync(file, 'wx'));
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'EEXIST')
+      throw new Error('已有作品数据库，请重新打开作品', { cause });
+    throw cause;
+  }
+  const undo = () => {
+    unlinkSync(file);
+    if (created) rmdirSync(dir);
+  };
+  try {
+    const database = new Database(file, { fileMustExist: true });
+    try {
+      prepareSchema(database, file, workSchema);
+    } finally {
+      database.close();
+    }
+    return undo;
+  } catch (cause) {
+    undo();
+    throw cause;
+  }
+}
+
+/** 未登记版本的历史作品也有表结构。空文件只能报告异常，不能交给建库逻辑。 */
+export function existingWorkFile(rootDir: string, workId: string): string {
+  const file = workDatabaseFile(rootDir, workId);
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat) throw new MissingWorkDatabaseError('找不到作品数据库 work.sqlite');
+  if (!stat.size) throw new Error('作品数据库为空，请找回原文件或从备份恢复');
+  return file;
+}
+
+export function openWorkDatabase(rootDir: string, workId: string): Database.Database {
+  const file = existingWorkFile(rootDir, workId);
+  const database = new Database(file, { fileMustExist: true });
   try {
     database.pragma('foreign_keys = ON');
+    if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'").get())
+      throw new Error('作品数据库缺少表结构，请从备份恢复');
     prepareSchema(database, file, workSchema);
   } catch (error) {
     database.close();
-    throw error;
+    throw workDatabaseError(error);
   }
   return database;
 }

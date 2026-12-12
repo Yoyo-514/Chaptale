@@ -13,15 +13,21 @@ export interface SchemaPlan {
   migrations: readonly ((database: Database.Database) => void)[];
 }
 
+/** 列表只读检查和正式打开共用版本上限；旧库在真正打开时才升级。 */
+export function readSchemaVersion(database: Database.Database, plan: SchemaPlan): number {
+  const version = database.pragma('user_version', { simple: true }) as number;
+  if (version > plan.migrations.length + 1)
+    throw new SchemaVersionError(`${plan.label}由更新版本的 Chaptale 创建（结构第 ${version} 版），请升级应用后打开`);
+  return version;
+}
+
 /**
  * 按 user_version 准备结构：空库建到当前版本；旧版本先把库复制为 `<file>.v<旧版本>.bak` 再逐版迁移，失败时回滚，成功后只保留这一份备份；
  * 版本更新的库拒绝打开。本机制之前创建的库没有版本记录，结构与第 1 版一致时认作第 1 版，否则拒绝。
  */
 export function prepareSchema(database: Database.Database, file: string, plan: SchemaPlan): void {
   const current = plan.migrations.length + 1;
-  let version = database.pragma('user_version', { simple: true }) as number;
-  if (version > current)
-    throw new SchemaVersionError(`${plan.label}由更新版本的 Chaptale 创建（结构第 ${version} 版），请升级应用后打开`);
+  let version = readSchemaVersion(database, plan);
   if (version === current) return;
   if (version === 0) {
     if (shape(database).size === 0) {

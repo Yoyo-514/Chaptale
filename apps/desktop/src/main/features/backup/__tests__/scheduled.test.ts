@@ -181,6 +181,71 @@ it('首次为库里各部作品生成包，未改动时跳过；删掉一篇文�
   expect(failures).toEqual([]);
 });
 
+it('缺库和损坏作品逐部报告、暂停轮换，健康作品照常备份和上传，找回后清除对应故障', async () => {
+  const missing = workWithChapter('缺库').work;
+  const broken = workWithChapter('损坏').work;
+  const good = workWithChapter('正常').work;
+  const database = (id: string) => join(dataDir, 'works', id, 'work.sqlite');
+  const original = database(missing.id);
+  await rename(original, `${original}.original`);
+  await rename(database(broken.id), `${database(broken.id)}.original`);
+  await writeFile(database(broken.id), '已损坏');
+  const summary = { manuscripts: 1, resources: 0, images: 0 };
+  const previous = Array.from({ length: 11 }, (_, i) =>
+    backupName(missing, new Date(2020, 2, i + 1), 'auto', device, summary)
+  );
+  for (const name of previous) await writeFile(join(backupDir, name), '历史备份');
+  const uploaded = await signIn('writer');
+  const first = await scheduled.runOnce({ upload: true });
+  expect(first.saved).toBe(1);
+  expect(first.failures).toHaveLength(2);
+  expect(first.failures.map(f => f.message)).toEqual(
+    expect.arrayContaining([expect.stringContaining('《缺库》'), expect.stringContaining('《损坏》')])
+  );
+  expect(await names()).toEqual(expect.arrayContaining(previous));
+  expect([...uploaded]).toEqual([expect.stringContaining(good.id)]);
+  expect(failures).toHaveLength(2);
+  expect(await scheduled.runOnce({ upload: true, manual: true })).toEqual({ saved: 0, failures: first.failures });
+  expect(failures).toHaveLength(2);
+  await rename(`${original}.original`, original);
+  const recovering = await scheduled.runOnce({ upload: false });
+  expect(recovering.failures).toEqual([expect.objectContaining({ message: expect.stringContaining('《损坏》') })]);
+  await rename(`${database(broken.id)}.original`, database(broken.id));
+  expect(await scheduled.runOnce({ upload: false })).toEqual({ saved: 1, failures: [] });
+  expect(failures).toHaveLength(2);
+});
+
+it('列出备份来源后作品库才丢失，跳过这部作品的导出和旧包轮换，恢复后重试', async () => {
+  const first = workWithChapter('渡口').work;
+  const second = workWithChapter('灯塔').work;
+  const db = join(dataDir, 'works', first.id, 'work.sqlite');
+  const previous = backupName(first, new Date(2020, 2, 1), 'auto', device, { manuscripts: 1, resources: 0, images: 0 });
+  const file = join(backupDir, previous);
+  await writeFile(file, '旧包');
+  await utimes(file, new Date(2020, 2, 1), new Date(2020, 2, 1));
+  const uploaded = await signIn('writer');
+  let moved = false;
+  const instance = createScheduled({
+    creation: {
+      request: async (method, input) => {
+        const result = await app.execute({ method, input });
+        if (method === 'listWorkBackupSources' && !moved) {
+          await rename(db, `${db}.original`);
+          moved = true;
+        }
+        return result;
+      }
+    }
+  });
+  const report = await instance.runOnce({ upload: true });
+  expect(report.saved).toBe(1);
+  expect(report.failures).toEqual([expect.objectContaining({ message: expect.stringContaining('《渡口》') })]);
+  expect([...uploaded]).toEqual([expect.stringContaining(second.id)]);
+  expect(await names()).toContain(previous);
+  await rename(`${db}.original`, db);
+  expect(await instance.runOnce({ upload: false })).toEqual({ saved: 1, failures: [] });
+});
+
 it('云端连续失败只提示一次，本机照常保存；网络恢复只补传最新一份', async () => {
   const { work } = workWithChapter();
   const packages = await signIn('writer');

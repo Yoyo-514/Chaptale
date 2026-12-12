@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -57,6 +57,169 @@ async function withWork(rootDir: string) {
   app.close();
   return { workId: work.value.id, file: join(rootDir, 'works', work.value.id, 'work.sqlite') };
 }
+
+it('创建作品返回前已经建好作品库，初始化失败时作品列表不留下空壳', async () => {
+  const dir = await root();
+  const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
+  const create = (title: string) =>
+    app.executeAuthor({
+      method: 'createWork',
+      input: { commandId: randomUUID(), title, kind: 'novel' }
+    });
+  try {
+    const first = create('新书');
+    if (!first.ok) throw new Error(first.error.message);
+    const file = join(dir, 'works', first.value.id, 'work.sqlite');
+    expect(existsSync(file)).toBe(true);
+    expect(version(file)).toBeGreaterThan(0);
+    await rename(join(dir, 'works'), join(dir, '移走的作品目录'));
+    await writeFile(join(dir, 'works'), '目录不可用');
+    expect(create('创建失败')).toMatchObject({ ok: false });
+    expect(app.executeAuthor({ method: 'listWorks', input: {} })).toMatchObject({
+      ok: true,
+      value: [{ id: first.value.id }]
+    });
+  } finally {
+    app.close();
+  }
+});
+
+it('建库后本机回执提交失败，撤回新目录与登记，原命令可重试', async () => {
+  const dir = await root();
+  const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
+  const file = join(dir, 'library.sqlite');
+  const input = { commandId: randomUUID(), title: '灯塔', kind: 'novel' as const };
+  try {
+    setVersion(
+      file,
+      "CREATE TRIGGER fail_receipt BEFORE INSERT ON command_receipts BEGIN SELECT RAISE(ABORT, '登记失败'); END"
+    );
+    expect(app.executeAuthor({ method: 'createWork', input })).toMatchObject({
+      ok: false,
+      error: { message: '登记失败' }
+    });
+    expect(app.executeAuthor({ method: 'listWorks', input: {} })).toEqual({ ok: true, value: [] });
+    expect(await readdir(join(dir, 'works'))).toEqual([]);
+    setVersion(file, 'DROP TRIGGER fail_receipt');
+    const retried = app.executeAuthor({ method: 'createWork', input });
+    if (!retried.ok) throw new Error(retried.error.message);
+    expect(await readdir(join(dir, 'works'))).toEqual([retried.value.id]);
+  } finally {
+    app.close();
+  }
+});
+
+it('缺库作品的打开、写入和导出都不会建空库，确认初始化只对仍缺库的记录生效', async () => {
+  const dir = await root();
+  const { workId, file } = await withWork(dir);
+  const original = `${file}.original`;
+  await rename(file, original);
+  const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
+  const initialize = () => app.executeAuthor({ method: 'initializeWork', input: { workId, commandId: randomUUID() } });
+  try {
+    expect(app.executeAuthor({ method: 'snapshot', input: { workId } })).toMatchObject({ ok: false });
+    expect(
+      app.executeAuthor({
+        method: 'writeWritingGuidelines',
+        input: { workId, commandId: randomUUID(), writingGuidelines: '新要求' }
+      })
+    ).toMatchObject({ ok: false });
+    expect(
+      await app.execute({ method: 'exportWorkPackage', input: { workId, path: join(dir, '空包.chaptale') } })
+    ).toMatchObject({ ok: false });
+    expect(existsSync(file)).toBe(false);
+    await rename(original, file);
+    expect(initialize()).toMatchObject({ ok: false, error: { message: expect.stringContaining('已有作品数据库') } });
+    expect(app.executeAuthor({ method: 'listEntries', input: { workId } })).toMatchObject({
+      ok: true,
+      value: [{ title: '第一章' }]
+    });
+  } finally {
+    app.close();
+  }
+});
+
+it('历史空作品经作者确认后按原 ID 初始化，同一命令重试不会覆盖后来写的内容', async () => {
+  const dir = await root();
+  const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
+  const workId = randomUUID();
+  setVersion(
+    join(dir, 'library.sqlite'),
+    `INSERT INTO works VALUES ('${workId}', '旧书', 'novel', 1700000000000, 1700000000000)`
+  );
+  const input = { workId, commandId: randomUUID() };
+  try {
+    expect(app.executeAuthor({ method: 'snapshot', input: { workId: null } })).toMatchObject({
+      ok: true,
+      value: { works: [{ id: workId, issue: { kind: 'missing' } }] }
+    });
+    const created = app.executeAuthor({ method: 'initializeWork', input });
+    expect(created).toMatchObject({ ok: true, value: { id: workId, title: '旧书' } });
+    expect(
+      app.executeAuthor({
+        method: 'writeWritingGuidelines',
+        input: { workId, commandId: randomUUID(), writingGuidelines: '保留' }
+      })
+    ).toMatchObject({ ok: true });
+    expect(app.executeAuthor({ method: 'initializeWork', input })).toEqual(created);
+    expect(app.executeAuthor({ method: 'snapshot', input: { workId } })).toMatchObject({
+      ok: true,
+      value: { entries: [], writingGuidelines: '保留' }
+    });
+  } finally {
+    app.close();
+  }
+});
+
+it.each([
+  ['损坏', '损坏'],
+  ['零字节', '为空'],
+  ['过新', '请升级应用']
+])('作品库%s时只标记该作品，其他作品仍然能打开和备份', async (problem, reason) => {
+  const dir = await root();
+  const broken = await withWork(dir);
+  const good = await withWork(dir);
+  if (problem === '过新') setVersion(broken.file, 'PRAGMA user_version = 999');
+  else await writeFile(broken.file, problem === '损坏' ? '损坏的作品库' : '');
+  const before = await readFile(broken.file);
+  const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
+  try {
+    const library = app.executeAuthor({ method: 'snapshot', input: { workId: null } });
+    expect(library).toMatchObject({
+      ok: true,
+      value: {
+        works: expect.arrayContaining([
+          expect.objectContaining({
+            id: broken.workId,
+            issue: { kind: 'unavailable', message: expect.stringContaining(reason) }
+          }),
+          expect.objectContaining({ id: good.workId })
+        ])
+      }
+    });
+    expect(app.executeAuthor({ method: 'listEntries', input: { workId: broken.workId } })).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining(reason) }
+    });
+    expect(
+      app.executeAuthor({ method: 'initializeWork', input: { workId: broken.workId, commandId: randomUUID() } })
+    ).toMatchObject({ ok: false });
+    expect(app.executeAuthor({ method: 'snapshot', input: { workId: good.workId } })).toMatchObject({
+      ok: true,
+      value: { entries: [{ title: '第一章' }] }
+    });
+    expect(await app.execute({ method: 'listWorkBackupSources', input: {} })).toMatchObject({
+      ok: true,
+      value: expect.arrayContaining([
+        expect.objectContaining({ workId: broken.workId, error: expect.any(String) }),
+        expect.objectContaining({ workId: good.workId, modifiedAt: expect.any(Number) })
+      ])
+    });
+    expect(await readFile(broken.file)).toEqual(before);
+  } finally {
+    app.close();
+  }
+});
 
 /** 恢复真实第 1/2 版的审阅表形状，用于验证结构升级。 */
 const legacyReviewSchema = `

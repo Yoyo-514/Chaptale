@@ -215,6 +215,8 @@ export class CreationApplication {
         return this.service.writeWorkbench(command.input);
       case 'createWork':
         return this.service.createWork(command.input);
+      case 'initializeWork':
+        return this.service.initializeWork(command.input);
       case 'createEntry':
         return this.service.createEntry(command.input);
       case 'saveDocument':

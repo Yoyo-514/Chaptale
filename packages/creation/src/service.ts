@@ -15,6 +15,7 @@ import type {
   Entry,
   ImageGenerationMetadata,
   ImageGenerationRecordInput,
+  LibraryWork,
   MoveEntryInput,
   RenameEntryInput,
   Revision,
@@ -24,6 +25,7 @@ import type {
   SessionState,
   Work,
   WorkbenchState,
+  WorkCommandInput,
   WriteDraftInput,
   WriteWritingGuidelinesInput
 } from './contracts/index.ts';
@@ -87,14 +89,36 @@ export class CreationService {
   }
 
   createWork(input: CreateWorkInput): Work {
-    return this.commit(null, input.commandId, ['createWork', input.title, input.kind], { kind: 'work' }, () => {
+    return this.createEmptyDatabase(input.commandId, ['createWork', input.title, input.kind], () => {
       const now = Date.now();
       const work: Work = { id: randomUUID(), title: input.title, kind: input.kind, createdAt: now, updatedAt: now };
       this.repository.library.insertWork(work);
       return work;
     });
   }
-  listWorks(): Work[] {
+  initializeWork(input: WorkCommandInput): Work {
+    return this.createEmptyDatabase(input.commandId, ['initializeWork', input.workId], () => {
+      const work = this.getWork(input.workId);
+      if (!work) throw new Error('作品不存在');
+      const initialized = { ...work, updatedAt: Date.now() };
+      this.repository.library.updateWork(initialized);
+      return initialized;
+    });
+  }
+  private createEmptyDatabase(commandId: string, parameters: readonly unknown[], register: () => Work): Work {
+    let undo: (() => void) | undefined;
+    try {
+      return this.commit(null, commandId, parameters, { kind: 'work' }, () => {
+        const work = register();
+        undo = this.repository.createWorkDatabase(work.id);
+        return work;
+      });
+    } catch (cause) {
+      undo?.();
+      throw cause;
+    }
+  }
+  listWorks(): LibraryWork[] {
     return this.repository.library.listWorks();
   }
   getWork(workId: string): Work | undefined {

@@ -6,7 +6,9 @@ import type {
   CreationChanges,
   CreationCursor,
   CreationSnapshot,
+  LibraryWork,
   Work,
+  WorkBackupSource,
   WorkPackageExport,
   WorkSnapshot
 } from '@chaptale/creation/contracts';
@@ -14,8 +16,17 @@ import type {
 import { commitCommand, readChanges, readCursor } from './commands.ts';
 import { openLibrary } from './library/database.ts';
 import { SqliteLibraryRepository } from './library/repository.ts';
+import { readSchemaVersion } from './schema.ts';
 import { openSessionIndex, type SqliteSessionIndex } from './session-index.ts';
-import { openWorkDatabase, workDatabaseFile, workDir } from './work/database.ts';
+import {
+  createWorkDatabase,
+  existingWorkFile,
+  MissingWorkDatabaseError,
+  openWorkDatabase,
+  workDatabaseError,
+  workDir,
+  workSchema
+} from './work/database.ts';
 import { exportWorkPackage, workPackageModifiedAt } from './work/package/export.ts';
 import { readWorkPackage } from './work/package/format.ts';
 import {
@@ -44,8 +55,13 @@ class SqliteCreationRepository implements CreationRepository {
   constructor(rootDir: string, libraryDatabase: Database.Database) {
     this.rootDir = rootDir;
     this.libraryDatabase = libraryDatabase;
-    this.library = new SqliteLibraryRepository(libraryDatabase, workId => this.latestEntryUpdate(workId));
+    this.library = new SqliteLibraryRepository(libraryDatabase, work => this.inspectWork(work));
     this.sessionIndex = openSessionIndex(rootDir);
+  }
+
+  createWorkDatabase(workId: string): () => void {
+    if (this.current?.id === workId) throw new Error('作品库已打开，请刷新作品列表');
+    return createWorkDatabase(this.rootDir, workId);
   }
 
   work(workId: string): SqliteWorkRepository {
@@ -94,17 +110,27 @@ class SqliteCreationRepository implements CreationRepository {
   }
 
   async exportWorkPackage(workId: string, file: string): Promise<WorkPackageExport> {
-    if (!this.library.hasWork(workId)) throw new Error('作品不存在');
-    const database = this.useWork(workId);
-    const work = this.library.getWork(workId)!;
-    return exportWorkPackage(this.rootDir, database, work, file);
+    const work = this.library.registeredWork(workId);
+    if (!work) throw new Error('作品不存在');
+    try {
+      const database = this.useWork(workId);
+      const updated = this.withLatestUpdate(work);
+      return await exportWorkPackage(this.rootDir, database, updated, file);
+    } catch (cause) {
+      throw new Error(`《${work.title}》：${workDatabaseError(cause).message}`, { cause });
+    }
   }
 
-  listWorkBackupSources() {
-    return this.library.listWorks().map(work => ({
-      workId: work.id,
-      modifiedAt: workPackageModifiedAt(this.rootDir, work)
-    }));
+  listWorkBackupSources(): WorkBackupSource[] {
+    return this.library.listWorks().map(work => {
+      const workId = work.id;
+      if (work.issue) return { workId, error: `《${work.title}》：${work.issue.message}` };
+      try {
+        return { workId, modifiedAt: workPackageModifiedAt(this.rootDir, work) };
+      } catch (cause) {
+        return { workId, error: `《${work.title}》：${cause instanceof Error ? cause.message : String(cause)}` };
+      }
+    });
   }
 
   readWorkPackage(file: string) {
@@ -160,19 +186,28 @@ class SqliteCreationRepository implements CreationRepository {
     return database;
   }
 
-  /** 作品列表的更新时间：当前作品沿用已有连接，其他作品临时只读打开，不替换当前连接；从未打开过的作品没有条目。 */
-  private latestEntryUpdate(workId: string): number | null {
+  private inspectWork(work: Work): LibraryWork {
+    try {
+      return this.withLatestUpdate(work);
+    } catch (cause) {
+      const kind = cause instanceof MissingWorkDatabaseError ? 'missing' : 'unavailable';
+      return { ...work, issue: { kind, message: workDatabaseError(cause).message } };
+    }
+  }
+
+  /** 当前作品沿用已有连接，其他作品临时只读打开，不替换当前连接或执行迁移。 */
+  private withLatestUpdate(work: Work): Work {
     const readMax = (db: Database.Database) => {
-      const version = db.pragma('user_version', { simple: true }) as number;
+      const version = readSchemaVersion(db, workSchema);
       const query =
         version >= 2
           ? 'SELECT max(updatedAt) AS updatedAt FROM (SELECT updatedAt FROM entries UNION ALL SELECT updatedAt FROM work_settings)'
           : 'SELECT max(updatedAt) AS updatedAt FROM entries';
-      return (db.prepare(query).get() as { updatedAt: number | null }).updatedAt;
+      const { updatedAt } = db.prepare(query).get() as { updatedAt: number | null };
+      return { ...work, updatedAt: Math.max(work.updatedAt, updatedAt ?? work.createdAt) };
     };
-    if (this.current?.id === workId) return readMax(this.current.database);
-    const file = workDatabaseFile(this.rootDir, workId);
-    if (!existsSync(file)) return null;
+    const file = existingWorkFile(this.rootDir, work.id);
+    if (this.current?.id === work.id) return readMax(this.current.database);
     const database = new Database(file, { readonly: true, fileMustExist: true });
     try {
       return readMax(database);

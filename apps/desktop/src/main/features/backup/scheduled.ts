@@ -174,7 +174,15 @@ export class ScheduledWorkBackups {
     const newest = new Map<string, string>();
     let localFailure: string | undefined;
     let progressChanged = false;
-    for (const { workId, modifiedAt } of sources) {
+    const workFailures = new Map<string, string>();
+    for (const source of sources) {
+      const { workId } = source;
+      // 来源不可读或导出失败时，该书的旧包不参与本轮清理、补传和云端轮换。
+      if ('error' in source) {
+        workFailures.set(`work:${workId}`, source.error);
+        continue;
+      }
+      const { modifiedAt } = source;
       const backups = scan.byWork.get(workId) ?? [];
       const recorded = localWorks[workId];
       // 最新包与已记进度一致时，以快照前采样的源时间判断是否漏过导出期间的新保存。
@@ -195,7 +203,8 @@ export class ScheduledWorkBackups {
           progress.local = { directory, at: Date.now(), works: localWorks };
           progressChanged = true;
         } catch (error) {
-          localFailure ??= failureMessage(error);
+          workFailures.set(`work:${workId}`, failureMessage(error));
+          continue;
         }
       }
       // 保留规则独立于本轮是否新增包：上次清理失败后，下轮无改动也继续补删超额旧包。
@@ -212,6 +221,10 @@ export class ScheduledWorkBackups {
       await saveProgress();
       this.options.onChange();
     }
+    for (const key of this.failed.keys()) {
+      if (key.startsWith('work:') && !workFailures.has(key)) this.recover(key);
+    }
+    for (const [key, message] of workFailures) this.fail(key, '作品定时备份失败', message);
     if (localFailure) this.fail('local', '作品定时备份失败', localFailure);
     else this.recover('local');
     if (!upload || signal.aborted || !newest.size) return report();
@@ -253,7 +266,8 @@ export class ScheduledWorkBackups {
 
   /** 同一项失败只通知一次；原因变了，状态栏提示跟着更新。 */
   private fail(key: string, title: string, message: string): void {
-    const known = this.failed.has(key);
+    const known = this.failed.get(key);
+    if (known?.title === title && known.message === message) return;
     this.failed.set(key, { title, message });
     if (!known) this.options.onFailure({ title, message });
     this.options.onChange();
