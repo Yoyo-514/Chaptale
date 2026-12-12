@@ -34,7 +34,13 @@ import type {
   TestImageProfileInput,
   TestImageProfileResult
 } from './images.ts';
-import type { AgentInstructions, EditMode, NamedInstructions } from './instructions.ts';
+import type {
+  AgentInstructions,
+  EditMode,
+  InstructionPreset,
+  InstructionSelection,
+  NamedInstructions
+} from './instructions.ts';
 import type { ManagedMcpSnapshot, McpConfigScope, McpSelectableExposure, McpServerFormConfig } from './mcp.ts';
 import type { DiscoveredModel, ModelChoice, ModelDiscovery, ModelRef, ProviderSave, ProviderView } from './models.ts';
 import type { Approval, ApprovalScope, McpApprovalRememberTarget, ToolPermission } from './permissions.ts';
@@ -44,10 +50,12 @@ import type { ManagedSkillView, ManagedSkillsSnapshot, SessionSkillItem, SkillSc
 /** 本机应用设置；不进入作品备份。 */
 export interface HostSettings {
   defaultInstructions: AgentInstructions;
+  editorInstructions: AgentInstructions;
   namedInstructions: NamedInstructions[];
   defaultMode: EditMode;
   /** 作者最近一次选择的模型（新建会话或会话中切换），新会话沿用；可能已从配置中删除。 */
   lastModel: ModelRef | null;
+  lastEditorModel: ModelRef | null;
   /** 作者主动记住的会话级与作品级本机工具放行规则。 */
   toolPermissions: ToolPermission[];
 }
@@ -67,7 +75,10 @@ export interface HostCommands {
    * instructions 省略时复制全局默认指令。workId 非空时会话归入该作品，以作品文件目录为工作目录；
    * 为 null 时使用应用的空工作目录。
    */
-  create: { input: { model: ModelRef; instructions?: string; workId: string | null }; output: string };
+  create: {
+    input: { model: ModelRef; instructions?: InstructionSelection; mode?: EditMode; workId: string | null };
+    output: string;
+  };
   /** 工作目录按历史文件所在目录对应的作品确定。 */
   open: { input: { file: string }; output: string };
   /**
@@ -153,7 +164,8 @@ export interface HostCommands {
   discoverModels: { input: ModelDiscovery; output: DiscoveredModel[] };
   instructions: { input: { id: string; entries: AgentInstructions }; output: void };
   mode: { input: { id: string; mode: EditMode }; output: void };
-  defaultInstructions: { input: { entries: AgentInstructions }; output: void };
+  /** entries 为 null 时恢复对应内置值。 */
+  defaultInstructions: { input: { preset?: InstructionPreset; entries: AgentInstructions | null }; output: void };
   /** 按名称保存；同名时覆盖，不影响已有会话。 */
   namedInstructions: { input: NamedInstructions; output: void };
   deleteNamedInstructions: { input: { name: string }; output: void };

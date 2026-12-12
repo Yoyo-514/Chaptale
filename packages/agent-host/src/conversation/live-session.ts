@@ -3,7 +3,7 @@ import type { AgentSession, AgentSessionEvent, ToolCallEvent, ToolResultEvent } 
 import type { CreationApplication } from '@chaptale/creation/application';
 
 import { materializeAttachments } from '../attachments/index.ts';
-import { prefixMessages, systemPrompt } from '../instructions/instructions.ts';
+import { prefixMessages, type SessionInstructions, systemPrompt } from '../instructions/instructions.ts';
 import type { SessionMcpBridge } from '../mcp/index.ts';
 import {
   type AgentInstructions,
@@ -12,6 +12,7 @@ import {
   type EditorContext,
   generateImageToolName,
   type HostChange,
+  type InstructionPreset,
   imageArchivedEntryType,
   imageGenerationPolicyEntryType,
   type MessageAttachmentInput,
@@ -29,11 +30,6 @@ import { collectArchivedImageMap, messageView, transcriptView } from './message-
 import { navigateToBranchLeaf, rewindForMessageEdit } from './session-tree.ts';
 import { composeToolTargetLookup, previewToolInput, toolResultInfo, toolTargetLookup } from './tool-result-info.ts';
 import { decodeUserPrompt, encodeUserPrompt } from './user-prompt.ts';
-
-/** 当前请求使用的指令；创建会话前交给 SDK 回调，之后在每次发送前更新。 */
-export interface AppliedInstructions {
-  entries: AgentInstructions;
-}
 
 export interface PromptPayloadOptions {
   references?: readonly ChatEntryReference[];
@@ -54,7 +50,7 @@ function dedupeReferences(references?: readonly ChatEntryReference[]): ChatEntry
 }
 
 /** 把指令接到 SDK：system 条目经 reload 生效，user/assistant 条目在每次请求时读取。 */
-export function instructionCallbacks(applied: AppliedInstructions) {
+export function instructionCallbacks(applied: SessionInstructions) {
   return {
     systemPrompt: () => systemPrompt(applied.entries),
     prefixMessages: (model: Parameters<typeof prefixMessages>[1]) => prefixMessages(applied.entries, model)
@@ -68,7 +64,7 @@ export function instructionCallbacks(applied: AppliedInstructions) {
 export class LiveSession {
   readonly view: SessionView;
   readonly session: AgentSession;
-  private readonly applied: AppliedInstructions;
+  private readonly applied: SessionInstructions;
   private readonly emit: (change: HostChange) => void;
   private readonly unsubscribe: () => void;
   private cancelled = false;
@@ -83,7 +79,7 @@ export class LiveSession {
 
   constructor(
     session: AgentSession,
-    applied: AppliedInstructions,
+    applied: SessionInstructions,
     mode: EditMode,
     emit: (change: HostChange) => void,
     options: {
@@ -259,7 +255,7 @@ export class LiveSession {
       await rewindForMessageEdit(
         this.session,
         entryId,
-        this.view.instructions,
+        { preset: this.preset, entries: this.view.instructions },
         this.view.mode!,
         this.view.imageGenerationEnabled ?? null
       );
@@ -289,7 +285,7 @@ export class LiveSession {
       this.reviewResults?.reset();
     }
     const records = await navigateToBranchLeaf(this.session, leafId);
-    if (records.instructions) this.view.instructions = records.instructions;
+    if (records.instructions) this.view.instructions = records.instructions.entries;
     if (records.mode) this.view.mode = records.mode;
     this.view.imageGenerationEnabled = records.imageGenerationEnabled ?? null;
     this.syncWorkTools();
@@ -392,9 +388,13 @@ export class LiveSession {
     await this.operation;
   }
 
+  get preset(): InstructionPreset {
+    return this.applied.preset;
+  }
+
   /** 记入历史并在下一次发送时生效。 */
   setInstructions(entries: AgentInstructions): void {
-    this.session.sessionManager.appendCustomEntry(instructionsEntryType, { entries });
+    this.session.sessionManager.appendCustomEntry(instructionsEntryType, { preset: this.preset, entries });
     this.view.instructions = entries;
     this.emit({ kind: 'session', session: this.view });
   }

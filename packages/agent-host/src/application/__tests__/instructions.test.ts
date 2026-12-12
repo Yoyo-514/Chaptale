@@ -38,6 +38,68 @@ it('全局默认指令只影响之后创建的会话并写入设置文件，会�
   expect(JSON.parse(await readFile(options.settingsFile, 'utf8'))).toMatchObject({ defaultInstructions: defaults });
 });
 
+it('两个内置预设独立覆盖和恢复；编辑与同名命名指令分开，既有会话保留自己的版本', async () => {
+  const original = app.snapshot().settings.editorInstructions;
+  expect(original.map(item => item.text).join('')).toContain('专业编辑');
+  const entries = [entry('编辑', 'system', '只看伏笔的安排')];
+  await app.execute({ method: 'defaultInstructions', input: { preset: 'editor', entries } });
+  await app.execute({ method: 'defaultInstructions', input: { entries: [entry('写作', 'system', '创作正文')] } });
+  await restart();
+  const id = await create({ preset: 'editor' });
+  expect(view(id)).toMatchObject({ instructions: entries, mode: 'discuss' });
+  await app.execute({ method: 'namedInstructions', input: { name: '专业编辑', entries: builtin } });
+  expect(view(await create('专业编辑')).instructions).toEqual(builtin);
+  await app.execute({ method: 'defaultInstructions', input: { preset: 'editor', entries: null } });
+  expect(app.snapshot().settings.defaultInstructions[0].text).toBe('创作正文');
+  await app.execute({ method: 'defaultInstructions', input: { entries: null } });
+  expect(view(id).instructions).toEqual(entries);
+  await restart();
+  expect(app.snapshot().settings).toMatchObject({ defaultInstructions: builtin, editorInstructions: original });
+});
+
+it('专业编辑独立记住模型，修改指令、重开会话后切换模型仍归入编辑预设', async () => {
+  await create(undefined, capture);
+  const id = await create({ preset: 'editor' }, model);
+  expect(app.snapshot().settings).toMatchObject({ lastModel: capture, lastEditorModel: model });
+  await app.execute({ method: 'model', input: { id, model: capture } });
+  await app.execute({ method: 'instructions', input: { id, entries: builtin } });
+  await app.execute({ method: 'prompt', input: { id, text: '检查叙事视角' } });
+  await settled();
+  const file = view(id).file;
+  await restart();
+  expect(app.snapshot().settings.lastEditorModel).toEqual(capture);
+  const reopened = await open({ file });
+  await options.modelRuntime.setRuntimeApiKey(model.provider, 'offline');
+  await app.execute({ method: 'model', input: { id: reopened, model } });
+  expect(app.snapshot().settings).toMatchObject({ lastModel: capture, lastEditorModel: model });
+});
+
+it('升级前的设置保留作者的默认指令、命名指令和模型，专业编辑从内置值开始', async () => {
+  const previous = {
+    defaultInstructions: [entry('旧默认', 'system', '按原稿行文')],
+    namedInstructions: [{ name: '专业编辑', entries: builtin }],
+    defaultMode: 'direct',
+    lastModel: model,
+    toolPermissions: [],
+    disabledGlobalSkills: []
+  };
+  const original = JSON.stringify(previous);
+  await writeFile(options.settingsFile, original, 'utf8');
+  await restart();
+  expect(await readFile(options.settingsFile, 'utf8')).toBe(original);
+  expect(app.snapshot().settings).toMatchObject({
+    defaultInstructions: previous.defaultInstructions,
+    namedInstructions: previous.namedInstructions,
+    lastModel: model,
+    lastEditorModel: null
+  });
+  expect(view(await create())).toMatchObject({ instructions: previous.defaultInstructions, mode: 'direct' });
+  const editor = view(await create({ preset: 'editor' }, capture));
+  expect(editor.mode).toBe('discuss');
+  expect(editor.instructions[0].name).toBe('专业编辑');
+  expect(view(await create('专业编辑')).instructions).toEqual(builtin);
+});
+
 it('设置写入失败时不更新内存设置或已有会话', async () => {
   const id = await create();
   // 目标设置路径被目录占用，无论临时文件名如何，原子替换都会失败。
@@ -194,7 +256,7 @@ it('内置写作指令禁止向作者暴露内部 ID 并要求简要说明连带
     settingsFile: join(root, 'boot-data', 'settings.json')
   });
   try {
-    const delivery = bootstrapped.snapshot().settings.defaultInstructions.find(item => item.name === '交流与交付')!;
+    const delivery = bootstrapped.snapshot().settings.defaultInstructions.find(item => item.name === '检查与交付')!;
     expect(delivery.text).toContain('标题');
     expect(delivery.text).toContain('UUID');
     expect(delivery.text).toContain('事件');

@@ -18,6 +18,7 @@ import type {
   HostCommand,
   HostEvent,
   HostState,
+  InstructionPreset,
   ModelChoice,
   ModelRef
 } from '../protocol/index.ts';
@@ -148,7 +149,7 @@ export class HostApplication {
       works: this.works,
       authorizer: this.authorizer,
       emit: change => this.emit(change),
-      rememberModel: model => this.rememberModel(model),
+      rememberModel: (model, preset) => this.rememberModel(model, preset),
       onSettingsChanged: () => this.emitSettings()
     });
     if (options.creation)
@@ -209,7 +210,7 @@ export class HostApplication {
       case 'state':
         return this.snapshot();
       case 'create':
-        return this.sessions.create(command.input.model, command.input.instructions, command.input.workId);
+        return this.sessions.create(command.input);
       case 'open':
         return this.sessions.openFile(command.input.file);
       case 'history':
@@ -283,7 +284,7 @@ export class HostApplication {
         const model = this.options.modelRuntime.getModel(command.input.model.provider, command.input.model.id);
         if (!model) throw new Error('所选模型不可用');
         // 先记下作者的选择，设置写入失败时不切换。
-        await this.rememberModel(command.input.model);
+        await this.rememberModel(command.input.model, live.preset);
         return live.setModel(model);
       }
       case 'instructions':
@@ -291,7 +292,7 @@ export class HostApplication {
       case 'mode':
         return this.sessions.live(command.input.id).setMode(normalizeMode(command.input.mode));
       case 'defaultInstructions':
-        await this.settings.setDefaultInstructions(command.input.entries);
+        await this.settings.setDefaultInstructions(command.input.entries, command.input.preset);
         return this.emitSettings();
       case 'namedInstructions':
         await this.settings.saveNamed(command.input);
@@ -403,8 +404,8 @@ export class HostApplication {
     return this.sessions.find(id)?.session;
   }
 
-  private async rememberModel(model: ModelRef): Promise<void> {
-    if (await this.settings.setLastModel(model)) this.emitSettings();
+  private async rememberModel(model: ModelRef, preset: InstructionPreset): Promise<void> {
+    if (await this.settings.setLastModel(model, preset)) this.emitSettings();
   }
 
   private emitSettings(): void {

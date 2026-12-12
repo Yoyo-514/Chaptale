@@ -43,6 +43,8 @@ describe('全局设置中的作品工具授权管理', () => {
       sessions: [],
       settings: {
         defaultInstructions: [],
+        editorInstructions: [],
+        lastEditorModel: null,
         namedInstructions: [],
         defaultMode: 'review',
         lastModel: null,

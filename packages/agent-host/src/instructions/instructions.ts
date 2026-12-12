@@ -1,11 +1,22 @@
 import type { ContextEvent, ExtensionContext } from '@earendil-works/pi-coding-agent';
 
-import { type AgentInstructions, type EditMode, editModes } from '../protocol/index.ts';
+import { type AgentInstructions, type EditMode, editModes, type InstructionPreset } from '../protocol/index.ts';
 
 type ContextMessage = ContextEvent['messages'][number];
 type ContextModel = NonNullable<ExtensionContext['model']>;
 
 const roles = new Set(['system', 'user', 'assistant']);
+
+/** 预设决定模型记忆的归属，指令正文由会话独立保存和修改。 */
+export interface SessionInstructions {
+  preset: InstructionPreset;
+  entries: AgentInstructions;
+}
+
+export function normalizePreset(value: unknown): InstructionPreset {
+  if (value !== 'writer' && value !== 'editor') throw new Error('指令预设无效');
+  return value;
+}
 
 /** 校验并复制一套指令，只保留契约字段；界面命令、应用设置与会话历史都经过这里。 */
 export function normalizeInstructions(value: unknown): AgentInstructions {

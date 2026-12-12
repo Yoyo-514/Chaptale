@@ -41,6 +41,8 @@ describe('会话设置内的本会话工具授权撤销', () => {
       ],
       settings: {
         defaultInstructions: [],
+        editorInstructions: [],
+        lastEditorModel: null,
         namedInstructions: [],
         defaultMode: 'review',
         lastModel: null,

@@ -9,6 +9,8 @@ import type {
   HistoryItem,
   HostEvent,
   HostState,
+  InstructionPreset,
+  InstructionSelection,
   MessageAttachmentInput,
   ModelChoice,
   ModelRef,
@@ -79,8 +81,17 @@ export const useAgentStore = defineStore('agent', () => {
   const activeId = ref<string>();
   const drafts = ref<Record<string, string>>({});
   const outgoing = ref<Record<string, OutgoingMessage[]>>({});
-  const selectedModel = ref<ModelRef>();
-  const composeInstructions = ref<string>();
+  const composeInstructions = shallowRef<InstructionSelection>();
+  const composePreset = computed<InstructionPreset>(() =>
+    typeof composeInstructions.value === 'object' ? composeInstructions.value.preset : 'writer'
+  );
+  const draftModels = ref<Partial<Record<InstructionPreset, ModelRef>>>({});
+  const selectedModel = computed({
+    get: () => draftModels.value[composePreset.value],
+    set: (model: ModelRef | undefined) => {
+      draftModels.value[composePreset.value] = model;
+    }
+  });
   const composeMode = ref<EditMode>();
   const history = ref<HistoryItem[]>([]);
   const editorContextSource = shallowRef<EditorContextSource>();
@@ -147,19 +158,24 @@ export const useAgentStore = defineStore('agent', () => {
   async function remember(workId: string | null, sessionId: string | null) {
     catalog.value = await requestCreation('selectSession', { workId, sessionId });
   }
-  /** 新会话沿用最近一次选择的模型；它已从配置中删除时保留草稿当前的选择。 */
-  function resetCompose() {
-    composeInstructions.value = undefined;
-    composeMode.value = state.value?.settings.defaultMode;
-    const last = state.value?.settings.lastModel;
-    if (last && state.value!.models.some(item => item.provider === last.provider && item.id === last.id))
-      selectedModel.value = { ...last };
+  /** 新草稿与切换预设共用同一个入口。命名指令仍使用创作搭档的模型记忆。 */
+  function selectInstructions(selection?: InstructionSelection) {
+    composeInstructions.value = selection;
+    const editor = composePreset.value === 'editor';
+    const settings = state.value?.settings;
+    composeMode.value = editor ? 'discuss' : settings?.defaultMode;
+    const last = editor ? settings?.lastEditorModel : settings?.lastModel;
+    if (last) {
+      selectedModel.value = state.value!.models.some(item => item.provider === last.provider && item.id === last.id)
+        ? { ...last }
+        : undefined;
+    }
   }
   async function changeScope(workId: string | null) {
     const version = ++viewVersion;
     scope.value = workId;
     activeId.value = undefined;
-    resetCompose();
+    selectInstructions();
     if (!connected.value) return;
     await perform(async () => {
       const selected = catalog.value.selections.find(item => item.workId === workId)?.sessionId;
@@ -229,7 +245,6 @@ export const useAgentStore = defineStore('agent', () => {
         state.value = snapshot;
         catalog.value = ownership;
         history.value = items;
-        if (composeMode.value === undefined) composeMode.value = snapshot.settings.defaultMode;
         for (const event of buffered) apply(event);
         syncing = false;
         connected.value = true;
@@ -287,11 +302,12 @@ export const useAgentStore = defineStore('agent', () => {
     choose(workId);
     scope.value = workId;
     activeId.value = undefined;
-    resetCompose();
+    selectInstructions();
     return perform(() => remember(workId, null));
   }
 
-  async function create(instructions = composeInstructions.value): Promise<string | undefined> {
+  async function create(): Promise<string | undefined> {
+    const instructions = composeInstructions.value;
     const workId = scope.value;
     const key = draftKey.value;
     const version = viewVersion;
@@ -303,9 +319,7 @@ export const useAgentStore = defineStore('agent', () => {
       const { provider, id: modelId } = selectedModel.value!;
       const client = getDesktopApi().agentHost;
       // 宿主创建会话时完成作品归属。
-      const id = await client.request('create', { model: { provider, id: modelId }, workId, instructions });
-      const session = state.value!.sessions.find(item => item.id === id)!;
-      if (mode !== session.mode) await client.request('mode', { id, mode });
+      const id = await client.request('create', { model: { provider, id: modelId }, workId, instructions, mode });
       if (choices.get(workId) === choice) await remember(workId, id);
       else catalog.value = await requestCreation('readSessionState', {});
       drafts.value[id] = drafts.value[key] ?? '';
@@ -697,6 +711,7 @@ export const useAgentStore = defineStore('agent', () => {
     selectedModel,
     history,
     composeInstructions,
+    selectInstructions,
     composeMode,
     connect,
     perform,

@@ -187,7 +187,7 @@ export function entryTools({
     tool(
       'work_ls',
       '浏览作品',
-      'workId 为 null 时列出作品；提供作品 ID 时列出 entryId 目录的直接子条目，entryId 缺省或为 null 表示根目录。返回稳定 ID 与修订、位置元数据；资料中的文件条目（kind 为 file）附带是否图片、大小与文件路径。',
+      'workId 为 null 时列作品；否则列出该作品 entryId 目录的直接子条目，省略 entryId 或传 null 表示根目录。返回 ID、修订和位置，文件条目附路径。',
       object({ workId: nullableId, entryId: Type.Optional(nullableId), section: Type.Optional(sectionSchema) }),
       workLsOutputSchema,
       async (input, context) => {
@@ -272,7 +272,7 @@ export function entryTools({
     tool(
       'work_grep',
       '查找作品正文',
-      '按 JavaScript 正则表达式逐行查找指定作品正文，包含本会话候选。返回稳定 ID、修订、从 1 开始的行号及匹配行；section 可限定分区。',
+      '用 JavaScript 正则逐行查找全部匹配正文，含本会话候选。返回条目 ID、修订、行号（从 1 起）及匹配行。',
       object({ workId: id, pattern: Type.String(), section: Type.Optional(sectionSchema) }),
       workGrepOutputSchema,
       (input, context) => {
@@ -311,17 +311,7 @@ export function entryTools({
     tool(
       'work_search',
       '检索作品',
-      [
-        '检索指定作品的文稿、资料、事件和关系，包含本会话待接受修改。query 与 question 至少给一个。',
-        'query 按关键词查，用空格分隔多个关键词：每个关键词按字面匹配，须在原文中连续出现、不跨标点和换行，全部出现才算命中；不要把几个词连写成一个。适合人名、地名、原句这类会在原文里原样出现的字。',
-        'question 按意思查，写成一句完整的话，例如“沈霁为什么离开师门”。找情节、主题、人物动机，或手里的词只是对内容的概括（如“背叛”“久别重逢”）、原文不一定这么写时用它；拿不准就两个都给。只取最接近的 20 段，不保证相关，以 similarity（余弦相似度）和原文判断。',
-        '两者都给时合并两边的排名。语义检索没有做或做得不全时 notice 说明原因，此时结果只来自关键词；只给了 question 则没有结果，可改用 query。embedded 是这次检索前为改过的段落补算向量的段数。',
-        'hits 按相关度排列，kind 为 entry、record 或 relation；matchedBy 为 keyword、semantic 或 both，表示命中来自关键词、语义还是两者。',
-        'entry 附条目元数据与 passages（命中的段落原文，startLine、endLine 为从 1 开始的行号，可作 work_read 的 offset）；文件条目只按名称匹配，只命中标题或别名时 passages 为空；pending 为 true 表示读到的是本会话待接受修改。',
-        'record 与 relation 的字段同 work_record_ls、work_relation_ls，涉及资料的标题与别名也能搜到。',
-        'asOf 为章节 ID 时只到该章：之后的章节不返回，事件和关系按发生位置截取、位置待定的照常返回；资料不随进度，始终返回并以 ignoresAsOf 标明。',
-        'section 只留该分区的条目，此时不返回事件和关系。offset 从 0 开始，limit 为每页命中数，hasMore 表示还有下一页；需要上下文时用 work_read 读取。'
-      ].join(''),
+      '按相关度检索文稿、资料、事件和关系，含本会话候选。query 按字面查，人名、原句用它，空格分隔的关键词须全部命中；question 按意思查，如“沈霁为什么离开师门”，最多取最相近的 20 段。至少给一个，可合用。语义检索受限时看 notice，改用 query。要找出正文所有匹配行用 work_grep。asOf 限定截至某章的进度，资料不受限；section 只返回该分区条目。offset 从 0 起，hasMore 表示还有下一页。用 work_read 核对原文。',
       object({
         workId: id,
         query: Type.Optional(Type.String({ minLength: 1, pattern: '\\S' })),
@@ -371,7 +361,7 @@ export function entryTools({
     tool(
       'work_edit',
       '精确编辑作品正文',
-      '按读取所得修订替换唯一匹配的 oldText。审阅模式写入本会话候选，直接修改模式生成正式修订。插图占位规则见 work_read。',
+      '按 work_read 所得修订替换唯一匹配的 oldText。插图占位规则见 work_read。',
       object({ ...revisionTarget, oldText: Type.String({ minLength: 1 }), newText: Type.String() }),
       entrySavedOutputSchema,
       (input, context, commandId) =>

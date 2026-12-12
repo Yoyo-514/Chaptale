@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { EmbeddingConfiguration, HostModelConfiguration } from '@chaptale/agent-host';
 import { HostApplication, type HostApplicationOptions } from '@chaptale/agent-host/application';
@@ -20,12 +20,16 @@ import type { CreationResult, Work } from '@chaptale/creation/contracts';
 import type { ChaptaleDesktopApi } from '@chaptale/desktop/bridge';
 import { openCreationStorage } from '@chaptale/storage';
 
+import { AppAlertDialog } from '@/components/AppDialog';
+import { AppSelect } from '@/components/AppSelect';
 import { useCreationStore } from '@/features/creation';
 import { useEditorContext, useEditorStore } from '@/features/editor';
 import { useSettingsStore } from '@/features/settings';
 import { useWorkbenchStore } from '@/features/workbench';
 
+import SessionSettings from '../components/SessionSettings.vue';
 import SessionPanel from '../SessionPanel.vue';
+import InstructionSettings from '../settings/InstructionSettings.vue';
 import { useAgentStore } from '../store';
 import { mountMessageList } from './mount-message-list';
 
@@ -79,17 +83,15 @@ beforeEach(async () => {
     baseUrl: 'http://127.0.0.1:9',
     api: 'ownership-test',
     apiKey: 'offline-test',
-    models: [
-      {
-        id: model.id,
-        name: '离线会话测试',
-        reasoning: false,
-        input: ['text'],
-        contextWindow: 8192,
-        maxTokens: 512,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      }
-    ],
+    models: [model.id, 'editor'].map(id => ({
+      id,
+      name: id,
+      reasoning: false,
+      input: ['text' as const],
+      contextWindow: 8192,
+      maxTokens: 512,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    })),
     streamSimple: (target, _context, streamOptions) => {
       // 保持真实 SDK 请求运行，结束时只报告测试错误；全程不联网、不生成模型回复。
       const stream = createAssistantMessageEventStream();
@@ -398,6 +400,55 @@ it('本章提取新建作品审阅会话，携带资料规则并保留作者已�
   expect(prompt).toContain('在回复中说明对应规划');
   expect(prompt).toContain('规划《资料名》：原句');
   expect(prompt).toContain('codemode');
+});
+
+it('新会话选专业编辑默认讨论，切回创作搭档恢复创作模型和模式', async () => {
+  await agent.connect();
+  await agent.create();
+  await agent.newDraft();
+  const editorModel = { provider: model.provider, id: 'editor' };
+  const wrapper = mount(SessionSettings, { global: { plugins: [pinia] } });
+  wrappers.push(wrapper);
+  const select = wrapper.getComponent(AppSelect);
+  select.vm.$emit('update:modelValue', 'editor');
+  await flushPromises();
+  expect(agent.composeMode).toBe('discuss');
+  expect(agent.selectedModel).toBeUndefined();
+  agent.selectedModel = editorModel;
+  await agent.create();
+  expect(agent.error).toBe('');
+  expect(agent.active).toMatchObject({ mode: 'discuss', instructions: host.snapshot().settings.editorInstructions });
+  await agent.newDraft();
+  expect(agent.selectedModel).toEqual(model);
+  await flushPromises();
+  const next = wrapper.getComponent(AppSelect);
+  next.vm.$emit('update:modelValue', 'editor');
+  expect(agent.selectedModel).toEqual(editorModel);
+  next.vm.$emit('update:modelValue', 'writer');
+  expect(agent.selectedModel).toEqual(model);
+  expect(agent.composeMode).toBe('review');
+});
+
+it('写作指令分别编辑和恢复预设，恢复默认也丢弃尚未保存的输入', async () => {
+  await agent.connect();
+  const wrapper = mount(InstructionSettings, { global: { plugins: [pinia] } });
+  wrappers.push(wrapper);
+  const original = host.snapshot().settings.editorInstructions[0].text;
+  await wrapper
+    .findAll('button')
+    .find(button => button.text() === '专业编辑')!
+    .trigger('click');
+  expect(wrapper.get('textarea').element.value).toBe(original);
+  await wrapper.get('textarea').setValue('关注第一个场景');
+  await wrapper.get('form').trigger('submit');
+  await vi.waitFor(() => expect(host.snapshot().settings.editorInstructions[0].text).toBe('关注第一个场景'));
+  expect(host.snapshot().settings.defaultInstructions).toEqual(instructions);
+  for (const text of ['重置保存值', '只有草稿变化']) {
+    await wrapper.get('textarea').setValue(text);
+    wrapper.getComponent(AppAlertDialog).vm.$emit('confirm');
+    await vi.waitFor(() => expect(wrapper.get('textarea').element.value).toBe(original));
+  }
+  expect(host.snapshot().settings.editorInstructions[0].text).toBe(original);
 });
 
 it('新会话草稿沿用最近一次选择的模型', async () => {

@@ -26,6 +26,9 @@ import {
 
 setupWorkSession();
 
+const reads = ['work_grep', 'work_ls', 'work_read', 'work_search'];
+const enabled = [...reads, 'work_edit', 'work_write'].sort();
+
 it('切到讨论时，已经取得旧工具集合的写调用仍按执行时模式拒绝', async () => {
   const writing = call('work_write', {
     workId,
@@ -131,7 +134,6 @@ it('讨论模式修改指令重载后，模型请求仍只有作品读工具', a
   });
   await host.execute({ method: 'prompt', input: { id, text: '查阅序章' } });
   await expect.poll(() => host.snapshot().sessions.find(view => view.id === id)?.running).toBe(false);
-  const reads = ['work_find', 'work_grep', 'work_ls', 'work_read', 'work_search'];
   expect(declared?.filter(name => name.startsWith('work_')).sort()).toEqual(reads);
   const session = host.liveSession(id)!;
   expect(
@@ -164,7 +166,6 @@ it('讨论模式的新会话与历史重开保持只读工具集合，切回直�
     })) as string
   );
   const session = host.liveSession(id)!;
-  const reads = ['work_find', 'work_grep', 'work_ls', 'work_read', 'work_search'];
   expect(
     session
       .getActiveToolNames()
@@ -201,7 +202,6 @@ it('讨论模式的新会话与历史重开保持只读工具集合，切回直�
   expect((await call('work_read', { workId, entryId: documentId })).isError).toBe(false);
 
   await host.execute({ method: 'mode', input: { id, mode: 'direct' } });
-  const enabled = [...reads, 'work_edit', 'work_write', 'work_mkdir', 'work_mv', 'work_rm'].sort();
   expect(
     reopened
       .getActiveToolNames()
@@ -226,7 +226,6 @@ it('讨论模式移除可见及可调用的作品写工具，保留读取与文�
   const session = host.liveSession(id)!;
   const fileTools = session.getActiveToolNames().filter(name => !name.startsWith('work_'));
   await host.execute({ method: 'mode', input: { id, mode: 'discuss' } });
-  const reads = ['work_find', 'work_grep', 'work_ls', 'work_read', 'work_search'];
   expect(
     session
       .getActiveToolNames()
@@ -256,7 +255,6 @@ it('讨论模式移除可见及可调用的作品写工具，保留读取与文�
   expect(read().revisionId).toBe(revisionId);
   expect(pending()).toEqual([]);
   await host.execute({ method: 'mode', input: { id, mode: 'review' } });
-  const enabled = [...reads, 'work_edit', 'work_write', 'work_mkdir', 'work_mv', 'work_rm'].sort();
   expect(
     session
       .getActiveToolNames()

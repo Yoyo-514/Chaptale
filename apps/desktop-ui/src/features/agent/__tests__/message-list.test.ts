@@ -47,6 +47,8 @@ it('原生子调用增量到达时刷新动作计数，完成记录替换临时�
     approvals: [],
     settings: {
       defaultInstructions: [],
+      editorInstructions: [],
+      lastEditorModel: null,
       defaultMode: 'review',
       lastModel: null,
       namedInstructions: [],

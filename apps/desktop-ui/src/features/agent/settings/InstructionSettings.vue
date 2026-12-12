@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 
-import type { AgentInstructions, EditMode } from '@chaptale/agent-host/protocol';
+import type { AgentInstructions, EditMode, InstructionPreset } from '@chaptale/agent-host/protocol';
 
 import { AppButton } from '@/components/AppButton';
 import { AppAlertDialog } from '@/components/AppDialog';
@@ -14,7 +14,10 @@ import InstructionsEditor from '../components/InstructionsEditor.vue';
 import { useAgentStore } from '../store';
 
 const agent = useAgentStore();
-const library = ref(false);
+const scopes = { writer: '创作搭档', editor: '专业编辑', library: '保存的指令' };
+const scope = ref<InstructionPreset | 'library'>('writer');
+const library = computed(() => scope.value === 'library');
+const resetVersion = ref(0);
 const creating = ref(false);
 const target = ref<string>();
 const name = ref('');
@@ -23,7 +26,8 @@ const saved = ref(false);
 const error = ref('');
 const entries = computed(() => {
   if (!agent.state) return [];
-  if (!library.value || creating.value) return agent.state.settings.defaultInstructions;
+  if (scope.value === 'editor') return agent.state.settings.editorInstructions;
+  if (scope.value === 'writer' || creating.value) return agent.state.settings.defaultInstructions;
   return agent.state.settings.namedInstructions.find(item => item.name === target.value)?.entries ?? [];
 });
 onMounted(() => {
@@ -44,10 +48,19 @@ async function operation(action: () => Promise<unknown>) {
     saving.value = false;
   }
 }
-function openLibrary() {
-  library.value = true;
+function selectScope(next: keyof typeof scopes) {
+  scope.value = next;
   creating.value = false;
-  target.value = agent.state!.settings.namedInstructions[0]?.name;
+  saved.value = false;
+  error.value = '';
+  if (next === 'library') target.value = agent.state!.settings.namedInstructions[0]?.name;
+}
+async function savePreset(next: AgentInstructions | null) {
+  const preset = scope.value;
+  if (preset === 'library') return;
+  const ok = await operation(() => getDesktopApi().agentHost.request('defaultInstructions', { preset, entries: next }));
+  // 即使内置值与上次保存值相同，也要重置尚未保存的编辑。
+  if (ok && next === null) resetVersion.value++;
 }
 function create() {
   creating.value = true;
@@ -55,10 +68,7 @@ function create() {
   saved.value = false;
 }
 async function save(next: AgentInstructions) {
-  if (!library.value) {
-    await operation(() => getDesktopApi().agentHost.request('defaultInstructions', { entries: next }));
-    return;
-  }
+  if (!library.value) return savePreset(next);
   const selectedName = creating.value ? name.value.trim() : target.value!;
   if (
     await operation(() => getDesktopApi().agentHost.request('namedInstructions', { name: selectedName, entries: next }))
@@ -73,7 +83,7 @@ function mode(value: string) {
 async function remove() {
   const selected = target.value!;
   if (await operation(() => getDesktopApi().agentHost.request('deleteNamedInstructions', { name: selected })))
-    openLibrary();
+    selectScope('library');
 }
 </script>
 
@@ -88,21 +98,18 @@ async function remove() {
       <div class="agent-settings-toolbar">
         <div class="agent-subnav" aria-label="指令范围">
           <AppButton
+            v-for="(label, key) in scopes"
+            :key="key"
             type="button"
             variant="ghost"
-            :selected="!library"
-            :aria-pressed="!library"
-            @click="
-              library = false;
-              creating = false;
-              saved = false;
-            "
-            >新会话默认</AppButton
-          ><AppButton type="button" variant="ghost" :selected="library" :aria-pressed="library" @click="openLibrary"
-            >保存的指令</AppButton
+            :selected="scope === key"
+            :aria-pressed="scope === key"
+            :disabled="saving"
+            @click="selectScope(key)"
+            >{{ label }}</AppButton
           >
         </div>
-        <label v-if="!library" class="agent-inline-field"
+        <label v-if="scope === 'writer'" class="agent-inline-field"
           >默认模式<AppSelect
             :model-value="agent.state.settings.defaultMode"
             aria-label="新会话默认模式"
@@ -116,7 +123,7 @@ async function remove() {
       <div v-if="library" class="instruction-library-toolbar agent-form">
         <template v-if="creating"
           ><label>这套指令的名称<AppInput v-model="name" placeholder="例如：对白润色" /></label
-          ><AppButton type="button" variant="ghost" @click="openLibrary">取消新建</AppButton></template
+          ><AppButton type="button" variant="ghost" @click="selectScope('library')">取消新建</AppButton></template
         >
         <template v-else
           ><AppSelect
@@ -143,13 +150,28 @@ async function remove() {
           ></template
         >
       </div>
-      <p class="instruction-scope">{{ library ? '在新会话的设置里选用。' : '保存后用于之后新建的会话。' }}</p>
+      <div class="instruction-scope">
+        <span v-if="library">在新会话的设置里选用。</span>
+        <template v-else>
+          <span>{{ scope === 'editor' ? '专业编辑默认使用讨论模式。' : '' }}保存后用于新会话。</span>
+          <AppAlertDialog
+            :title="`恢复“${scopes[scope]}”的内置指令？`"
+            description="这套指令的自定义内容和未保存的编辑将被替换。已有会话保持原样。"
+            confirm-label="恢复默认"
+            @confirm="savePreset(null)"
+          >
+            <template #trigger>
+              <AppButton variant="ghost" size="sm" :disabled="saving">恢复默认</AppButton>
+            </template>
+          </AppAlertDialog>
+        </template>
+      </div>
       <InstructionsEditor
         v-if="!library || creating || target"
-        :key="!library ? 'default' : creating ? 'creating' : `named:${target}`"
+        :key="!library ? `${scope}:${resetVersion}` : creating ? 'creating' : `named:${target}`"
         :entries="entries"
         :disabled="saving || !agent.connected || (creating && !name.trim())"
-        :label="library ? '保存这套指令' : '保存新会话默认指令'"
+        :label="library ? '保存这套指令' : scope === 'editor' ? '保存专业编辑指令' : '保存新会话默认指令'"
         @save="save"
       />
       <div v-else class="agent-settings-scroll agent-start">
@@ -194,6 +216,9 @@ async function remove() {
   font-size: var(--ui-caption-size);
 }
 .instruction-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-shrink: 0;
   margin: 0;
   padding: 0 16px 12px;

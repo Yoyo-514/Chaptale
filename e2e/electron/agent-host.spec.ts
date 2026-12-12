@@ -222,10 +222,14 @@ test('真实宿主保存模型、创建独立会话，刷新界面后读取同�
     return { initial, first, second, state: await client.request('state', undefined) };
   });
   expect(result.initial.settings.defaultInstructions.map(entry => entry.name)).toEqual([
-    '协作职责',
-    '推进任务',
-    '使用资料',
-    '交流与交付'
+    '创作搭档',
+    '讨论与构思',
+    '写作与续写',
+    '文字与表达',
+    '修改与润色',
+    '阅读与连续性',
+    '维护创作资料',
+    '检查与交付'
   ]);
   expect(result.first).not.toBe(result.second);
   expect(result.state.sessions.find(session => session.id === result.first)).toMatchObject({

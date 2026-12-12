@@ -245,6 +245,8 @@ describe('图像生成设置页、会话开关与对话结果卡片', () => {
       ],
       settings: {
         defaultInstructions: [],
+        editorInstructions: [],
+        lastEditorModel: null,
         namedInstructions: [],
         defaultMode: 'review',
         lastModel: null,

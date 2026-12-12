@@ -26,6 +26,8 @@ export function createBaseHostState(overrides: Partial<HostState> = {}): HostSta
     cursor: 1,
     settings: {
       defaultInstructions: [],
+      editorInstructions: [],
+      lastEditorModel: null,
       namedInstructions: [],
       defaultMode: 'review',
       lastModel: { provider: 'openai', id: 'gpt-4.1' },

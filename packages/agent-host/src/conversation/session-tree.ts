@@ -1,8 +1,12 @@
 import type { AgentSession, SessionEntry, SessionManager, SessionTreeNode } from '@earendil-works/pi-coding-agent';
 
-import { normalizeInstructions, normalizeMode } from '../instructions/instructions.ts';
 import {
-  type AgentInstructions,
+  normalizeInstructions,
+  normalizeMode,
+  normalizePreset,
+  type SessionInstructions
+} from '../instructions/instructions.ts';
+import {
   branchCursorEntryType,
   type EditMode,
   imageGenerationPolicyEntryType,
@@ -13,21 +17,25 @@ import {
 
 /** 当前分支上最近一次的指令、模式与可选生图覆写记录；指令或模式无效时抛错。 */
 export function sessionRecords(branch: SessionEntry[]): {
-  instructions?: AgentInstructions;
+  instructions?: SessionInstructions;
   mode?: EditMode;
   imageGenerationEnabled?: boolean | null;
 } {
-  let instructions: AgentInstructions | undefined;
+  let instructions: SessionInstructions | undefined;
   let mode: EditMode | undefined;
   let hasImagePolicy = false;
   let imageGenerationEnabled: boolean | null | undefined;
   for (let index = branch.length - 1; index >= 0 && (!instructions || !mode || !hasImagePolicy); index--) {
     const entry = branch[index];
     if (entry.type !== 'custom') continue;
-    const data = entry.data as { entries?: unknown; mode?: unknown; enabled?: unknown } | undefined;
-    if (!instructions && entry.customType === instructionsEntryType)
-      instructions = normalizeInstructions(data?.entries);
-    else if (!mode && entry.customType === modeEntryType) {
+    const data = entry.data as { entries?: unknown; preset?: unknown; mode?: unknown; enabled?: unknown } | undefined;
+    if (!instructions && entry.customType === instructionsEntryType) {
+      instructions = {
+        // 引入专业编辑之前的会话共用创作模型记忆。
+        preset: data?.preset === undefined ? 'writer' : normalizePreset(data.preset),
+        entries: normalizeInstructions(data?.entries)
+      };
+    } else if (!mode && entry.customType === modeEntryType) {
       mode = normalizeMode(data?.mode);
     } else if (!hasImagePolicy && entry.customType === imageGenerationPolicyEntryType) {
       if (data?.enabled === null || typeof data?.enabled === 'boolean') {
@@ -103,7 +111,7 @@ export function branchMap(manager: SessionManager, branchIds: ReadonlySet<string
 export async function rewindForMessageEdit(
   session: AgentSession,
   entryId: string,
-  instructions: AgentInstructions,
+  instructions: SessionInstructions,
   mode: EditMode,
   imageGenerationEnabled?: boolean | null
 ): Promise<void> {
@@ -113,7 +121,7 @@ export async function rewindForMessageEdit(
   await session.navigateTree(entryId);
   const records = sessionRecords(manager.getBranch());
   if (JSON.stringify(records.instructions) !== JSON.stringify(instructions)) {
-    manager.appendCustomEntry(instructionsEntryType, { entries: instructions });
+    manager.appendCustomEntry(instructionsEntryType, instructions);
   }
   if (records.mode !== mode) {
     manager.appendCustomEntry(modeEntryType, { mode });
@@ -127,7 +135,7 @@ export async function rewindForMessageEdit(
 export async function navigateToBranchLeaf(
   session: AgentSession,
   leafId: string
-): Promise<{ instructions?: AgentInstructions; mode?: EditMode; imageGenerationEnabled?: boolean | null }> {
+): Promise<ReturnType<typeof sessionRecords>> {
   const manager = session.sessionManager;
   if (!manager.getEntry(leafId)) throw new Error('目标分支节点不存在');
   const previousLeafId = manager.getLeafId();

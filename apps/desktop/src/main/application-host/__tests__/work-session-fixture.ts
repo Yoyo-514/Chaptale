@@ -90,8 +90,17 @@ export async function restartWithTools(tools: ToolDefinition[], history?: { file
   )) as string;
   return runtime;
 }
-// 事件与关系工具由 tool_search 按需加载；pi 让延迟工具始终可经嵌套调用，讨论模式由宿主授权拒绝写入。
-export const deferredTools = ['work_record_ls', 'work_record_write', 'work_relation_ls', 'work_relation_write'];
+// pi 允许嵌套调用延迟工具，讨论模式由宿主授权拒绝写入。
+export const deferredTools = [
+  'work_find',
+  'work_mkdir',
+  'work_mv',
+  'work_rm',
+  'work_record_ls',
+  'work_record_write',
+  'work_relation_ls',
+  'work_relation_write'
+];
 export async function load(query: string, sessionId = id) {
   const outcome = await call('tool_search', { query }, randomUUID(), undefined, sessionId);
   expect(outcome.isError, JSON.stringify(outcome.result)).toBe(false);

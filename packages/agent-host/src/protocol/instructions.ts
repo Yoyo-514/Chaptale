@@ -13,6 +13,11 @@ export interface InstructionEntry {
 
 export type AgentInstructions = InstructionEntry[];
 
+export type InstructionPreset = 'writer' | 'editor';
+
+/** 字符串只指作者保存的命名指令；省略选择时使用创作搭档。 */
+export type InstructionSelection = string | { preset: 'editor' };
+
 export interface NamedInstructions {
   name: string;
   entries: AgentInstructions;

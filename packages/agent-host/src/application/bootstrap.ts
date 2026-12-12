@@ -49,9 +49,9 @@ export async function createHostApplication(options: HostBootstrapOptions): Prom
     // 文件工具仍逐次请求授权；作品工具由 HostApplication 装配并复核会话模式。
     tools: cwd => [
       defineTool(createReadToolDefinition(cwd)),
-      defineTool(createLsToolDefinition(cwd)),
-      defineTool(createFindToolDefinition(cwd)),
-      defineTool(createGrepToolDefinition(cwd))
+      defineTool({ ...createLsToolDefinition(cwd), exposure: 'deferred' }),
+      defineTool({ ...createFindToolDefinition(cwd), exposure: 'deferred' }),
+      defineTool({ ...createGrepToolDefinition(cwd), exposure: 'deferred' })
     ]
   });
 }

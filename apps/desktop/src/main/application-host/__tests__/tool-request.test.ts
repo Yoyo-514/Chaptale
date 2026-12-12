@@ -10,10 +10,10 @@ import { openCreationStorage } from '@chaptale/storage';
 
 interface ChatRequest {
   tools: { function: { name: string; parameters: { type?: string } } }[];
-  messages: unknown[];
+  messages: { role: string; content: string }[];
 }
 
-it('发往 OpenAI 兼容接口的工具参数顶层均为 object，作品工具随请求发送', async () => {
+it('OpenAI 兼容请求按模式声明作品工具，连续发送保持旧消息前缀和工具声明', async () => {
   const requests: ChatRequest[] = [];
   // 本地端点只记录请求并拒绝，不产生模型回复。
   const server = createServer((request, response) => {
@@ -53,16 +53,45 @@ it('发往 OpenAI 兼容接口的工具参数顶层均为 object，作品工具�
       method: 'create',
       input: { model: { provider: 'offline-request', id: 'offline' }, workId: null }
     })) as string;
-    await host.execute({ method: 'prompt', input: { id, text: '列出作品' } }).catch(() => undefined);
-    await expect.poll(() => requests.length).toBeGreaterThan(0);
-    const tools = requests[0]!.tools.map(tool => tool.function);
-    expect(tools.map(tool => tool.name)).toEqual(
-      expect.arrayContaining(['work_ls', 'work_write', 'work_mv', 'work_edit', 'tool_search'])
-    );
-    // 事件与关系工具由 tool_search 按需加载，系统提示词给出可加载的工具名。
-    expect(tools.map(tool => tool.name).filter(name => /^work_re(cord|lation)_/.test(name))).toEqual([]);
-    expect(JSON.stringify(requests[0]!.messages)).toContain('work_relation_write');
+    async function send(text: string) {
+      const index = requests.length;
+      await host.execute({ method: 'prompt', input: { id, text } });
+      await expect.poll(() => host.snapshot().sessions.find(s => s.id === id)?.running).toBe(false);
+      expect(requests).toHaveLength(index + 1);
+      return requests[index]!;
+    }
+    const reads = ['read', 'work_ls', 'work_read', 'work_grep', 'work_search', 'tool_search', 'codemode'];
+    const review = await send('列出作品');
+    const tools = review.tools.map(tool => tool.function);
+    expect(tools.map(tool => tool.name).sort()).toEqual([...reads, 'work_write', 'work_edit'].sort());
     expect(tools.filter(tool => tool.parameters.type !== 'object').map(tool => tool.name)).toEqual([]);
+    expect(review.messages[0].content).toContain('审阅模式');
+    expect(review.messages[0].content).toContain('work_relation_write');
+    const next = await send('继续查阅');
+    expect(next.tools).toEqual(review.tools);
+    expect(next.messages.slice(0, review.messages.length)).toEqual(review.messages);
+
+    await host.execute({ method: 'mode', input: { id, mode: 'direct' } });
+    const direct = await send('确认当前模式');
+    expect(direct.tools).toEqual(review.tools);
+    expect(direct.messages[0].content).toContain('直接修改模式');
+    expect(direct.messages[0].content).not.toContain('审阅模式');
+
+    await host.execute({ method: 'mode', input: { id, mode: 'discuss' } });
+    const discussion = await send('讨论剧情');
+    expect(discussion.tools.map(tool => tool.function.name).sort()).toEqual(reads.sort());
+    expect(discussion.messages[0].content).toContain('讨论模式');
+    expect(discussion.messages[0].content).toContain('work_record_ls');
+    expect(discussion.messages[0].content).not.toContain('work_record_write');
+    expect(discussion.messages[0].content).not.toContain('work_mv');
+
+    await host.execute({
+      method: 'instructions',
+      input: { id, entries: [{ role: 'system', name: '个人指令', text: '只看伏笔', enabled: true }] }
+    });
+    const reloaded = await send('继续');
+    expect(reloaded.tools).toEqual(discussion.tools);
+    expect(reloaded.messages[0].content).toContain('只看伏笔');
   } finally {
     await host.dispose();
     creation.close();

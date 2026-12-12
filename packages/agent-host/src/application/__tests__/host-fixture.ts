@@ -9,6 +9,7 @@ import {
   type EditMode,
   type EditorContext,
   type InstructionEntry,
+  type InstructionSelection,
   instructionsEntryType,
   modeEntryType
 } from '../../protocol/index.ts';
@@ -51,7 +52,7 @@ export function makeEditorContext(title: string): EditorContext {
     selection: `选中${title}`
   };
 }
-export async function create(instructions?: string, target = model) {
+export async function create(instructions?: InstructionSelection, target = model) {
   return (await app.execute({ method: 'create', input: { model: target, instructions, workId: null } })) as string;
 }
 export async function open(input: { file: string }) {

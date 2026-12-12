@@ -1,4 +1,4 @@
-import { SessionManager, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { type ExtensionFactory, SessionManager, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open as openFileHandle, readdir, rename } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
@@ -17,6 +17,7 @@ import {
   type HostImageGenerationService,
   type ResolvedSessionImageSource
 } from '../images/index.ts';
+import { normalizeMode, type SessionInstructions } from '../instructions/instructions.ts';
 import type { HostMcpService, SessionMcpBridge } from '../mcp/index.ts';
 import type { ToolAuthorizer } from '../permissions/tool-authorizer.ts';
 import {
@@ -24,6 +25,8 @@ import {
   type ChatAttachment,
   type HistoryItem,
   type HostChange,
+  type InstructionPreset,
+  type HostCommands,
   instructionsEntryType,
   type ModelRef,
   modeEntryType,
@@ -38,9 +41,15 @@ import type { HostSkillsService, SessionSkillsState } from '../skills/index.ts';
 import type { HostToolDecision, HostToolRequest } from '../tools/tool-access.ts';
 import { rejectPendingChanges } from '../work/review-results.ts';
 import type { SessionWork, SessionWorks } from '../work/session-work.ts';
-import { createWorkTools, deferredWorkToolsPrompt, workToolNames, workWriteToolNames } from '../work/tools/index.ts';
+import {
+  createWorkTools,
+  workModePrompt,
+  workToolsPrompt,
+  workToolNames,
+  workWriteToolNames
+} from '../work/tools/index.ts';
 import { damagedHistory, sessionHistory, type SessionHistory } from './history.ts';
-import { type AppliedInstructions, instructionCallbacks, LiveSession } from './live-session.ts';
+import { instructionCallbacks, LiveSession } from './live-session.ts';
 import { transcriptView } from './message-view.ts';
 import { latestLeafThrough } from './session-tree.ts';
 
@@ -112,7 +121,7 @@ export interface HostSessionsOptions {
   authorizer: ToolAuthorizer;
   emit: (change: HostChange) => void;
   /** 作者选了模型；设置写入失败时抛错，会话不创建。 */
-  rememberModel: (model: ModelRef) => Promise<void>;
+  rememberModel: (model: ModelRef, preset: InstructionPreset) => Promise<void>;
   /** 本机设置变了，通知界面。 */
   onSettingsChanged: () => void;
 }
@@ -155,16 +164,18 @@ export class HostSessions {
   }
 
   /** 新会话复制一份指令与默认模式，之后与设置各自独立；指定作品时先归入作品再交给界面。 */
-  async create(model: ModelRef, name: string | undefined, workId: string | null): Promise<string> {
+  async create(input: HostCommands['create']['input']): Promise<string> {
+    const { model, workId } = input;
     const { settings, skills, works } = this.options;
     const work = works.find(workId);
     if (workId !== null && !work) throw new Error('目标作品不存在');
     const cwd = await works.directory(work);
-    const applied = { entries: settings.instructionsFor(name) };
-    const mode = settings.defaultMode;
+    const applied = settings.instructionsFor(input.instructions);
+    const defaultMode = applied.preset === 'editor' ? 'discuss' : settings.defaultMode;
+    const mode = input.mode === undefined ? defaultMode : normalizeMode(input.mode);
     const skillsState = await skills.createSessionState(work?.id ?? null);
     // 先记下作者的选择，设置写入失败时不创建会话。
-    await this.options.rememberModel(model);
+    await this.options.rememberModel(model, applied.preset);
     const mcp = await this.options.mcp.createSessionBridge(work?.id ?? null);
     const { session } = await this.options.pool
       .createSession(
@@ -175,7 +186,7 @@ export class HostSessions {
         mcp.dispose();
         throw error;
       });
-    session.sessionManager.appendCustomEntry(instructionsEntryType, { entries: applied.entries });
+    session.sessionManager.appendCustomEntry(instructionsEntryType, { ...applied });
     session.sessionManager.appendCustomEntry(modeEntryType, { mode });
     const live = new LiveSession(session, applied, mode, this.options.emit, {
       workId: work?.id ?? null,
@@ -423,7 +434,6 @@ export class HostSessions {
   /** 完整历史继续对话；损坏或缺少记录的历史只读打开，不修复、不套用当前默认值。 */
   private async restore(file: string): Promise<string> {
     const { works } = this.options;
-    const applied: AppliedInstructions = { entries: [] };
     const opened: {
       history?: SessionHistory;
       work?: SessionWork;
@@ -452,9 +462,8 @@ export class HostSessions {
           const history = sessionHistory(manager);
           opened.history = history;
           if (history.kind === 'readonly') return undefined;
-          applied.entries = history.instructions;
           // SAFETY: 预检通过后才交给 prepare，工作目录、归属、技能快照与 MCP 接入已经确定。
-          return this.sessionInput(applied, opened.cwd!, opened.work!, opened.skills!, opened.mcp!);
+          return this.sessionInput(history.instructions, opened.cwd!, opened.work!, opened.skills!, opened.mcp!);
         });
     } catch (error) {
       opened.mcp?.dispose();
@@ -484,7 +493,7 @@ export class HostSessions {
         }
       });
     }
-    const live = new LiveSession(result!.session, applied, history.mode, this.options.emit, {
+    const live = new LiveSession(result!.session, history.instructions, history.mode, this.options.emit, {
       workId,
       creation: this.options.creation,
       skills: opened.skills,
@@ -527,7 +536,7 @@ export class HostSessions {
 
   /** 交给会话池的装配：指令回调、系统提示词、技能，以及带授权的工具。 */
   private sessionInput(
-    applied: AppliedInstructions,
+    applied: SessionInstructions,
     cwd: string,
     work: SessionWork,
     skillsState: SessionSkillsState,
@@ -539,12 +548,22 @@ export class HostSessions {
       cwd,
       ...callbacks,
       ...(creation && {
-        systemPrompt: () => `${callbacks.systemPrompt()}\n\n${deferredWorkToolsPrompt}${works.prompt(work)}`
+        systemPrompt: () => `${callbacks.systemPrompt()}\n\n${workToolsPrompt}${works.prompt(work)}`
       }),
       skills: () => skillsState.currentSkills(),
       extensions: (manager: SessionManager) => {
         const file = manager.getSessionFile();
-        return file ? [sessionAttachmentContextExtension(file, manager.getSessionId())] : [];
+        const extensions: ExtensionFactory[] = [];
+        if (file) extensions.push(sessionAttachmentContextExtension(file, manager.getSessionId()));
+        // 审阅和直改的工具相同。按本轮实际模式声明独立分段，不改写稳定的创作指令。
+        if (creation)
+          extensions.push(pi => {
+            pi.on('before_agent_start', event => {
+              const mode = this.live(manager.getSessionId()).view.mode!;
+              event.systemPromptOptions.sections.work_mode = workModePrompt[mode];
+            });
+          });
+        return extensions;
       },
       toolAccess: {
         tools: this.tools(cwd),

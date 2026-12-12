@@ -14,6 +14,15 @@ import InstructionsEditor from './InstructionsEditor.vue';
 const agent = useAgentStore();
 const images = useImageGenerationStore();
 const settings = useSettingsStore();
+const instructionKey = computed(() => {
+  const selection = agent.composeInstructions;
+  return typeof selection === 'string' ? `named:${selection}` : (selection?.preset ?? 'writer');
+});
+function chooseInstructions(key: string) {
+  if (key === 'writer') agent.selectInstructions();
+  else if (key === 'editor') agent.selectInstructions({ preset: 'editor' });
+  else agent.selectInstructions(key.slice('named:'.length));
+}
 const creation = useCreationStore();
 const editable = computed(
   () => agent.connected && !agent.creating && !agent.active?.readonly && !agent.active?.running
@@ -64,20 +73,21 @@ function revokePermission(id: string) {
         <p class="agent-field-help">这些设置用于接下来开始的会话。</p>
         <label
           >使用的指令<AppSelect
-            :model-value="agent.composeInstructions ? `preset:${agent.composeInstructions}` : 'default'"
+            :model-value="instructionKey"
             aria-label="使用的指令"
-            @update:model-value="agent.composeInstructions = $event === 'default' ? undefined : $event.slice(7)"
-            ><AppSelectItem value="default">新会话默认指令</AppSelectItem>
+            @update:model-value="chooseInstructions"
+            ><AppSelectItem value="writer">创作搭档（默认）</AppSelectItem>
+            <AppSelectItem value="editor">专业编辑</AppSelectItem>
             <AppSelectItem
               v-for="item in agent.state?.settings.namedInstructions"
               :key="item.name"
-              :value="`preset:${item.name}`"
-              >{{ item.name }}</AppSelectItem
+              :value="`named:${item.name}`"
+              >{{ item.name }}（自定义）</AppSelectItem
             >
           </AppSelect></label
         >
         <AppButton type="button" size="sm" variant="ghost" class="self-start" @click="settings.openPanel('prompt')"
-          >管理默认指令与命名指令</AppButton
+          >管理写作指令</AppButton
         >
       </div>
     </template>

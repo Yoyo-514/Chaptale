@@ -17,6 +17,7 @@ import {
   revisionId,
   value,
   call,
+  load,
   read,
   pending
 } from './work-session-fixture';
@@ -281,6 +282,8 @@ it('作品写工具支持新建资料属性和单独更新，审阅读取包含�
 });
 
 it('创建候选目录并移动、改名文稿，条目身份保持稳定，重复移动校验原位置', async () => {
+  await load('work_mkdir');
+  await load('work_mv');
   const directory = await call('work_mkdir', { workId, parentId: null, title: '第一卷', section: 'manuscript' });
   expect(directory.isError).toBe(false);
   const folder = pending().find(change => change.target === 'entry' && change.candidate.kind === 'directory')!
@@ -339,6 +342,8 @@ it('工具拒绝自报模式、会话和命令身份，合法请求使用宿主�
 });
 
 it('缺少定位或修订、混用新建与覆盖字段、无效范围和检索参数均被拒绝，作品保持原状', async () => {
+  await load('work_mv');
+  expect(host.liveSession(id)!.getActiveToolNames()).toContain('work_mv');
   const invalid: Array<[string, Parameters<typeof runToolCall>[0]['arguments']]> = [
     ['work_ls', {}],
     ['work_write', { workId, entryId: documentId, expectedRevisionId: revisionId, title: '混用', content: '混用' }],

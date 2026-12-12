@@ -1,19 +1,14 @@
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 
-import {
-  type AgentInstructions,
-  type ChatMessage,
-  type EditMode,
-  imageArchivedEntryType,
-  type ReadonlyHistory
-} from '../protocol/index.ts';
+import type { SessionInstructions } from '../instructions/instructions.ts';
+import { type ChatMessage, type EditMode, imageArchivedEntryType, type ReadonlyHistory } from '../protocol/index.ts';
 import { type DamagedHistory, isWellFormedMessage, readDamagedHistory } from '../session/session-storage.ts';
 import { messageView, type SdkMessage, transcriptView } from './message-view.ts';
 import { sessionRecords } from './session-tree.ts';
 
 /** 打开历史的结论：完整历史可继续对话；损坏或缺少记录的只能查看。 */
 export type SessionHistory =
-  | { kind: 'live'; instructions: AgentInstructions; mode: EditMode; imageGenerationEnabled: boolean | null }
+  | { kind: 'live'; instructions: SessionInstructions; mode: EditMode; imageGenerationEnabled: boolean | null }
   | { kind: 'readonly'; sessionId: string | null; name?: string; readonly: ReadonlyHistory; messages: ChatMessage[] };
 
 const readonlyMessages = {

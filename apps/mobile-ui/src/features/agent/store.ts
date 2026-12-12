@@ -29,6 +29,8 @@ function emptyHostState(): HostState {
     cursor: 0,
     settings: {
       defaultInstructions: [],
+      editorInstructions: [],
+      lastEditorModel: null,
       namedInstructions: [],
       defaultMode: 'review',
       lastModel: null,

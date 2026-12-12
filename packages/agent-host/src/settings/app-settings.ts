@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 
-import { normalizeInstructions, normalizeMode } from '../instructions/instructions.ts';
+import { builtinEditorInstructions } from '../instructions/builtin.ts';
+import {
+  normalizeInstructions,
+  normalizeMode,
+  normalizePreset,
+  type SessionInstructions
+} from '../instructions/instructions.ts';
 import {
   normalizeToolPermission,
   permissionsFor,
@@ -13,6 +19,8 @@ import type {
   AgentInstructions,
   EditMode,
   HostSettings,
+  InstructionPreset,
+  InstructionSelection,
   ModelRef,
   NamedInstructions,
   ToolPermission
@@ -24,6 +32,8 @@ import type {
  */
 interface AppSettings {
   defaultInstructions: AgentInstructions | null;
+  editorInstructions: AgentInstructions | null;
+  lastEditorModel: ModelRef | null;
   namedInstructions: NamedInstructions[];
   defaultMode: EditMode;
   lastModel: ModelRef | null;
@@ -33,6 +43,8 @@ interface AppSettings {
 
 const initialSettings: AppSettings = {
   defaultInstructions: null,
+  editorInstructions: null,
+  lastEditorModel: null,
   namedInstructions: [],
   defaultMode: 'review',
   lastModel: null,
@@ -52,6 +64,8 @@ function normalizeNamed(value: NamedInstructions): NamedInstructions {
 }
 
 function parseSettings(value: AppSettings): AppSettings {
+  // 早期设置只有创作搭档；专业编辑使用内置值，尚未选择过模型。
+  const { editorInstructions = null, lastEditorModel = null } = value;
   const namedInstructions = value.namedInstructions.map(normalizeNamed);
   if (new Set(namedInstructions.map(item => item.name)).size !== namedInstructions.length) {
     throw new Error('命名指令名称重复');
@@ -72,6 +86,8 @@ function parseSettings(value: AppSettings): AppSettings {
     : [];
   return {
     defaultInstructions: value.defaultInstructions === null ? null : normalizeInstructions(value.defaultInstructions),
+    editorInstructions: editorInstructions === null ? null : normalizeInstructions(editorInstructions),
+    lastEditorModel: lastEditorModel === null ? null : normalizeModel(lastEditorModel),
     namedInstructions,
     defaultMode: normalizeMode(value.defaultMode),
     // 早于对应字段写入的设置文件保留为空。
@@ -122,6 +138,8 @@ export class AppSettingsStore {
   view(): HostSettings {
     return {
       defaultInstructions: this.value.defaultInstructions ?? this.builtin,
+      editorInstructions: this.value.editorInstructions ?? builtinEditorInstructions,
+      lastEditorModel: this.value.lastEditorModel,
       namedInstructions: this.value.namedInstructions,
       defaultMode: this.value.defaultMode,
       lastModel: this.value.lastModel,
@@ -147,12 +165,16 @@ export class AppSettingsStore {
     });
   }
 
-  /** 新会话复制的指令：省略名称时为全局默认，否则为同名命名指令。 */
-  instructionsFor(name?: string): AgentInstructions {
-    if (name === undefined) return structuredClone(this.view().defaultInstructions);
-    const named = this.value.namedInstructions.find(item => item.name === name);
-    if (!named) throw new Error('命名指令不存在');
-    return structuredClone(named.entries);
+  /** 预设身份与可编辑的指令正文分开，命名指令沿用创作模型。 */
+  instructionsFor(selection?: InstructionSelection): SessionInstructions {
+    if (typeof selection === 'string') {
+      const named = this.value.namedInstructions.find(item => item.name === selection);
+      if (!named) throw new Error('命名指令不存在');
+      return { entries: structuredClone(named.entries), preset: 'writer' };
+    }
+    if (selection === undefined) return { entries: structuredClone(this.view().defaultInstructions), preset: 'writer' };
+    if (selection.preset !== 'editor') throw new Error('指令预设无效');
+    return { entries: structuredClone(this.view().editorInstructions), preset: 'editor' };
   }
 
   get defaultMode(): EditMode {
@@ -163,10 +185,11 @@ export class AppSettingsStore {
     return permissionsFor(this.value.toolPermissions, sessionId, workId);
   }
 
-  setDefaultInstructions(entries: AgentInstructions): Promise<void> {
-    const normalized = normalizeInstructions(entries);
+  setDefaultInstructions(entries: AgentInstructions | null, preset: InstructionPreset = 'writer'): Promise<void> {
+    const key = normalizePreset(preset) === 'editor' ? 'editorInstructions' : 'defaultInstructions';
+    const normalized = entries === null ? null : normalizeInstructions(entries);
     return this.update(current => ({
-      next: { ...current, defaultInstructions: normalized },
+      next: { ...current, [key]: normalized },
       result: undefined
     }));
   }
@@ -200,12 +223,13 @@ export class AppSettingsStore {
   }
 
   /** 与已记录的模型相同时不写文件。 */
-  setLastModel(model: ModelRef): Promise<boolean> {
+  setLastModel(model: ModelRef, preset: InstructionPreset): Promise<boolean> {
     const next = normalizeModel(model);
+    const key = preset === 'editor' ? 'lastEditorModel' : 'lastModel';
     return this.update(current => {
-      const last = current.lastModel;
+      const last = current[key];
       if (last?.provider === next.provider && last.id === next.id) return { result: false };
-      return { next: { ...current, lastModel: next }, result: true };
+      return { next: { ...current, [key]: next }, result: true };
     });
   }
 

@@ -138,6 +138,7 @@ it('作品会话支持“为这部作品记住”目录外只读授权，同作�
   expect(host.snapshot().settings.toolPermissions).toMatchObject([{ scope: { kind: 'work', workId } }]);
 
   // 同作品第二个会话直接共享该目录的只读权限（含 ls / grep 等）。
+  await load('ls', secondSession);
   const secondLs = await call('ls', { path: refDir }, undefined, undefined, secondSession);
   expect(secondLs.isError).toBe(false);
   expect(JSON.stringify(secondLs.result.content)).toContain('chronicle.txt');

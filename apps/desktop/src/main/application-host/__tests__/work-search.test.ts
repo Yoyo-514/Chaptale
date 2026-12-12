@@ -10,6 +10,7 @@ import {
   revisionId,
   value,
   call,
+  load,
   pending
 } from './work-session-fixture';
 
@@ -28,6 +29,8 @@ it('按 glob 查找条目名称，包含候选改名及同名资料，并可限�
       })
     ).isError
   ).toBe(false);
+  await load('work_find');
+  await load('work_mv');
   const found = await call('work_find', { workId, pattern: '序?' });
   expect(found.isError).toBe(false);
   expect(found.result.structuredContent).toMatchObject([
@@ -79,6 +82,7 @@ it('按资料类型查找规划资料', async () => {
       })
     );
   }
+  await load('work_find');
   const found = await call('work_find', { workId, pattern: '*', type: '规划' });
   expect(found.result.structuredContent).toMatchObject([{ title: '长夜大纲' }]);
   expect(found.result.structuredContent).toHaveLength(1);
