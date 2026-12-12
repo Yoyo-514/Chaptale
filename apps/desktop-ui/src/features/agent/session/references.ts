@@ -169,6 +169,7 @@ export function useComposerReferences(draftKey: Readonly<Ref<string>>) {
 
   return {
     current,
+    has: (key: string) => Boolean(map.value[key]?.length),
     add,
     addMany,
     remove,

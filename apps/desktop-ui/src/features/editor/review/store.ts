@@ -131,6 +131,8 @@ export const useReviewStore = defineStore('review', () => {
   const states = new Map<string, EditorState>();
   const ownCommands = new Set<string>();
   const loads = new Map<string, Promise<void>>();
+  type HandEdit = { content: string | null; resolveConflicts: boolean };
+  const saves = new Map<string, { done: Promise<boolean>; next?: HandEdit }>();
 
   function find(key: string) {
     return tabs.value.find(tab => tab.key === key);
@@ -178,16 +180,19 @@ export const useReviewStore = defineStore('review', () => {
         );
         const waiting = draftSources(changes);
         const review = own ? entryReview(await requestCreation('readReview', { changeId: own.id })) : null;
-        if (!find(key)) return;
         // 文稿处理完即关闭；资料留在标签上提示下一份，资料的新建或修改被拒绝、删除被接受后关闭。
-        if (!review && !records.length && !relations.length && (tab.section === 'manuscript' || !(await kept(tab)))) {
-          if (!tab.dirty) remove(key);
+        const finished =
+          !review && !records.length && !relations.length && (tab.section === 'manuscript' || !(await kept(tab)));
+        // 异步读取期间，输入与保存回执都可能替换标签。正在操作的标签由 act 在操作结束后刷新。
+        const current = find(key);
+        if (!current || current.busy || current.workId !== tab.workId) return;
+        if (finished && !current.dirty) {
+          remove(key);
           return;
         }
-        if (tab.dirty) {
-          if (tab.review && review?.change.version !== tab.review.change.version)
-            patch(key, { outdated: true, records, relations, waiting });
-          else patch(key, { records, relations, waiting });
+        if (current.dirty) {
+          const outdated = review?.change.version !== current.review?.change.version;
+          patch(key, { outdated, records, relations, waiting });
           return;
         }
         if (review) states.set(key, createReviewState(review));
@@ -202,7 +207,7 @@ export const useReviewStore = defineStore('review', () => {
           status: 'ready',
           error: '',
           outdated: false,
-          generation: tab.generation + 1
+          generation: current.generation + 1
         });
       } catch (cause) {
         if (find(key)) patch(key, { status: 'error', error: toErrorMessage(cause) });
@@ -312,12 +317,15 @@ export const useReviewStore = defineStore('review', () => {
   function getState(key: string) {
     return states.get(key);
   }
+  function hasEdits(state: EditorState, candidate: EntryChange['candidate']) {
+    return state.doc.toString() !== (candidate.content ?? '').replaceAll(/\r\n?/g, '\n');
+  }
   function updateState(key: string, state: EditorState) {
     states.set(key, state);
     editVersion.value += 1;
     const tab = find(key);
     if (!tab?.review) return;
-    const dirty = state.doc.toString() !== (tab.review.candidate.content ?? '').replaceAll(/\r\n?/g, '\n');
+    const dirty = hasEdits(state, tab.review.candidate);
     if (dirty !== tab.dirty) patch(key, { dirty, error: '' });
   }
 
@@ -353,20 +361,44 @@ export const useReviewStore = defineStore('review', () => {
   /** 保存作者手改；resolveConflicts 表示作者已检查冲突。 */
   function save(key: string, resolveConflicts = false) {
     const tab = find(key);
-    if (!tab?.review || (!tab.dirty && !resolveConflicts) || tab.outdated) return Promise.resolve(false);
-    const state = states.get(key)!;
-    const content =
-      tab.review.candidate.content === null ? null : serializeLike(state.doc, tab.review.candidate.content);
-    return act(key, async ({ review }) => {
-      await requestCreation('updateReview', {
-        commandId: command(),
-        ...reviewTarget(review!),
-        title: review!.candidate.title,
-        content,
-        resolveConflicts
-      });
-      if (find(key)) patch(key, { dirty: false });
+    const running = saves.get(key);
+    if (!tab?.review || (!tab.dirty && !resolveConflicts && !running) || tab.outdated) return Promise.resolve(false);
+    const original = tab.review.candidate.content;
+    const content = original === null ? null : serializeLike(states.get(key)!.doc, original);
+    if (running) {
+      running.next = { content, resolveConflicts };
+      return running.done;
+    }
+    if (tab.busy) return Promise.resolve(false);
+    const done = act(key, async () => {
+      let edit: HandEdit | undefined = { content, resolveConflicts };
+      try {
+        while (edit) {
+          const review = find(key)!.review!;
+          const change = await requestCreation('updateReview', {
+            commandId: command(),
+            ...reviewTarget(review),
+            title: review.candidate.title,
+            ...edit
+          });
+          if (find(key)?.review !== review) return;
+          if (change.target !== 'entry') throw new Error('审阅目标类型错误');
+          // 只推进已保存的候选版本，编辑器中较新的输入继续沿用原来的撤销历史。
+          patch(key, {
+            review: { ...review, change, candidate: change.candidate, conflicts: change.conflicts },
+            dirty: hasEdits(states.get(key)!, change.candidate)
+          });
+          const pending = saves.get(key)!;
+          edit = pending.next;
+          pending.next = undefined;
+          if (edit && edit.content === change.candidate.content && !edit.resolveConflicts) break;
+        }
+      } finally {
+        saves.delete(key);
+      }
     });
+    saves.set(key, { done });
+    return done;
   }
   /** 放弃手改并读取最新候选。 */
   function discardEdits(key: string) {

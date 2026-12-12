@@ -42,7 +42,7 @@ watch(
     textarea.value?.focus();
   }
 );
-const editable = computed(() => agent.connected && !agent.creating && !agent.active?.readonly);
+const editable = computed(() => agent.connected && !agent.active?.readonly);
 const draggingFiles = computed(() => editable.value && dragDepth.value > 0);
 const current = computed(() => (agent.active ? agent.active.model : agent.selectedModel));
 const modelKey = computed(() =>
@@ -51,7 +51,7 @@ const modelKey = computed(() =>
 /** 会话用的模型可能已从配置里删掉，这时仍显示它的 ID。 */
 const modelPlaceholder = computed(() => (current.value ? `${current.value.id}（未配置）` : '选择模型'));
 const placeholder = computed(() => {
-  if (agent.creating) return '正在创建会话…';
+  if (agent.preparing) return '正在准备发送，可以先写下一条消息';
   if (agent.active?.readonly) return '只读历史不能继续对话';
   if (agent.active?.compacting) return '正在压缩，可以先写下下一条消息';
   return agent.active?.running
@@ -340,6 +340,29 @@ function mode(value: string) {
 
 <template>
   <AppForm class="agent-composer" :disabled="!editable" @submit="agent.send('steer')">
+    <div v-for="item in agent.failedDrafts" :key="item.key" class="agent-column mb-1 grid gap-1 text-sm" role="alert">
+      <span class="truncate">{{ item.draft.text || item.draft.attachments.map(file => file.name).join('、') }}</span>
+      <div class="flex items-center gap-1">
+        <span class="min-w-0 flex-1 truncate">发送失败：{{ item.error }}</span>
+        <AppButton type="button" size="xs" variant="ghost" @click="agent.removeFailedDraft(item)">移除</AppButton>
+        <AppButton
+          type="button"
+          size="xs"
+          variant="ghost"
+          :disabled="!agent.canRestoreDraft"
+          @click="agent.editFailedDraft(item)"
+          >重新编辑</AppButton
+        >
+        <AppButton
+          type="button"
+          size="xs"
+          variant="ghost"
+          :disabled="agent.preparing || agent.active?.compacting"
+          @click="agent.retryDraft(item)"
+          >重试</AppButton
+        >
+      </div>
+    </div>
     <div class="agent-composer-anchor agent-column">
       <ComposerMentionMenu
         v-if="mentionMenuOpen && mentionMatch"
@@ -414,8 +437,26 @@ function mode(value: string) {
             </AppTooltip>
           </div>
           <div class="agent-composer-tools-end">
+            <AppTooltip
+              v-if="agent.preparing || !agent.active?.running"
+              :text="agent.preparing ? '正在准备发送' : '发送 (Enter)'"
+            >
+              <AppButton
+                class="agent-send-button"
+                type="submit"
+                icon
+                size="sm"
+                variant="primary"
+                :aria-label="agent.preparing ? '正在准备发送' : '发送'"
+                :aria-busy="agent.preparing"
+                :disabled="agent.preparing || !canSend"
+              >
+                <span v-if="agent.preparing" class="i-mingcute-loading-line size-4 animate-spin" aria-hidden="true" />
+                <span v-else class="i-mingcute-send-plane-line size-4" aria-hidden="true" />
+              </AppButton>
+            </AppTooltip>
             <template v-if="agent.active?.running">
-              <template v-if="canQueueWhileRunning">
+              <template v-if="canQueueWhileRunning && !agent.preparing">
                 <AppTooltip text="稍后处理 (Ctrl+Shift+Enter)">
                   <AppButton
                     type="button"
@@ -453,19 +494,6 @@ function mode(value: string) {
                 /></AppButton>
               </AppTooltip>
             </template>
-            <AppTooltip v-else text="发送 (Enter)">
-              <AppButton
-                class="agent-send-button"
-                type="submit"
-                icon
-                size="sm"
-                variant="primary"
-                aria-label="发送"
-                :disabled="!canSend"
-              >
-                <span class="i-mingcute-send-plane-line size-4" aria-hidden="true" />
-              </AppButton>
-            </AppTooltip>
           </div>
         </div>
       </div>
@@ -477,7 +505,7 @@ function mode(value: string) {
           variant="ghost"
           content-size="md"
           class="agent-model-picker"
-          :disabled="agent.active?.running"
+          :disabled="agent.active?.running || agent.preparing"
           :model-value="modelKey"
           :placeholder="modelPlaceholder"
           @update:model-value="model"

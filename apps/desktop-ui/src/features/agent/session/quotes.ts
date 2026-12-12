@@ -13,9 +13,9 @@ export function useComposerQuotes(draftKey: Readonly<Ref<string>>) {
 
   const current = computed(() => quotes.value[draftKey.value]);
 
-  function set(context: EditorContext) {
-    quotes.value = { ...quotes.value, [draftKey.value]: cloneContext(context) };
-    focusVersion.value += 1;
+  function set(context: EditorContext, key = draftKey.value) {
+    quotes.value = { ...quotes.value, [key]: cloneContext(context) };
+    if (key === draftKey.value) focusVersion.value += 1;
   }
 
   function clear(key = draftKey.value) {
@@ -39,6 +39,7 @@ export function useComposerQuotes(draftKey: Readonly<Ref<string>>) {
 
   return {
     current,
+    has: (key: string) => Boolean(quotes.value[key]),
     focusVersion,
     set,
     focus,

@@ -267,7 +267,7 @@ export const useEditorStore = defineStore('editor', () => {
     const occurrences = countDocumentOccurrences(state, id);
     const willUnload = closingAll || occurrences <= 1;
     if (willUnload && !(await closeFlow.confirmClose([id]))) return;
-    if (willUnload) await saving.settled(id);
+    if (willUnload && !(await saving.finishEditing(id))) return;
 
     if (closingAll) {
       for (let idx = state.groups.length - 1; idx >= 0; idx -= 1) {
@@ -404,6 +404,7 @@ export const useEditorStore = defineStore('editor', () => {
     restoreRecovery: saving.restoreRecovery,
     discardRecovery: saving.discardRecovery,
     saveDocument: (id = activeId.value) => saving.saveDocument(id),
+    saveSnapshot: saving.saveSnapshot,
     saveAll: saving.saveAll,
     keepLocal: saving.keepLocal,
     acceptSaved: saving.acceptSaved,

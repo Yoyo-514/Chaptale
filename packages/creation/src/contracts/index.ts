@@ -297,6 +297,7 @@ export interface CreationAuthorCommands extends CreationReadCommands, ReviewComm
   };
   createEntry: { input: CreateEntryInput; output: CreationResult<Entry> };
   saveDocument: { input: SaveDocumentInput; output: CreationResult<Entry> };
+  readSaveReceipt: { input: SaveDocumentInput; output: CreationResult<Entry | null> };
   renameEntry: { input: RenameEntryInput; output: CreationResult<Entry> };
   moveEntry: { input: MoveEntryInput; output: CreationResult<Entry> };
   createRecord: { input: CreateRecordInput; output: CreationResult<StoryRecord> };

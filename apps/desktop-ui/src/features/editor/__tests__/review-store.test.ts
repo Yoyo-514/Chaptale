@@ -175,6 +175,64 @@ it('手改候选保存后成为新候选，未保存时不能关闭标签', asyn
   expect(formal().content).toBe('将军守城。\n公主远行。\n夜深。');
 });
 
+function appendReview(text: string) {
+  const state = review.getState(tabKey())!;
+  review.updateState(tabKey(), state.update({ changes: { from: state.doc.length, insert: text } }).state);
+}
+
+it('手改保存回执只确认送出的内容，后续输入保留并能再次保存', async () => {
+  propose('候选');
+  await flushPromises();
+  appendReview('甲');
+  const save = review.save(tabKey());
+  appendReview('乙');
+  expect(await save).toBe(true);
+  expect(review.tabs[0]?.review?.candidate.content).toBe('候选甲');
+  expect(review.getState(tabKey())?.doc.toString()).toBe('候选甲乙');
+  expect(review.tabs[0]).toMatchObject({ dirty: true, outdated: false });
+  expect(await review.save(tabKey())).toBe(true);
+  expect(review.tabs[0]?.review?.candidate.content).toBe('候选甲乙');
+  expect(review.tabs[0]?.dirty).toBe(false);
+});
+
+it('连续保存手改时合并等待中的请求，保留最后一次保存后输入的文字', async () => {
+  propose('候选');
+  await flushPromises();
+  appendReview('甲');
+  const first = review.save(tabKey());
+  appendReview('乙');
+  const second = review.save(tabKey());
+  appendReview('丙');
+  const last = review.save(tabKey());
+  appendReview('丁');
+  await Promise.all([first, second, last]);
+  expect(review.tabs[0]?.review?.candidate.content).toBe('候选甲乙丙');
+  expect(review.getState(tabKey())?.doc.toString()).toBe('候选甲乙丙丁');
+  expect(review.tabs[0]).toMatchObject({ dirty: true, outdated: false });
+});
+
+it('手改期间 Agent 更新候选，保留本地输入并阻止按旧版本保存', async () => {
+  propose('候选');
+  await flushPromises();
+  appendReview('手改');
+  propose('新的候选');
+  await flushPromises();
+  expect(review.getState(tabKey())?.doc.toString()).toBe('候选手改');
+  expect(review.tabs[0]).toMatchObject({ dirty: true, outdated: true });
+  expect(await review.save(tabKey())).toBe(false);
+  expect(pending()[0]).toMatchObject({ candidate: { content: '新的候选' } });
+});
+
+it('后台刷新审阅标签期间开始手改，保留编辑区中的文字', async () => {
+  propose('候选');
+  await flushPromises();
+  const opening = review.open({ sessionId: context.sessionId, entryId: document.id });
+  appendReview('手改');
+  await opening;
+  expect(review.getState(tabKey())?.doc.toString()).toBe('候选手改');
+  expect(review.tabs[0]?.dirty).toBe(true);
+});
+
 it('全部接受按当前会话快照提交并关闭标签', async () => {
   review.viewingSessionId = context.sessionId;
   propose('将军出征。\n公主远行。\n夜深。');

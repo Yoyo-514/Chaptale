@@ -56,7 +56,8 @@ export function useCloseFlow({ tabs }: OpenDocuments, saving: DocumentSaving) {
   async function prepareSwitch() {
     if (!review.confirmLeave()) return false;
     if (!(await confirmClose())) return false;
-    await saving.settled();
+    const finished = await Promise.all(tabs.value.map(tab => saving.finishEditing(tab.id)));
+    if (finished.includes(false)) return false;
     return creation.persistState();
   }
   onScopeDispose(registerWorkspaceTransitionGuard(prepareSwitch));

@@ -459,6 +459,170 @@ describe('桌面界面 @ 引用、附件发送、编辑重发与打开芯片集�
     };
   }
 
+  it('甲确认保存后切到乙，消息与附件只发给甲，两个会话后续输入互不影响', async () => {
+    const env = await setupRealEnvironment();
+    try {
+      const { agent, visionModel, chapter, sampleDocPath, host } = env;
+      agent.selectedModel = visionModel;
+      const a = (await agent.create())!;
+      await agent.newDraft();
+      agent.selectedModel = visionModel;
+      const b = (await agent.create())!;
+      expect(agent.error).toBe('');
+      agent.draft = '乙的草稿';
+      await agent.select(a);
+      agent.draft = '甲的第一条';
+      env.setPicked([{ path: sampleDocPath, name: 'outline.txt', size: 21 }]);
+      await agent.pickAttachments();
+      const gate = Promise.withResolvers<void>();
+      const context = useEditorContext();
+      agent.setEditorContextSource({
+        async prepare(...args) {
+          const prepared = await context.prepare(...args);
+          await gate.promise;
+          return prepared;
+        }
+      });
+      agent.addReference({
+        workId: env.work.id,
+        entryId: chapter.id,
+        kind: 'document',
+        section: chapter.section,
+        title: chapter.title
+      });
+      const settled = env.waitSettled();
+      const sending = agent.send();
+      agent.draft = '甲的第二条';
+      await agent.select(b);
+      gate.resolve();
+      await sending;
+      expect(agent.activeId).toBe(b);
+      expect(agent.draft).toBe('乙的草稿');
+      await settled;
+      const first = host.snapshot().sessions.find(item => item.id === a)!;
+      expect(first.messages.find(item => item.role === 'user')).toMatchObject({
+        text: '甲的第一条',
+        references: [{ entryId: chapter.id }],
+        attachments: [{ name: 'outline.txt' }]
+      });
+      expect(agent.active!.messages.some(item => item.role === 'user')).toBe(false);
+      await agent.select(a);
+      expect(agent.draft).toBe('甲的第二条');
+      expect(agent.draftAttachments).toHaveLength(0);
+      expect(agent.draftReferences).toHaveLength(0);
+    } finally {
+      await env.dispose();
+    }
+  });
+
+  it('粘贴图片后立刻发送，新会话准备中可继续输入，连续回车只发出一条带图消息', async () => {
+    const env = await setupRealEnvironment();
+    const gate = Promise.withResolvers<ArrayBuffer>();
+    try {
+      const { agent, visionModel } = env;
+      agent.selectedModel = visionModel;
+      wrapper = mount(MessageComposer, { attachTo: document.body, global: { plugins: [pinia!] } });
+      const image = new File([PNG_1X1], '截图.png', { type: 'image/png' });
+      vi.spyOn(image, 'arrayBuffer').mockReturnValue(gate.promise);
+      const settled = env.waitSettled();
+      const reading = agent.addBrowserFiles([image]);
+      agent.draft = '看看这张图';
+      const sending = agent.send();
+      await flushPromises();
+      expect(wrapper.find('button[aria-label="正在准备发送"] .animate-spin').exists()).toBe(true);
+      expect(agent.draft).toBe('');
+      await wrapper.get('textarea').setValue('下一条');
+      await wrapper.get('textarea').trigger('keydown', { key: 'Enter' });
+      gate.resolve(PNG_1X1.slice().buffer);
+      await Promise.all([reading, sending, settled]);
+      await flushPromises();
+      expect(agent.error).toBe('');
+      expect(agent.active!.messages.filter(item => item.role === 'user')).toMatchObject([
+        { text: '看看这张图', attachments: [{ name: '截图.png' }] }
+      ]);
+      expect(agent.draft).toBe('下一条');
+      expect(agent.draftAttachments).toHaveLength(0);
+      expect(wrapper.find('[aria-label="正在准备发送"]').exists()).toBe(false);
+    } finally {
+      gate.resolve(PNG_1X1.slice().buffer);
+      await env.dispose();
+    }
+  });
+
+  it('图片读取失败时保留后写的消息，第一条仍可带原图重试', async () => {
+    const env = await setupRealEnvironment();
+    try {
+      const { agent, visionModel, chapter } = env;
+      agent.selectedModel = visionModel;
+      const editor = useEditorStore();
+      await editor.openDocument(chapter.id);
+      const buffer = editor.getBuffer(chapter.id)!;
+      buffer.update(buffer.state.update({ selection: { anchor: 0, head: 2 } }).state);
+      wrapper = mount(MessageComposer, { attachTo: document.body, global: { plugins: [pinia!] } });
+      const image = new File([PNG_1X1], '截图.png', { type: 'image/png' });
+      vi.spyOn(image, 'arrayBuffer').mockRejectedValueOnce(new Error('图片读取失败'));
+      const reading = agent.addBrowserFiles([image]);
+      agent.draft = '第一条';
+      const sending = agent.send();
+      agent.draft = '正在写第二条';
+      await Promise.all([reading, sending]);
+      await flushPromises();
+      expect(agent.draft).toBe('正在写第二条');
+      expect(agent.active).toBeUndefined();
+      expect(wrapper.text()).toContain('第一条');
+      expect(wrapper.text()).toContain('图片读取失败');
+      const retry = wrapper.findAll('button').find(button => button.text() === '重试')!;
+      agent.selectedModel = env.textModel;
+      await retry.trigger('click');
+      expect(agent.error).toContain('当前模型不支持图片');
+      expect(agent.draft).toBe('正在写第二条');
+      agent.selectedModel = visionModel;
+      buffer.update(buffer.state.update({ selection: { anchor: 2, head: 4 } }).state);
+      const settled = env.waitSettled();
+      await retry.trigger('click');
+      await settled;
+      expect(agent.active?.messages.find(item => item.role === 'user')).toMatchObject({
+        text: '第一条',
+        editorContext: { entryId: chapter.id, selection: '江上' },
+        attachments: [{ name: '截图.png' }]
+      });
+      expect(agent.draft).toBe('正在写第二条');
+    } finally {
+      await env.dispose();
+    }
+  });
+
+  it('取消发送前的文稿保存后，完整恢复新会话的草稿、选区、引用和附件', async () => {
+    const env = await setupRealEnvironment();
+    try {
+      const { agent, work, chapter, visionModel, sampleDocPath } = env;
+      const editor = useEditorStore();
+      await editor.openDocument(chapter.id);
+      const buffer = editor.getBuffer(chapter.id)!;
+      buffer.replaceContent('待保存');
+      editor.updateBuffer(chapter.id, buffer);
+      agent.selectedModel = visionModel;
+      agent.draft = '  保留换行\n';
+      const reference = { workId: work.id, entryId: chapter.id, title: chapter.title, section: chapter.section };
+      agent.quoteToChat({ ...reference, selection: '待保存' });
+      agent.addReference({ ...reference, kind: 'document' });
+      env.setPicked([{ path: sampleDocPath, name: 'outline.txt', size: 21 }]);
+      await agent.pickAttachments();
+      const sending = agent.send();
+      await flushPromises();
+      expect(editor.unsavedPrompt?.titles).toEqual([chapter.title]);
+      editor.resolveUnsaved('cancel');
+      await sending;
+      expect(agent.draft).toBe('  保留换行\n');
+      expect(agent.quotedSelection?.selection).toBe('待保存');
+      expect(agent.draftReferences).toMatchObject([{ entryId: chapter.id }]);
+      expect(agent.draftAttachments).toMatchObject([{ name: 'outline.txt' }]);
+      expect(agent.active).toBeUndefined();
+    } finally {
+      await env.dispose();
+    }
+  });
+
   it('支持 @ 选条目、附件挑选/粘贴/拖放、纯文本模型拦截图片、仅附件发送，以及排队撤回与原地编辑保留附件', async () => {
     const env = await setupRealEnvironment();
     const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:preview-${Math.random()}`);

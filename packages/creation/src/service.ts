@@ -220,6 +220,12 @@ export class CreationService {
     this.repository.library.clearDraft(input.workId, input.documentId, input.commandId);
     return saved;
   }
+  /** 保存回执丢失时只查询原命令，不重新提交作者已经改过的旧稿。 */
+  readSaveReceipt(input: SaveDocumentInput): Entry | null {
+    return (
+      this.repository.work(input.workId).readReceipt<Entry>(input.commandId, content.saveParameters(input)) ?? null
+    );
+  }
   listRevisions(workId: string, documentId: string): RevisionSummary[] {
     content.readDocument(this.repository.work(workId), documentId);
     return this.repository.work(workId).listRevisions(documentId);

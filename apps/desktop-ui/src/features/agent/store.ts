@@ -1,8 +1,7 @@
 import { defineStore } from 'pinia';
-import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
+import { computed, onScopeDispose, ref, shallowReactive, shallowRef, watch } from 'vue';
 
 import type {
-  ChatAttachment,
   ChatEntryReference,
   EditMode,
   EditorContext,
@@ -25,14 +24,15 @@ import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 import { useHistorySearchStore } from './history-search';
 import { useImageGenerationStore } from './images/store';
 import {
-  draftFromBrowserFile,
+  captureBrowserFile,
   draftFromExistingAttachment,
   draftFromSelectedFile,
+  readAttachmentInput,
   revokeDraftAttachments,
   toOutgoingAttachment,
   toPlainAttachmentInputs,
   useComposerAttachments,
-  type DraftAttachment
+  type ComposerAttachment
 } from './session/attachments';
 import { chapterExtractionPrompt } from './session/chapter-extraction';
 import { applyHostEvent } from './session/host-events';
@@ -68,13 +68,31 @@ export interface ReferencedEntryOpener {
   open(reference: ChatEntryReference, sessionId: string | null): Promise<void> | void;
 }
 
+interface SendDraft {
+  text: string;
+  quote?: EditorContext;
+  references: ChatEntryReference[];
+  attachments: ComposerAttachment[];
+  delivery: QueuedDelivery;
+  /** 保存确认完成后，读图失败重试也沿用第一次发送的选区与引用。 */
+  prepared?: Pick<OutgoingMessagePayload, 'editorContext' | 'references'>;
+}
+
+interface FailedDraft {
+  key: string;
+  draft: SendDraft;
+  error: string;
+}
+
 /** 界面只持有快照、草稿和查看位置；原生会话由宿主持有。 */
 export const useAgentStore = defineStore('agent', () => {
   const creation = useCreationStore();
   const state = ref<HostState>();
   const catalog = ref<SessionState>({ selections: [] });
   const scope = ref<string | null>(creation.workId);
-  const creating = ref(false);
+  const creatingKeys = shallowReactive(new Set<string>());
+  const preparingKeys = shallowReactive(new Set<string>());
+  const failures = shallowReactive(new Map<string, FailedDraft[]>());
   const connected = ref(false);
   const connecting = ref(false);
   const error = ref('');
@@ -115,6 +133,9 @@ export const useAgentStore = defineStore('agent', () => {
   const activeOutgoing = computed(() => (active.value ? unsent(active.value.id) : []));
   const draftKind = ref<'new' | 'review'>('new');
   const draftKey = computed(() => activeId.value ?? `${draftKind.value}:${scope.value ?? ''}`);
+  const creating = computed(() => creatingKeys.has(draftKey.value));
+  const preparing = computed(() => preparingKeys.has(draftKey.value));
+  const failedDrafts = computed(() => failures.get(draftKey.value) ?? []);
   const currentReviewId = computed(() => {
     const session = active.value;
     if (session?.preset === 'editor' && session.workId === creation.workId && !session.readonly) return session.id;
@@ -340,43 +361,59 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
-  async function create(): Promise<string | undefined> {
-    const instructions = composeInstructions.value;
+  function captureSession() {
     const workId = scope.value;
-    const key = draftKey.value;
-    const version = viewVersion;
-    const choice = choose(workId);
-    const mode = composeMode.value!;
-    let createdId: string | undefined;
-    creating.value = true;
-    const success = await perform(async () => {
-      const { provider, id: modelId } = selectedModel.value!;
-      const client = getDesktopApi().agentHost;
-      // 宿主创建会话时完成作品归属。
-      const id = await client.request('create', { model: { provider, id: modelId }, workId, instructions, mode });
-      if (choices.get(workId) === choice) await remember(workId, id);
+    const { provider, id } = selectedModel.value!;
+    return {
+      key: draftKey.value,
+      version: viewVersion,
+      choice: choose(workId),
+      input: { model: { provider, id }, workId, instructions: composeInstructions.value, mode: composeMode.value! }
+    };
+  }
+
+  async function createSession({ key, version, choice, input }: ReturnType<typeof captureSession>) {
+    creatingKeys.add(key);
+    try {
+      const id = await getDesktopApi().agentHost.request('create', input);
+      if (choices.get(input.workId) === choice) await remember(input.workId, id);
       else catalog.value = await requestCreation('readSessionState', {});
+      // 首条消息已经取走，随新会话迁移的是作者在等待期间继续写的下一条。
       drafts.value[id] = drafts.value[key] ?? '';
       delete drafts.value[key];
       quotes.migrate(key, id);
       references.migrate(key, id);
       attachments.migrate(key, id);
+      const failed = failures.get(key);
+      if (failed) {
+        failures.set(id, failed);
+        failures.delete(key);
+      }
       if (version === viewVersion) activeId.value = id;
-      createdId = id;
+      return id;
+    } finally {
+      creatingKeys.delete(key);
+    }
+  }
+
+  async function create(): Promise<string | undefined> {
+    let id: string | undefined;
+    await perform(async () => {
+      id = await createSession(captureSession());
     });
-    creating.value = false;
-    return success ? createdId : undefined;
+    return id;
   }
 
   /** 打开系统文件选择器添加附件，单文件体积或数量超限时报错并保留原草稿。 */
   async function pickAttachments() {
+    const key = draftKey.value;
     const pick = getDesktopApi().agentHost.selectAttachments;
     if (!pick) return;
     error.value = '';
     try {
       const picked = await pick();
       if (!picked?.length) return;
-      const result = attachments.add(picked.map(draftFromSelectedFile));
+      const result = attachments.add(picked.map(draftFromSelectedFile), key);
       if (!result.ok) error.value = result.error;
     } catch (cause) {
       error.value = toErrorMessage(cause);
@@ -388,9 +425,9 @@ export const useAgentStore = defineStore('agent', () => {
     if (!files.length) return;
     error.value = '';
     const pathForFile = getDesktopApi().agentHost.pathForFile;
-    const built: DraftAttachment[] = [];
+    const built: ComposerAttachment[] = [];
     try {
-      for (const file of files) built.push(await draftFromBrowserFile(file, pathForFile, fallbackBaseName));
+      for (const file of files) built.push(captureBrowserFile(file, pathForFile, fallbackBaseName));
       const result = attachments.add(built);
       if (!result.ok) error.value = result.error;
     } catch (cause) {
@@ -399,63 +436,109 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
-  async function send(delivery: QueuedDelivery = 'steer') {
-    if (active.value?.compacting || creating.value) return;
-    const text = draft.value.trim();
-    const currentAttachments = attachments.current.value;
-    if (!text && currentAttachments.length === 0) return;
-    if (!activeId.value && !selectedModel.value) {
+  function hasDraft(key: string) {
+    return Boolean(drafts.value[key] || quotes.has(key) || references.has(key) || attachments.has(key));
+  }
+
+  function restoreDraft(key: string, item: SendDraft) {
+    drafts.value[key] = item.text;
+    if (item.quote) quotes.set(item.quote, key);
+    references.addMany(item.references, key);
+    attachments.add(item.attachments, key);
+  }
+
+  // 准备阶段的失败仍持有本机 File，不能当作已交给宿主的消息直接重发。
+  function returnDraft(key: string, item: SendDraft, reason?: string) {
+    if (!hasDraft(key)) {
+      restoreDraft(key, item);
+      if (reason && key === draftKey.value) error.value = reason;
+      return;
+    }
+    const failed = { key: crypto.randomUUID(), draft: item, error: reason ?? '未完成发送前的保存' };
+    failures.set(key, [...(failures.get(key) ?? []), failed]);
+  }
+
+  function takeFailedDraft(item: FailedDraft) {
+    const remaining = failedDrafts.value.filter(failed => failed.key !== item.key);
+    if (remaining.length) failures.set(draftKey.value, remaining);
+    else failures.delete(draftKey.value);
+    return item.draft;
+  }
+
+  function takeDraft(delivery: QueuedDelivery): SendDraft {
+    const item = {
+      text: draft.value,
+      quote: quotes.current.value,
+      references: toPlainEntryReferences(references.current.value),
+      attachments: attachments.take(),
+      delivery
+    };
+    draft.value = '';
+    quotes.clear();
+    references.clear();
+    return item;
+  }
+
+  function send(delivery: QueuedDelivery = 'steer') {
+    return sendDraft(delivery);
+  }
+
+  async function sendDraft(source: QueuedDelivery | FailedDraft) {
+    const session = active.value;
+    if (preparing.value || creating.value || session?.compacting) return;
+    const fresh = typeof source === 'string';
+    if (fresh && !draft.value.trim() && !attachments.current.value.length) return;
+    if (!session && !selectedModel.value) {
       error.value = '请先选择模型';
       return;
     }
-    if (imageAttachmentBlocked.value) {
+    const imageBlocked = fresh
+      ? imageAttachmentBlocked.value
+      : supportsImages.value === false && source.draft.attachments.some(file => file.kind === 'image');
+    if (imageBlocked) {
       error.value = '当前模型不支持图片，请切换支持读图的模型或移除图片附件';
       return;
     }
-    const quoted = quotes.current.value;
-    const currentReferences = references.current.value;
-    const prepared = editorContextSource.value
-      ? await editorContextSource.value.prepare(active.value?.sessionId ?? null, quoted, currentReferences)
-      : {
-          ok: true as const,
-          context: quoted,
-          references: currentReferences.length ? toPlainEntryReferences(currentReferences) : undefined
-        };
-    if (!prepared.ok) return;
-    let id = activeId.value;
-    if (!id) {
-      id = await create();
-      if (!id) return;
-    }
-    const queuing = liveSession(id).running ? delivery : undefined;
-    const takenAttachments = attachments.take(id);
-    const plainReferences = prepared.references?.length ? toPlainEntryReferences(prepared.references) : undefined;
-    const plainAttachmentInputs = takenAttachments.length
-      ? toPlainAttachmentInputs(takenAttachments.map(item => item.input))
-      : undefined;
-    const outgoingAttachments: ChatAttachment[] | undefined = takenAttachments.length
-      ? takenAttachments.map(toOutgoingAttachment)
-      : undefined;
-    const attachmentPreviews: Record<string, string> = {};
-    const ownedPreviewUrls: string[] = [];
-    for (const item of takenAttachments) {
-      if (item.previewUrl) attachmentPreviews[item.existingAttachmentId ?? item.localId] = item.previewUrl;
-      if (item.ownsPreviewUrl && item.previewUrl) ownedPreviewUrls.push(item.previewUrl);
-    }
-    drafts.value[id] = '';
-    quotes.clear(id);
-    references.clear(id);
+    const key = draftKey.value;
+    const item = fresh ? takeDraft(source) : takeFailedDraft(source);
+    const target = session ? session.id : captureSession();
+    preparingKeys.add(key);
     error.value = '';
-    await dispatch(id, {
-      text,
-      editorContext: prepared.context,
-      references: plainReferences,
-      attachments: outgoingAttachments,
-      attachmentPreviews: Object.keys(attachmentPreviews).length ? attachmentPreviews : undefined,
-      attachmentInputs: plainAttachmentInputs,
-      ownedPreviewUrls: ownedPreviewUrls.length ? ownedPreviewUrls : undefined,
-      delivery: queuing
-    });
+    try {
+      if (!item.prepared) {
+        const prepared = editorContextSource.value
+          ? await editorContextSource.value.prepare(session?.sessionId ?? null, item.quote, item.references)
+          : { ok: true, context: item.quote, references: item.references };
+        if (!prepared.ok) return returnDraft(key, item);
+        item.prepared = { editorContext: prepared.context, references: prepared.references };
+      }
+      const inputs: MessageAttachmentInput[] = [];
+      const previews: Record<string, string> = {};
+      const owned: string[] = [];
+      for (const attachment of item.attachments) {
+        inputs.push(await readAttachmentInput(attachment));
+        if (attachment.previewUrl)
+          previews[attachment.existingAttachmentId ?? attachment.localId] = attachment.previewUrl;
+        if (attachment.ownsPreviewUrl && attachment.previewUrl) owned.push(attachment.previewUrl);
+      }
+      const id = typeof target === 'string' ? target : await createSession(target);
+      const live = liveSession(id);
+      if (!live) return returnDraft(key, item, '原会话已关闭');
+      // 消息交给宿主后由 outgoing 管理重试与预览释放，准备状态不覆盖模型生成阶段。
+      return dispatch(id, {
+        text: item.text.trim(),
+        ...item.prepared,
+        attachments: item.attachments.map(toOutgoingAttachment),
+        attachmentPreviews: Object.keys(previews).length ? previews : undefined,
+        attachmentInputs: inputs,
+        ownedPreviewUrls: owned.length ? owned : undefined,
+        delivery: live.running ? item.delivery : undefined
+      });
+    } catch (cause) {
+      returnDraft(key, item, toErrorMessage(cause));
+    } finally {
+      preparingKeys.delete(key);
+    }
   }
 
   /** 提取本章交代的资料、事件与关系：新建归属当前作品的审阅模式会话，发送作者可见的指令。 */
@@ -557,8 +640,8 @@ export const useAgentStore = defineStore('agent', () => {
         const result = attachments.add(removed.attachments.map(draftFromExistingAttachment), id);
         if (!result.ok) error.value = result.error;
       }
-      if (removed.editorContext?.selection && !quotes.current.value) quotes.set(removed.editorContext);
-      else quotes.focus();
+      if (removed.editorContext?.selection && !quotes.has(id)) quotes.set(removed.editorContext, id);
+      else if (draftKey.value === id) quotes.focus();
     });
   }
 
@@ -696,6 +779,7 @@ export const useAgentStore = defineStore('agent', () => {
     offEvents?.();
     offDisconnected?.();
     attachments.dispose();
+    for (const list of failures.values()) for (const item of list) revokeDraftAttachments(item.draft.attachments);
     for (const list of Object.values(outgoing.value)) releaseOutgoingPreviews(list);
     outgoing.value = {};
   });
@@ -708,6 +792,12 @@ export const useAgentStore = defineStore('agent', () => {
     catalog,
     scope,
     creating,
+    preparing,
+    failedDrafts,
+    retryDraft: (failed: FailedDraft) => sendDraft(failed),
+    editFailedDraft: (failed: FailedDraft) => restoreDraft(draftKey.value, takeFailedDraft(failed)),
+    removeFailedDraft: (failed: FailedDraft) => revokeDraftAttachments(takeFailedDraft(failed).attachments),
+    canRestoreDraft: computed(() => !hasDraft(draftKey.value)),
     entries,
     recent,
     rename,

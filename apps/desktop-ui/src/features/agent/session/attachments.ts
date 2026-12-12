@@ -25,6 +25,11 @@ export interface DraftAttachment {
   input: MessageAttachmentInput;
 }
 
+/** 只有界面草稿持有 File。发送时转成字节，失败后仍可用同一个文件重试。 */
+export type ComposerAttachment = Omit<DraftAttachment, 'input'> & {
+  input: MessageAttachmentInput | { source: 'browser'; file: File };
+};
+
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -107,7 +112,7 @@ export function toPlainAttachmentInputs(inputs: readonly MessageAttachmentInput[
 }
 
 /** 构造乐观待发气泡使用的纯附件元数据。 */
-export function toOutgoingAttachment(item: DraftAttachment): ChatAttachment {
+export function toOutgoingAttachment(item: ComposerAttachment): ChatAttachment {
   return {
     id: item.existingAttachmentId ?? item.localId,
     name: item.name,
@@ -117,7 +122,7 @@ export function toOutgoingAttachment(item: DraftAttachment): ChatAttachment {
   };
 }
 
-export function revokeDraftAttachment(item: DraftAttachment) {
+export function revokeDraftAttachment(item: ComposerAttachment) {
   if (item.ownsPreviewUrl && item.previewUrl) {
     URL.revokeObjectURL(item.previewUrl);
     item.previewUrl = undefined;
@@ -125,7 +130,7 @@ export function revokeDraftAttachment(item: DraftAttachment) {
   }
 }
 
-export function revokeDraftAttachments(items: readonly DraftAttachment[]) {
+export function revokeDraftAttachments(items: readonly ComposerAttachment[]) {
   for (const item of items) revokeDraftAttachment(item);
 }
 
@@ -189,12 +194,12 @@ export function draftFromSelectedFile(file: SelectedAttachmentFile): DraftAttach
   };
 }
 
-/** 从拖放或剪贴板 File 构造待发附件；有本机路径时直接引用路径，否则读取字节。 */
-export async function draftFromBrowserFile(
+/** 粘贴和拖入时同步登记，确保紧跟着的发送能捕获这份附件。 */
+export function captureBrowserFile(
   file: File,
   pathForFile?: (file: File) => string,
   fallbackBaseName = '粘贴图片'
-): Promise<DraftAttachment> {
+): ComposerAttachment {
   const normalizedMime = normalizeMime(file.type);
   const rawName = file.name.trim();
   const isGenericPasteName = !rawName || (fallbackBaseName === '粘贴图片' && rawName.toLowerCase() === 'image.png');
@@ -204,21 +209,6 @@ export async function draftFromBrowserFile(
   const kind = isBitmapImageFile(name, mimeType) ? 'image' : 'file';
   const localPath = pathForFile?.(file) ?? '';
 
-  if (localPath) {
-    const previewUrl = kind === 'image' && file.size <= maxAttachmentBytes ? URL.createObjectURL(file) : undefined;
-    return {
-      localId: crypto.randomUUID(),
-      name,
-      size: file.size,
-      mimeType,
-      kind,
-      ...(previewUrl && { previewUrl, ownsPreviewUrl: true }),
-      input: { source: 'path', path: localPath, name, mimeType }
-    };
-  }
-
-  // 超限文件不读入整块内存，留给外层统一体积校验报出清晰提示。
-  const bytes = file.size <= maxAttachmentBytes ? new Uint8Array(await file.arrayBuffer()) : new Uint8Array(0);
   const previewUrl = kind === 'image' && file.size <= maxAttachmentBytes ? URL.createObjectURL(file) : undefined;
   return {
     localId: crypto.randomUUID(),
@@ -227,8 +217,31 @@ export async function draftFromBrowserFile(
     mimeType,
     kind,
     ...(previewUrl && { previewUrl, ownsPreviewUrl: true }),
-    input: { source: 'bytes', name, mimeType, data: bytes }
+    input: localPath ? { source: 'path', path: localPath, name, mimeType } : { source: 'browser', file }
   };
+}
+
+export async function readAttachmentInput(item: ComposerAttachment): Promise<MessageAttachmentInput> {
+  const { input, name, mimeType } = item;
+  if (input.source !== 'browser') return input;
+  // 超限时由批量添加的校验显示文件名和限制，避免读取整块大文件。
+  const data = item.size <= maxAttachmentBytes ? new Uint8Array(await input.file.arrayBuffer()) : new Uint8Array(0);
+  return { source: 'bytes', name, mimeType, data };
+}
+
+/** 历史消息的原地编辑器在添加时就读取附件。 */
+export async function draftFromBrowserFile(
+  file: File,
+  pathForFile?: (file: File) => string,
+  fallbackBaseName = '粘贴图片'
+): Promise<DraftAttachment> {
+  const item = captureBrowserFile(file, pathForFile, fallbackBaseName);
+  try {
+    return { ...item, input: await readAttachmentInput(item) };
+  } catch (cause) {
+    revokeDraftAttachment(item);
+    throw cause;
+  }
 }
 
 /** 从已落盘的会话附件构造复用项（用于撤回排队消息或原地编辑保留原附件）。 */
@@ -246,11 +259,11 @@ export function draftFromExistingAttachment(attachment: ChatAttachment): DraftAt
 
 /** 按会话草稿键管理待发附件，并负责所有本地预览 ObjectURL 的生命周期释放。 */
 export function useComposerAttachments(draftKey: Readonly<Ref<string>>) {
-  const map = ref<Record<string, DraftAttachment[]>>({});
+  const map = ref<Record<string, ComposerAttachment[]>>({});
 
-  const current = computed<DraftAttachment[]>(() => map.value[draftKey.value] ?? []);
+  const current = computed(() => map.value[draftKey.value] ?? []);
 
-  function add(items: DraftAttachment[], key = draftKey.value): { ok: true } | { ok: false; error: string } {
+  function add(items: ComposerAttachment[], key = draftKey.value): { ok: true } | { ok: false; error: string } {
     if (!items.length) return { ok: true };
     const existing = map.value[key] ?? [];
     const error = validateAttachmentAddition(existing.length, items);
@@ -276,7 +289,7 @@ export function useComposerAttachments(draftKey: Readonly<Ref<string>>) {
   }
 
   /** 发送时取出当前草稿附件并将预览 URL 所有权移交给待发列表，不在此处 revoke。 */
-  function take(key = draftKey.value): DraftAttachment[] {
+  function take(key = draftKey.value): ComposerAttachment[] {
     const existing = map.value[key];
     if (!existing?.length) return [];
     const next = { ...map.value };
@@ -309,6 +322,7 @@ export function useComposerAttachments(draftKey: Readonly<Ref<string>>) {
 
   return {
     current,
+    has: (key: string) => Boolean(map.value[key]?.length),
     add,
     remove,
     take,

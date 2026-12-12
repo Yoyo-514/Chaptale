@@ -54,13 +54,12 @@ export function useEditorContext() {
     if (!titles.length) return true;
     const choice = await editor.promptUnsaved(titles, false);
     if (choice !== 'save') return false;
-    for (const item of dirtyReviews.values()) {
-      if (!(await review.save(item.key))) return false;
-    }
-    for (const item of dirtyDocs.values()) {
-      if (!(await editor.saveDocument(item.id))) return false;
-    }
-    return true;
+    // 确认时一起捕获各份文稿的快照，不把等待前一份保存期间的输入带入下一份。
+    const results = await Promise.all([
+      ...Array.from(dirtyReviews.keys(), key => review.save(key)),
+      ...Array.from(dirtyDocs.keys(), id => editor.saveSnapshot(id))
+    ]);
+    return results.every(Boolean);
   }
 
   function collectDirtyReferences(
@@ -108,7 +107,7 @@ export function useEditorContext() {
     const dirtyReviews = new Map<string, { key: string; title: string }>();
     const dirtyDocs = new Map<string, { id: string; title: string }>();
 
-    let resolveContext: () => EditorContext | undefined = () => undefined;
+    let context: EditorContext | undefined;
 
     if (quoted) {
       const reviewing = sessionId
@@ -117,14 +116,8 @@ export function useEditorContext() {
       if (reviewing?.dirty) dirtyReviews.set(reviewing.key, { key: reviewing.key, title: reviewing.title });
       const opened = editor.tabs.find(item => item.id === quoted.entryId);
       if (opened?.dirty) dirtyDocs.set(opened.id, { id: opened.id, title: opened.title });
-      resolveContext = () => {
-        const latestDoc = editor.tabs.find(item => item.id === quoted.entryId);
-        const latestEntry = creation.entries.find(item => item.id === quoted.entryId);
-        return {
-          ...quoted,
-          title: latestDoc?.title ?? latestEntry?.title ?? quoted.title
-        };
-      };
+      const entry = creation.entries.find(item => item.id === quoted.entryId);
+      context = { ...quoted, title: opened?.title ?? entry?.title ?? quoted.title };
     } else if (!creation.libraryOpen && !trash.preview?.document) {
       const groupIndex = editor.activeGroup;
       if (editor.isSpecialActiveInGroup(groupIndex)) {
@@ -140,15 +133,12 @@ export function useEditorContext() {
                 )
               : undefined;
           if (reviewing.dirty) dirtyReviews.set(reviewing.key, { key: reviewing.key, title: reviewing.title });
-          resolveContext = () => {
-            const latest = review.tabs.find(item => item.key === reviewing.key) ?? reviewing;
-            return {
-              workId: latest.workId,
-              entryId: latest.entryId,
-              title: latest.title,
-              section: latest.section,
-              ...(selection && { selection })
-            };
+          context = {
+            workId: reviewing.workId,
+            entryId: reviewing.entryId,
+            title: reviewing.title,
+            section: reviewing.section,
+            ...(selection && { selection })
           };
         }
       } else {
@@ -159,35 +149,27 @@ export function useEditorContext() {
           if (position) {
             const opened = editor.tabs.find(item => item.id === position.documentId);
             if (opened?.dirty) dirtyDocs.set(opened.id, { id: opened.id, title: opened.title });
-            resolveContext = () => {
-              const latestOpened = editor.tabs.find(item => item.id === position.documentId);
-              const entry = creation.entries.find(item => item.id === position.documentId);
-              const selection = reading.selectedText(readingSlot) || undefined;
-              return {
-                workId: tab.workId,
-                entryId: position.documentId,
-                title: latestOpened?.title ?? entry?.title ?? tab.title,
-                section: entry?.section ?? tab.document?.section ?? 'manuscript',
-                ...(selection && { selection })
-              };
+            const entry = creation.entries.find(item => item.id === position.documentId);
+            const selection = reading.selectedText(readingSlot);
+            context = {
+              workId: tab.workId,
+              entryId: position.documentId,
+              title: opened?.title ?? entry?.title ?? tab.title,
+              section: entry?.section ?? tab.document?.section ?? 'manuscript',
+              ...(selection && { selection })
             };
           } else {
             if (tab.dirty) dirtyDocs.set(tab.id, { id: tab.id, title: tab.title });
-            resolveContext = () => {
-              const latest = editor.tabs.find(item => item.id === tab.id) ?? tab;
-              const buffer = latest.status === 'ready' ? editor.getBuffer(latest.id) : undefined;
-              const state = latest.status === 'ready' ? editor.selectionState(latest.id, groupIndex) : undefined;
-              const selection = buffer && state ? selectedText(state, buffer.content) : undefined;
-              return {
-                workId: latest.workId,
-                entryId: latest.id,
-                title: latest.title,
-                section:
-                  latest.document?.section ??
-                  creation.entries.find(entry => entry.id === latest.id)?.section ??
-                  'manuscript',
-                ...(selection && { selection })
-              };
+            const buffer = editor.getBuffer(tab.id);
+            const state = editor.selectionState(tab.id, groupIndex);
+            const selection = buffer && state ? selectedText(state, buffer.content) : undefined;
+            context = {
+              workId: tab.workId,
+              entryId: tab.id,
+              title: tab.title,
+              section:
+                tab.document?.section ?? creation.entries.find(entry => entry.id === tab.id)?.section ?? 'manuscript',
+              ...(selection && { selection })
             };
           }
         }
@@ -195,10 +177,8 @@ export function useEditorContext() {
     }
 
     collectDirtyReferences(sessionId, references, dirtyReviews, dirtyDocs);
-    if (!(await saveDirtyTargets(dirtyReviews, dirtyDocs))) return { ok: false };
-
-    const context = resolveContext();
     const refreshedReferences = refreshReferences(references);
+    if (!(await saveDirtyTargets(dirtyReviews, dirtyDocs))) return { ok: false };
     return {
       ok: true,
       ...(context && { context: JSON.parse(JSON.stringify(context)) as EditorContext }),

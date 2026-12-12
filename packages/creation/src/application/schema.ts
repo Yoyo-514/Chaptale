@@ -28,6 +28,7 @@ const agentAttributes = Type.Object(
 );
 /** 作者保存包含完整资料属性；Agent 仅更新允许写入的字段。 */
 const authorDocumentInput = { ...documentInput, attributes: Type.Optional(attributes) };
+const saveDocumentInput = { commandId: id, ...authorDocumentInput };
 const entryInput = {
   commandId: id,
   workId: id,
@@ -125,7 +126,8 @@ const inputs = {
     object({ ...entryInput, kind: Type.Literal('directory') }),
     object({ ...entryInput, kind: Type.Literal('document'), format, content: Type.String() })
   ]),
-  saveDocument: object({ commandId: id, ...authorDocumentInput }),
+  saveDocument: object(saveDocumentInput),
+  readSaveReceipt: object(saveDocumentInput),
   readDocument: object(documentTarget),
   renameEntry: object({ commandId: id, workId: id, entryId: id, expectedRevisionId: id, title: Type.String() }),
   moveEntry: object({

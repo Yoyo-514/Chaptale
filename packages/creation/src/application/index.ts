@@ -219,6 +219,8 @@ export class CreationApplication {
         return this.service.createEntry(command.input);
       case 'saveDocument':
         return this.service.saveDocument(command.input);
+      case 'readSaveReceipt':
+        return this.service.readSaveReceipt(command.input);
       case 'readDocument':
         return this.service.readDocument(command.input.workId, command.input.documentId);
       case 'renameEntry':

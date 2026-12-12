@@ -7,11 +7,11 @@ import { AppButton } from '@/components/AppButton';
 import { AppTooltip } from '@/components/AppTooltip';
 import { getDesktopApi, hasDesktopApi } from '@/utils/desktop-api';
 
-import type { DraftAttachment } from '../session/attachments';
+import type { ComposerAttachment } from '../session/attachments';
 
 const props = defineProps<{
   references: readonly ChatEntryReference[];
-  attachments: readonly DraftAttachment[];
+  attachments: readonly ComposerAttachment[];
   sessionHandleId?: string;
   imageBlocked?: boolean;
   compact?: boolean;
@@ -36,7 +36,7 @@ function revokeLoadedUrl(attachmentId: string) {
   loadedUrls.value = next;
 }
 
-async function ensureExistingPreview(item: DraftAttachment) {
+async function ensureExistingPreview(item: ComposerAttachment) {
   const handleId = props.sessionHandleId;
   const attachmentId = item.existingAttachmentId;
   if (!handleId || !attachmentId || item.kind !== 'image' || item.previewUrl) return;
@@ -79,7 +79,7 @@ onBeforeUnmount(() => {
   loadedUrls.value = {};
 });
 
-function previewSrc(item: DraftAttachment): string | undefined {
+function previewSrc(item: ComposerAttachment): string | undefined {
   return item.previewUrl ?? (item.existingAttachmentId ? loadedUrls.value[item.existingAttachmentId] : undefined);
 }
 

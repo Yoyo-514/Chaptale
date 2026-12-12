@@ -11,8 +11,10 @@ import type { ChaptaleDesktopApi } from '@chaptale/desktop/bridge';
 import { openCreationStorage } from '@chaptale/storage';
 
 import { useCreationStore } from '@/features/creation';
+import { useNotificationStore } from '@/features/notifications';
 import { useSettingsStore } from '@/features/settings';
 
+import { useEditorContext } from '../context';
 import { useEditorStore } from '../store';
 import { writingTiming } from '../timing';
 
@@ -227,6 +229,63 @@ it('前一次保存失败时，不因排队中的自动保存意图继续盲目�
   expect(editor.activeTab?.saveError).toContain('磁盘只读');
 });
 
+it('连续保存只合并等待中的快照，继续输入的内容留作草稿', async () => {
+  const gate = createDeferred();
+  const submitted: string[] = [];
+  interceptor = async (method, input) => {
+    if (method !== 'saveDocument') return;
+    submitted.push((input as Document).content);
+    await gate.promise;
+  };
+  editContent('甲');
+  const first = editor.saveDocument(documentId);
+  editContent('甲乙');
+  const second = editor.saveDocument(documentId);
+  editContent('甲乙丙');
+  const last = editor.saveDocument(documentId);
+  editContent('甲乙丙丁');
+  gate.resolve();
+  await Promise.all([first, second, last]);
+  await editor.persistRecovery(documentId);
+  expect(submitted).toEqual(['甲', '甲乙丙']);
+  expect(formal().content).toBe('甲乙丙');
+  expect(draftState().draft?.content).toBe('甲乙丙丁');
+  expect(editor.activeTab?.dirty).toBe(true);
+});
+
+it('正式保存期间撤回原文并再次保存，最终以原文作为新的保存点', async () => {
+  editContent('改过');
+  const first = editor.saveDocument(documentId);
+  editContent('原文');
+  const second = editor.saveDocument(documentId);
+  await Promise.all([first, second]);
+  expect(formal().content).toBe('原文');
+  expect(editor.activeTab?.dirty).toBe(false);
+  expect(draftState().draft).toBeNull();
+  const revisions = value(author.executeAuthor({ method: 'listRevisions', input: { workId, documentId } }));
+  expect(revisions).toHaveLength(3);
+});
+
+it.each([false, true])('保存失败后继续更新恢复草稿，一次重试保存最新输入（已落库：%s）', async committed => {
+  interceptor = async (method, input) => {
+    if (method !== 'saveDocument') return;
+    interceptor = undefined;
+    if (committed) value(await author.execute({ method, input: structuredClone(input) }));
+    throw new Error('保存连接断开');
+  };
+  editContent('甲');
+  expect(await editor.saveDocument(documentId)).toBe(false);
+  editContent('甲乙');
+  await editor.persistRecovery(documentId);
+  expect(draftState().draft).toMatchObject({ content: '甲乙', expectedRevisionId: formal().revisionId });
+  expect(formal().content).toBe(committed ? '甲' : '原文');
+  expect(await editor.saveDocument(documentId)).toBe(true);
+  expect(formal().content).toBe('甲乙');
+  expect(draftState().draft).toBeNull();
+  const revisions = value(author.executeAuthor({ method: 'listRevisions', input: { workId, documentId } }));
+  expect(revisions).toHaveLength(committed ? 3 : 2);
+});
+
 it('关闭自动保存后，已排队的自动保存定时器不再提交正式稿，恢复草稿照常落盘', async () => {
   vi.useFakeTimers();
   await editor.setAutoSave(true);
@@ -242,6 +301,58 @@ it('关闭自动保存后，已排队的自动保存定时器不再提交正式�
   expect(formal().content).toBe('原文');
   expect(draftState().draft?.content).toBe('切回手动后的输入');
   expect(editor.activeTab?.dirty).toBe(true);
+});
+
+it('发送引用时只保存确认时的内容，后续输入保留且不改变原来的选区', async () => {
+  const gate = createDeferred();
+  interceptor = method => {
+    if (method === 'saveDocument') return gate.promise;
+  };
+  editContent('他推开了门');
+  const buffer = editor.getBuffer(documentId)!;
+  buffer.update(buffer.state.update({ selection: { anchor: 0, head: 2 } }).state);
+  const preparing = useEditorContext().prepare(null);
+  await flushPromises();
+  expect(editor.unsavedPrompt?.titles).toEqual(['序章']);
+  editor.resolveUnsaved('save');
+  await flushPromises();
+  editContent('他推开了门，屋内空无一人');
+  buffer.update(buffer.state.update({ selection: { anchor: 6, head: 8 } }).state);
+  gate.resolve();
+  expect(await preparing).toMatchObject({ ok: true, context: { entryId: documentId, selection: '他推' } });
+  expect(formal().content).toBe('他推开了门');
+  expect(editor.activeTab?.dirty).toBe(true);
+  expect(buffer.content).toBe('他推开了门，屋内空无一人');
+});
+
+it('撤回到正式稿后立即关页，重开时没有旧草稿', async () => {
+  vi.useFakeTimers();
+  editContent('撤销前的内容');
+  await editor.persistRecovery(documentId);
+  editContent('原文');
+  expect(editor.activeTab?.dirty).toBe(false);
+  await editor.closeTab(documentId);
+  await editor.openDocument(documentId);
+  expect(editor.activeTab?.recovery).toBeNull();
+  expect(draftState().draft).toBeNull();
+});
+
+it('过期草稿清理失败时通知作者并允许关闭，重开后保留尚未处理的恢复提示', async () => {
+  vi.useFakeTimers();
+  editContent('撤销前的内容');
+  await editor.persistRecovery(documentId);
+  editContent('原文');
+  interceptor = method => {
+    if (method === 'discardDraft') throw new Error('本机库只读');
+  };
+  await editor.closeTab(documentId);
+  expect(editor.tabs).toHaveLength(0);
+  expect(useNotificationStore().items.at(-1)?.description).toContain('本机库只读');
+  interceptor = undefined;
+  await editor.openDocument(documentId);
+  expect(editor.activeTab?.recovery?.content).toBe('撤销前的内容');
+  await editor.closeTab(documentId);
+  expect(draftState().draft?.content).toBe('撤销前的内容');
 });
 
 it('关闭文稿清理定时器后，不会再为已关闭文稿触发延迟写入', async () => {
