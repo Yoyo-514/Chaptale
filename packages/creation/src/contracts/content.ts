@@ -213,6 +213,7 @@ export type CreationResult<T> =
   | { ok: false; error: CreationError | { code: 'invalid-request' | 'failed'; message: string } };
 
 export type CreationError =
+  | { code: 'work-package-changed'; message: string }
   | { code: 'revision-conflict'; message: string; expectedRevisionId: string; actualRevisionId: string }
   | { code: 'draft-conflict'; message: string; actualVersion: string | null }
   | { code: 'entry-location-conflict'; message: string; actualParentId: string | null; actualPosition: number };

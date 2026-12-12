@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue';
 
-import type { Work, WorkPackageInfo } from '@chaptale/creation/contracts';
+import type { ImportWorkPackageInput, Work, WorkPackageInfo } from '@chaptale/creation/contracts';
 
 import { getHost, getWorkPackageBridge, usePrefsStore } from '@/platform';
 import { BottomSheet } from '@/shared';
 
 interface PendingImport {
   path: string;
-  fileName: string;
   info: WorkPackageInfo;
+  changed: boolean;
 }
 
 const props = defineProps<{
@@ -28,6 +28,7 @@ const prefs = usePrefsStore();
 const busyAction = ref('');
 const pendingImport = ref<PendingImport | null>(null);
 const conflictSheetOpen = ref(false);
+let unmounted = false;
 
 const busy = computed(() => busyAction.value !== '');
 const orderedWorks = computed(() => {
@@ -38,7 +39,12 @@ const orderedWorks = computed(() => {
 });
 
 const overwriteDirtyWarning = computed(() =>
-  Boolean(pendingImport.value && pendingImport.value.info.work.id === props.activeWorkId && props.activeWorkDirty)
+  Boolean(
+    pendingImport.value &&
+    pendingImport.value.info.existingTitle !== null &&
+    pendingImport.value.info.work.id === props.activeWorkId &&
+    props.activeWorkDirty
+  )
 );
 
 function workKindLabel(kind: Work['kind']): string {
@@ -64,21 +70,31 @@ async function discardQuietly(path: string): Promise<void> {
   }
 }
 
-async function executeImport(path: string, asCopy: boolean, hadExisting: boolean): Promise<void> {
+async function executeImport(target: PendingImport, mode: ImportWorkPackageInput['mode']): Promise<void> {
+  const { path, info } = target;
+  const { workId, version } = info.source;
   busyAction.value = 'import';
   emit('notice', '');
   try {
     const result = await getHost().agent.request('importWorkPackage', {
       commandId: crypto.randomUUID(),
       path,
-      asCopy
+      mode,
+      source: { workId, version }
     });
-    const replaced = !asCopy && hadExisting;
-    const baseMessage = asCopy
-      ? `已另存为副本《${result.work.title}》`
-      : replaced
-        ? `已覆盖导入《${result.work.title}》（已保留导入前快照）`
-        : `已导入《${result.work.title}》`;
+    if ('reconfirm' in result) {
+      if (unmounted) return;
+      pendingImport.value = { path, info: result.reconfirm, changed: true };
+      conflictSheetOpen.value = true;
+      return;
+    }
+    const replaced = mode === 'overwrite';
+    const baseMessage =
+      mode === 'copy'
+        ? `已另存为副本《${result.work.title}》`
+        : replaced
+          ? `已覆盖导入《${result.work.title}》（已保留导入前快照）`
+          : `已导入《${result.work.title}》`;
     const cleanupHint =
       result.cleanupFailures && result.cleanupFailures.length > 0
         ? `；有 ${result.cleanupFailures.length} 项旧目录未能自动清理`
@@ -92,7 +108,7 @@ async function executeImport(path: string, asCopy: boolean, hadExisting: boolean
     emit('notice', message);
     prefs.log(message);
   } finally {
-    await discardQuietly(path);
+    if (!pendingImport.value) await discardQuietly(path);
     busyAction.value = '';
   }
 }
@@ -103,38 +119,35 @@ async function pickAndImport(): Promise<void> {
   emit('notice', '');
 
   let pickedPath: string | null = null;
-  let keepTempForConfirm = false;
 
   try {
     const picked = await getWorkPackageBridge().pickWorkPackage();
     if (picked.cancelled) return;
     pickedPath = picked.path;
-
+    if (unmounted) return;
     const inspected = await getHost().creation.request('inspectWorkPackage', { path: picked.path });
+    if (unmounted) return;
     if (!inspected.ok) {
       emit('notice', inspected.error.message);
       prefs.log(`作品包校验失败：${inspected.error.message}`);
       return;
     }
 
-    if (inspected.value.exists) {
-      pendingImport.value = { path: picked.path, fileName: picked.name, info: inspected.value };
+    const target = { path: picked.path, info: inspected.value, changed: false };
+    // 从这里起，确认弹层或执行中的导入负责释放临时包。
+    pickedPath = null;
+    if (target.info.existingTitle !== null) {
+      pendingImport.value = target;
       conflictSheetOpen.value = true;
-      keepTempForConfirm = true;
       return;
     }
-
-    // 直接进入导入执行，由 executeImport 的 finally 负责清理临时文件。
-    keepTempForConfirm = true;
-    await executeImport(picked.path, false, false);
+    await executeImport(target, 'add');
   } catch (error) {
     const message = `导入失败：${toErrorMessage(error)}`;
     emit('notice', message);
     prefs.log(message);
   } finally {
-    if (pickedPath && !keepTempForConfirm) {
-      await discardQuietly(pickedPath);
-    }
+    if (pickedPath) await discardQuietly(pickedPath);
     if (busyAction.value === 'pick') busyAction.value = '';
   }
 }
@@ -148,13 +161,13 @@ function handleConflictSheetToggle(open: boolean) {
   }
 }
 
-function confirmConflictImport(asCopy: boolean) {
+function confirmConflictImport(mode: ImportWorkPackageInput['mode']) {
   const target = pendingImport.value;
   if (!target) return;
   // 先取出并清空待确认目标再关闭弹层，防止关闭回调误删临时文件。
   pendingImport.value = null;
   conflictSheetOpen.value = false;
-  void executeImport(target.path, asCopy, true);
+  void executeImport(target, mode);
 }
 
 async function exportWork(work: Work, mode: 'save' | 'share'): Promise<void> {
@@ -217,6 +230,7 @@ async function exportWork(work: Work, mode: 'save' | 'share'): Promise<void> {
 }
 
 onUnmounted(() => {
+  unmounted = true;
   if (pendingImport.value) {
     const pending = pendingImport.value;
     pendingImport.value = null;
@@ -277,7 +291,11 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <BottomSheet :open="conflictSheetOpen" title="作品库中已有同一部作品" @update:open="handleConflictSheetToggle">
+    <BottomSheet
+      :open="conflictSheetOpen"
+      :title="pendingImport?.changed ? '作品包或本机作品已变化，请重新确认' : '发现相同的作品 ID'"
+      @update:open="handleConflictSheetToggle"
+    >
       <div v-if="pendingImport" class="conflict-body">
         <div class="package-summary">
           <div class="summary-title">{{ pendingImport.info.work.title }}</div>
@@ -286,15 +304,22 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <p class="conflict-desc">可以选择另存为独立副本，或直接覆盖原作品（覆盖前会自动保留一份导入前快照）。</p>
+        <p v-if="pendingImport.info.existingTitle !== null" class="conflict-desc">
+          包内《{{ pendingImport.info.work.title }}》与本机《{{ pendingImport.info.existingTitle }}》的作品 ID
+          相同。另存副本会保留两部作品。覆盖会替换本机作品，拒绝待接受修改，并保留导入前的快照。
+        </p>
+        <p v-else class="conflict-desc">将作为新作品导入。</p>
 
         <div v-if="overwriteDirtyWarning" class="m-notice is-warn conflict-warn" role="alert">
           当前正在编辑这部作品且有未保存改动，覆盖导入将丢弃未保存的本地编辑。
         </div>
 
         <div class="conflict-actions">
-          <button type="button" class="m-primary-btn" @click="confirmConflictImport(true)">另存为副本</button>
-          <button type="button" class="m-danger-btn" @click="confirmConflictImport(false)">覆盖原作品</button>
+          <template v-if="pendingImport.info.existingTitle !== null">
+            <button type="button" class="m-primary-btn" @click="confirmConflictImport('copy')">另存为副本</button>
+            <button type="button" class="m-danger-btn" @click="confirmConflictImport('overwrite')">覆盖原作品</button>
+          </template>
+          <button v-else type="button" class="m-primary-btn" @click="confirmConflictImport('add')">导入作品</button>
           <button type="button" class="m-secondary-btn" @click="handleConflictSheetToggle(false)">取消</button>
         </div>
       </div>

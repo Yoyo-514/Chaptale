@@ -107,7 +107,15 @@ describe('withMobileFileCleanup', () => {
       type: 'agent',
       request: {
         id: 'req-3',
-        command: { method: 'importWorkPackage', input: { commandId: 'cmd-1', path: '/tmp/a.chaptale', asCopy: false } }
+        command: {
+          method: 'importWorkPackage',
+          input: {
+            commandId: 'cmd-1',
+            path: '/tmp/a.chaptale',
+            source: { workId: 'w1', version: 'v1' },
+            mode: 'overwrite'
+          }
+        }
       }
     });
     wrapped.send({
@@ -148,7 +156,15 @@ describe('withMobileFileCleanup', () => {
       type: 'agent',
       request: {
         id: 'req-4',
-        command: { method: 'importWorkPackage', input: { commandId: 'cmd-2', path: '/tmp/a.chaptale', asCopy: false } }
+        command: {
+          method: 'importWorkPackage',
+          input: {
+            commandId: 'cmd-2',
+            path: '/tmp/a.chaptale',
+            source: { workId: 'w1', version: 'v1' },
+            mode: 'overwrite'
+          }
+        }
       }
     });
     wrapped.send({

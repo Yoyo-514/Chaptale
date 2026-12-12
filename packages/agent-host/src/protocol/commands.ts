@@ -4,6 +4,7 @@ import type {
   Entry,
   ImportWorkPackageInput,
   Work,
+  WorkImportResult,
   WorkReplacement
 } from '@chaptale/creation/contracts';
 
@@ -136,7 +137,7 @@ export interface HostCommands {
     output: { files: string[]; cleanupFailures?: CleanupFailure[] };
   };
   /** 导入作品包；覆盖已有作品时属于它的会话在运行则拒绝，已打开的会话随后关闭。files 由平台移入回收站。 */
-  importWorkPackage: { input: ImportWorkPackageInput; output: WorkReplacement };
+  importWorkPackage: { input: ImportWorkPackageInput; output: WorkImportResult };
   /** 换回导入前快照，会话规则同覆盖导入。files 由平台移入回收站。 */
   restoreWorkSnapshot: { input: { commandId: string; workId: string }; output: WorkReplacement };
   model: { input: { id: string; model: ModelRef }; output: void };

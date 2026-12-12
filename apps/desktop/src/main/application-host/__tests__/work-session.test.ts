@@ -154,9 +154,10 @@ it('作品会话支持“为这部作品记住”目录外只读授权，同作�
   const pkgPath = join(root, 'export.chaptale-work');
   const exported = await creation.execute({ method: 'exportWorkPackage', input: { workId, path: pkgPath } });
   expect(exported.ok).toBe(true);
+  const { source } = value(await creation.execute({ method: 'inspectWorkPackage', input: { path: pkgPath } }));
   const imported = (await host.execute({
     method: 'importWorkPackage',
-    input: { commandId: randomUUID(), path: pkgPath, asCopy: true }
+    input: { commandId: randomUUID(), path: pkgPath, mode: 'copy', source }
   })) as { work: { id: string } };
   const copySession = (await host.execute({
     method: 'create',

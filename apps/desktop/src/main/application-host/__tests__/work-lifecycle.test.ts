@@ -29,6 +29,11 @@ import {
 
 setupWorkSession();
 
+async function importInput(path: string, mode: 'copy' | 'overwrite') {
+  const { source } = value(await creation.execute({ method: 'inspectWorkPackage', input: { path } }));
+  return { commandId: randomUUID(), path, mode, source };
+}
+
 it('删除会话时拒绝其全部待审修改、清除查看位置、关闭会话，并返回待移入回收站的历史文件', async () => {
   const runtime = await restartWithTools([]);
   await observeRequests(runtime);
@@ -179,6 +184,25 @@ it('永久删除作品时关闭其会话，作品目录与会话目录一并交�
   expect(value(creation.executeAuthor({ method: 'listTrashedWorks', input: {} }))).toEqual([]);
 });
 
+it('覆盖确认期间路径改指另一部作品时，返回新预览，原会话和两部作品保持原样', async () => {
+  await ownSession();
+  const path = join(root, '待确认.chaptale');
+  const session = host.liveSession(id)!;
+  value(await creation.execute({ method: 'exportWorkPackage', input: { workId, path } }));
+  const input = await importInput(path, 'overwrite');
+  const second = value(
+    creation.executeAuthor({ method: 'createWork', input: { commandId: randomUUID(), title: '渡口', kind: 'novel' } })
+  );
+  value(await creation.execute({ method: 'exportWorkPackage', input: { workId: second.id, path } }));
+  const result = await host.execute({ method: 'importWorkPackage', input });
+  expect(result).toMatchObject({
+    files: [],
+    reconfirm: { work: { id: second.id }, existingTitle: '渡口', source: { workId: second.id } }
+  });
+  expect(host.liveSession(id)).toBe(session);
+  expect(value(await creation.execute({ method: 'listWorkSnapshots', input: {} }))).toEqual([]);
+});
+
 it('覆盖导入与恢复导入前版本：属于作品的会话在运行则拒绝；停止后替换内容并关闭会话', async () => {
   const runtime = await restartWithTools([]);
   await observeRequests(runtime);
@@ -197,14 +221,14 @@ it('覆盖导入与恢复导入前版本：属于作品的会话在运行则拒�
   };
   await host.execute({ method: 'prompt', input: { id, text: '继续' } });
   await entered.promise;
-  const input = { commandId: randomUUID(), path, asCopy: false };
+  const input = await importInput(path, 'overwrite');
   await expect(host.execute({ method: 'importWorkPackage', input })).rejects.toThrow(
     '有会话正在运行，停止后才能覆盖作品'
   );
   expect(value(await creation.execute({ method: 'listWorkSnapshots', input: {} }))).toEqual([]);
   const copy = (await host.execute({
     method: 'importWorkPackage',
-    input: { ...input, commandId: randomUUID(), asCopy: true }
+    input: { ...input, commandId: randomUUID(), mode: 'copy' }
   })) as WorkReplacement;
   expect(copy.work.id).not.toBe(workId);
   release.resolve();
@@ -240,7 +264,7 @@ it('覆盖导入期间关掉或新开该作品的会话：导入照常完成，�
   }) as typeof creation.execute;
   const imported = host.execute({
     method: 'importWorkPackage',
-    input: { commandId: randomUUID(), path, asCopy: false }
+    input: await importInput(path, 'overwrite')
   });
   await staging.promise;
   await host.execute({ method: 'close', input: { id } });
@@ -261,7 +285,7 @@ it('副本中的会话能只读回看并单独删除，原会话仍可继续', a
   value(await creation.execute({ method: 'exportWorkPackage', input: { workId, path } }));
   const copy = (await host.execute({
     method: 'importWorkPackage',
-    input: { commandId: randomUUID(), path, asCopy: true }
+    input: await importInput(path, 'copy')
   })) as WorkReplacement;
   const list = (await host.execute({ method: 'history', input: undefined })) as HistoryItem[];
   const archived = list.find(item => item.workId === copy.work.id)!;
@@ -277,7 +301,7 @@ it('副本中的会话能只读回看并单独删除，原会话仍可继续', a
   value(await creation.execute({ method: 'exportWorkPackage', input: { workId: copy.work.id, path: secondPath } }));
   const next = (await host.execute({
     method: 'importWorkPackage',
-    input: { commandId: randomUUID(), path: secondPath, asCopy: true }
+    input: await importInput(secondPath, 'copy')
   })) as WorkReplacement;
   const histories = (await host.execute({ method: 'history', input: undefined })) as HistoryItem[];
   const again = histories.filter(item => item.workId === next.work.id);
@@ -297,7 +321,7 @@ it('在原设备覆盖恢复后，仍在本机的会话只列出一次，再次�
     .sessionManager.appendMessage({ role: 'user', content: '记住雨夜的钟声', timestamp: Date.now() });
   const path = join(root, '覆盖.chaptale');
   value(await creation.execute({ method: 'exportWorkPackage', input: { workId, path } }));
-  await host.execute({ method: 'importWorkPackage', input: { commandId: randomUUID(), path, asCopy: false } });
+  await host.execute({ method: 'importWorkPackage', input: await importInput(path, 'overwrite') });
   const listed = async (target: string) =>
     ((await host.execute({ method: 'history', input: undefined })) as HistoryItem[]).filter(
       item => item.workId === target
@@ -310,7 +334,7 @@ it('在原设备覆盖恢复后，仍在本机的会话只列出一次，再次�
   value(await creation.execute({ method: 'exportWorkPackage', input: { workId, path: secondPath } }));
   const copy = (await host.execute({
     method: 'importWorkPackage',
-    input: { commandId: randomUUID(), path: secondPath, asCopy: true }
+    input: await importInput(secondPath, 'copy')
   })) as WorkReplacement;
   const copied = await listed(copy.work.id);
   expect(copied).toHaveLength(1);

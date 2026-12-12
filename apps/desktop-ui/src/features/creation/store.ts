@@ -14,6 +14,7 @@ import type {
   StoryRelation,
   Work,
   WorkbenchState,
+  WorkImportResult,
   WorkViewState
 } from '@chaptale/creation/contracts';
 
@@ -338,13 +339,18 @@ export const useCreationStore = defineStore('creation', () => {
     return true;
   }
 
-  /** 覆盖导入与恢复：先处理当前作品未保存的内容，换上后关闭该作品；作者取消时返回 false。 */
-  async function replaceWork(id: string, replace: () => Promise<unknown>): Promise<boolean> {
-    if (id === workId.value && !(await confirmWorkspaceTransition())) return false;
-    await replace();
-    dropWork(id);
-    await refreshLibrary();
-    return true;
+  /** 只在替换已提交后关闭工作区；取消或重新确认时保留原作品。 */
+  async function replaceWork<T extends WorkImportResult>(
+    id: string,
+    replace: () => Promise<T>
+  ): Promise<T | undefined> {
+    if (id === workId.value && !(await confirmWorkspaceTransition())) return;
+    const result = await replace();
+    if ('work' in result) {
+      dropWork(id);
+      await refreshLibrary();
+    }
+    return result;
   }
 
   async function showLibrary() {

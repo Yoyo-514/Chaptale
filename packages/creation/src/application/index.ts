@@ -19,7 +19,7 @@ import type {
 import { DraftConflictError, EntryLocationConflictError, RevisionConflictError } from '../errors.ts';
 import { addFiles, addGeneratedImageFile, locateFile, prepareWorkFiles } from '../files/entry-files.ts';
 import { exportFiles, fileCommandValidator, importFiles, prepareImport, type FileCommand } from '../files/exchange.ts';
-import { WorkPackageService } from '../library/work-package.ts';
+import { WorkPackageChangedError, WorkPackageService } from '../library/work-package.ts';
 import { WorkTrashService } from '../library/work-trash.ts';
 import { RecordService } from '../records/service.ts';
 import { RelationService } from '../relations/service.ts';
@@ -340,6 +340,8 @@ function invalidRequest(): CreationResult<never> {
   return { ok: false, error: { code: 'invalid-request', message: '作品请求参数无效' } };
 }
 function creationFailure(error: unknown): CreationResult<never> {
+  if (error instanceof WorkPackageChangedError)
+    return { ok: false, error: { code: 'work-package-changed', message: error.message } };
   return {
     ok: false,
     error:

@@ -47,7 +47,12 @@ const fileInputs = {
   inspectWorkPackage: object({ path: id }),
   exportWorkPackage: object({ workId: id, path: id }),
   listWorkBackupSources: object({}),
-  importWorkPackage: object({ commandId: id, path: id, asCopy: Type.Boolean() }),
+  importWorkPackage: object({
+    commandId: id,
+    path: id,
+    source: object({ workId: id, version: id }),
+    mode: Type.Union([Type.Literal('add'), Type.Literal('copy'), Type.Literal('overwrite')])
+  }),
   listWorkSnapshots: object({}),
   restoreWorkSnapshot: object({ commandId: id, workId: id }),
   exportFiles: object({

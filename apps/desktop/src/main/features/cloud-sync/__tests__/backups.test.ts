@@ -193,10 +193,12 @@ it('上传期间作品变化时，Dropbox 和 OneDrive 仍收到同一份作品�
   const first = await backups.downloadBackup({ provider: 'dropbox', fileId: listing.backups[0]!.id });
   if (!first.ok) throw new Error(first.message);
   try {
+    const preview = await target.execute({ method: 'inspectWorkPackage', input: { path: first.path } });
+    if (!preview.ok) throw new Error(preview.error.message);
     expect(
       await target.execute({
         method: 'importWorkPackage',
-        input: { commandId: randomUUID(), path: first.path, asCopy: false }
+        input: { commandId: randomUUID(), path: first.path, source: preview.value.source, mode: 'add' }
       })
     ).toMatchObject({ ok: true, value: { work: { id: work.id, title: '雨夜' } } });
 

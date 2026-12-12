@@ -154,8 +154,12 @@ it('向量索引不进作品包，导出后作品目录可以整体移走', asyn
 
   const file = join(rootDir, '长夜行.chaptale');
   value(await app.execute({ method: 'exportWorkPackage', input: { workId, path: file } }));
+  const { source } = value(await app.execute({ method: 'inspectWorkPackage', input: { path: file } }));
   const copy = value(
-    await app.execute({ method: 'importWorkPackage', input: { commandId: randomUUID(), path: file, asCopy: true } })
+    await app.execute({
+      method: 'importWorkPackage',
+      input: { commandId: randomUUID(), path: file, source, mode: 'copy' }
+    })
   );
   expect(existsSync(join(rootDir, 'works', copy.work.id, 'vectors.sqlite'))).toBe(false);
   expect(app.vectorIndex.status(copy.work.id, qwen)).toMatchObject({ state: 'none', indexed: 0 });

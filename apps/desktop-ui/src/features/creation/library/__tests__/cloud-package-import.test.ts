@@ -14,13 +14,19 @@ const name = '雨夜_2026-11-21_0143.chaptale';
 const path = 'C:/Temp/chaptale-restore-1/backup.chaptale';
 const time = Date.UTC(2026, 10, 21);
 const work: Work = { id: 'w1', title: '雨夜', kind: 'novel', createdAt: time, updatedAt: time };
+const preview = {
+  work,
+  existingTitle: null,
+  source: { workId: work.id, version: 'v1' },
+  summary: { manuscripts: 1, resources: 0, images: 0 }
+};
 const inspect = vi.fn();
 const install = vi.fn();
 const discardDownload = vi.fn();
 let wrapper: VueWrapper;
 
 beforeEach(() => {
-  inspect.mockReset().mockResolvedValue({ ok: true, value: { work, exists: false } });
+  inspect.mockReset().mockResolvedValue({ ok: true, value: preview });
   install.mockReset().mockResolvedValue({ work, files: [] });
   discardDownload.mockReset().mockResolvedValue(undefined);
   window.chaptaleDesktop = {
@@ -73,7 +79,10 @@ it('下载的包在导入期间仍保留，导入完成后清理', async () => {
   install.mockReturnValueOnce(importing.promise);
   await restoreFromCloud();
 
-  expect(install).toHaveBeenCalledWith('importWorkPackage', expect.objectContaining({ path, asCopy: false }));
+  expect(install).toHaveBeenCalledWith(
+    'importWorkPackage',
+    expect.objectContaining({ path, mode: 'add', source: preview.source })
+  );
   expect(discardDownload).not.toHaveBeenCalled();
 
   importing.resolve({ work, files: [] });
@@ -82,18 +91,74 @@ it('下载的包在导入期间仍保留，导入完成后清理', async () => {
 });
 
 it.each(['取消', '另存为副本'])('已有同一作品时，点「%s」结束选择并清理下载包', async choice => {
-  inspect.mockResolvedValueOnce({ ok: true, value: { work, exists: true } });
+  inspect.mockResolvedValueOnce({ ok: true, value: { ...preview, existingTitle: '旧城' } });
   await restoreFromCloud();
 
   const dialog = document.body.querySelector('[role="alertdialog"]')!;
-  expect(dialog.textContent).toContain('作品库中已有《雨夜》');
+  expect(dialog.textContent).toContain('《旧城》');
+  expect(dialog.textContent).toContain('《雨夜》');
+  expect(dialog.textContent).toContain('作品 ID 相同');
   expect(discardDownload).not.toHaveBeenCalled();
   [...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === choice)!.click();
   await flushPromises();
 
   if (choice === '取消') expect(install).not.toHaveBeenCalled();
-  else expect(install).toHaveBeenCalledWith('importWorkPackage', expect.objectContaining({ path, asCopy: true }));
+  else
+    expect(install).toHaveBeenCalledWith(
+      'importWorkPackage',
+      expect.objectContaining({ path, mode: 'copy', source: preview.source })
+    );
   expect(discardDownload).toHaveBeenCalledExactlyOnceWith(path);
+});
+
+async function choose(label: string) {
+  const dialog = document.body.querySelector('[role="alertdialog"]')!;
+  [...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === label)!.click();
+  await flushPromises();
+}
+
+it('覆盖目标变化时保留当前工作区和下载包，第二次确认只针对新预览', async () => {
+  const creation = useCreationStore();
+  creation.state.activeWorkId = work.id;
+  inspect.mockResolvedValueOnce({ ok: true, value: { ...preview, existingTitle: '旧城' } });
+  const other = { ...work, title: '渡口', id: 'other' };
+  const next = { ...preview, work: other, existingTitle: '灯塔', source: { workId: other.id, version: 'v2' } };
+  install.mockResolvedValueOnce({ files: [], reconfirm: next }).mockResolvedValueOnce({ work: other, files: [] });
+  await restoreFromCloud();
+  await choose('覆盖原作品');
+  expect(install).toHaveBeenCalledExactlyOnceWith(
+    'importWorkPackage',
+    expect.objectContaining({ source: preview.source, mode: 'overwrite' })
+  );
+  expect(creation.workId).toBe(work.id);
+  expect(useNotificationStore().items).toHaveLength(0);
+  expect(discardDownload).not.toHaveBeenCalled();
+  const dialog = document.body.querySelector('[role="alertdialog"]')!;
+  expect(dialog.textContent).toContain('重新确认');
+  expect(dialog.textContent).toContain('《渡口》');
+  expect(dialog.textContent).toContain('《灯塔》');
+  await choose('覆盖原作品');
+  expect(install).toHaveBeenLastCalledWith(
+    'importWorkPackage',
+    expect.objectContaining({ source: next.source, mode: 'overwrite' })
+  );
+  expect(install.mock.calls[0]![1].commandId).not.toBe(install.mock.calls[1]![1].commandId);
+  expect(discardDownload).toHaveBeenCalledExactlyOnceWith(path);
+  expect(creation.workId).toBe(work.id);
+});
+
+it('来源变化后新包没有本机同 ID 作品，也要重新确认；取消时只清理一次下载', async () => {
+  const next = { ...preview, work: { ...work, title: '渡口' }, source: { workId: work.id, version: 'v2' } };
+  install.mockResolvedValueOnce({ files: [], reconfirm: next });
+  await restoreFromCloud();
+  expect(install).toHaveBeenCalledTimes(1);
+  expect(discardDownload).not.toHaveBeenCalled();
+  const dialog = document.body.querySelector('[role="alertdialog"]')!;
+  expect(dialog.textContent).toContain('《渡口》');
+  expect(dialog.textContent).not.toContain('覆盖原作品');
+  await choose('取消');
+  expect(discardDownload).toHaveBeenCalledExactlyOnceWith(path);
+  expect(install).toHaveBeenCalledTimes(1);
 });
 
 it('作品包检查失败时显示原因并清理下载包', async () => {
@@ -110,7 +175,10 @@ it('从本机备份恢复时导入所选的包，导入后备份文件夹里的�
   await useWorkPackageStore().chooseImport({ path: local, downloaded: false });
   await flushPromises();
 
-  expect(install).toHaveBeenCalledWith('importWorkPackage', expect.objectContaining({ path: local, asCopy: false }));
+  expect(install).toHaveBeenCalledWith(
+    'importWorkPackage',
+    expect.objectContaining({ path: local, mode: 'add', source: preview.source })
+  );
   expect(discardDownload).not.toHaveBeenCalled();
 });
 

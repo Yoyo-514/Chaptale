@@ -55,7 +55,8 @@ it('作品替换或清空已提交后，回收站单路径失败不抹掉成功�
   const request = host.agent.request('importWorkPackage', {
     commandId: 'cmd-1',
     path: 'C:/pkg/rain.chaptale',
-    asCopy: false
+    source: { workId: work.id, version: 'v1' },
+    mode: 'overwrite'
   });
   await vi.waitFor(() => expect(child.sent).toHaveLength(1));
   const sent = child.sent[0]!;

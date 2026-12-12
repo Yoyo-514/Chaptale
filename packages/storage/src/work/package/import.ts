@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import type { Work, WorkSnapshot } from '@chaptale/creation/contracts';
+import type { Work, WorkPackageSource, WorkSnapshot } from '@chaptale/creation/contracts';
 
 import { prepareSchema } from '../../schema.ts';
 import { workDatabaseFile, workDir, workSchema } from '../database.ts';
@@ -34,13 +34,13 @@ function sessionHeaderId(data: Buffer): string | undefined {
 }
 
 /** 在作品目录旁展开作品包：内容库留作作品库，写出资料文件、会话历史与技能后升级结构；换上目录由 installStagedWork 完成。 */
-export async function stageWorkPackage(rootDir: string, file: string, workId: string): Promise<void> {
+export async function stageWorkPackage(rootDir: string, file: string, workId: string): Promise<WorkPackageSource> {
   const staging = stagingDir(rootDir, workId);
   rmSync(staging, { recursive: true, force: true });
   try {
     mkdirSync(staging, { recursive: true });
     const stagedFile = path.join(staging, path.basename(workDatabaseFile(rootDir, workId)));
-    await extractContent(file, stagedFile);
+    const source = await extractContent(file, stagedFile);
     const staged = new Database(stagedFile);
     try {
       for (const row of staged.prepare('SELECT entryId, fileName, data FROM package_files').iterate() as Iterable<{
@@ -109,6 +109,7 @@ export async function stageWorkPackage(rootDir: string, file: string, workId: st
       );
       staged.pragma('foreign_keys = ON');
       prepareSchema(staged, stagedFile, workSchema);
+      return source;
     } finally {
       staged.close();
     }

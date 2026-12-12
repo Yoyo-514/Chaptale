@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { CreationApplication } from '@chaptale/creation/application';
-import type { ImportWorkPackageInput } from '@chaptale/creation/contracts';
+import type { ImportWorkPackageInput, WorkImportResult } from '@chaptale/creation/contracts';
 
 import { HostSessions } from '../conversation/host-sessions.ts';
 import type { LiveSession } from '../conversation/live-session.ts';
@@ -412,21 +412,23 @@ export class HostApplication {
     this.emit({ kind: 'settings', settings: this.settings.view() });
   }
 
-  private async importWorkPackage(input: ImportWorkPackageInput) {
+  private async importWorkPackage(input: ImportWorkPackageInput): Promise<WorkImportResult> {
     const creation = this.options.creation!;
-    if (!input.asCopy) {
-      const info = await creation.execute({ method: 'inspectWorkPackage', input: { path: input.path } });
-      if (!info.ok) throw new Error(info.error.message);
-      if (info.value.exists) {
-        this.sessions.assertWorkIdle(info.value.work.id, '覆盖作品');
-        await this.retrieval.stop(info.value.work.id);
-      }
+    // 会话和检索只处理作者确认的覆盖目标，不能随路径下的文件换成另一部作品。
+    if (input.mode === 'overwrite') {
+      this.sessions.assertWorkIdle(input.source.workId, '覆盖作品');
+      await this.retrieval.stop(input.source.workId);
     }
     const imported = await creation.execute({ method: 'importWorkPackage', input });
-    if (!imported.ok) throw new Error(imported.error.message);
-    if (!input.asCopy) {
-      await this.sessions.closeWork(imported.value.work.id);
-      await this.mcp.closeWork(imported.value.work.id);
+    if (!imported.ok) {
+      if (imported.error.code !== 'work-package-changed') throw new Error(imported.error.message);
+      const info = await creation.execute({ method: 'inspectWorkPackage', input: { path: input.path } });
+      if (!info.ok) throw new Error(info.error.message);
+      return { reconfirm: info.value, files: [] };
+    }
+    if (input.mode === 'overwrite') {
+      await this.sessions.closeWork(input.source.workId);
+      await this.mcp.closeWork(input.source.workId);
     }
     return imported.value;
   }

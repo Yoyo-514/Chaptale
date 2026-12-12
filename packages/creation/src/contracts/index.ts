@@ -136,10 +136,17 @@ export type WorkPackageExport = { sessions: number };
 /** 逐部返回可归档内容的最近改动时间（毫秒）或本次读取失败的原因。 */
 export type WorkBackupSource = { workId: string; modifiedAt: number } | { workId: string; error: string };
 
-/** 作品包里的作品；exists 为作品库中已有同一部作品。 */
+/** 作者预览的作品包。版本标识来自本次读取的文件，不写入作品包。 */
+export interface WorkPackageSource {
+  workId: string;
+  version: string;
+}
+
 export interface WorkPackageInfo {
   work: Work;
-  exists: boolean;
+  source: WorkPackageSource;
+  /** 本机同 ID 作品的标题，空值表示可以按原 ID 新增。 */
+  existingTitle: string | null;
   summary: WorkPackageSummary;
 }
 /** 覆盖导入前保留的作品内容；每部作品只保留最新一份。 */
@@ -158,11 +165,15 @@ export interface WorkReplacement {
   files: string[];
   cleanupFailures?: CleanupFailure[];
 }
+/** 宿主返回已提交的结果，或需要作者重新确认的预览。 */
+export type WorkImportResult = WorkReplacement | { reconfirm: WorkPackageInfo; files: [] };
+
 export interface ImportWorkPackageInput {
   commandId: string;
   path: string;
-  /** 另存为新作品；否则作品已存在时覆盖。 */
-  asCopy: boolean;
+  source: WorkPackageSource;
+  /** 新增和覆盖不可相互转化；另存副本始终分配新 ID。 */
+  mode: 'add' | 'copy' | 'overwrite';
 }
 export interface ExportFilesInput {
   workId: string;

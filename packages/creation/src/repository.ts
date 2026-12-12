@@ -31,6 +31,7 @@ import type {
   WorkBackupSource,
   WorkPackageExport,
   WorkPackageInfo,
+  WorkPackageSource,
   WorkSnapshot
 } from './contracts/index.ts';
 
@@ -133,6 +134,8 @@ export interface LibraryRepository {
 
   /** 正常作品库中的作品；回收站中的作品不算。 */
   hasWork(workId: string): boolean;
+  /** 只查询本机登记信息，不打开作品数据库。 */
+  registeredWork(workId: string): Work | undefined;
   /** 按 ID 读取单部正常作品，只为目标作品派生更新时间；回收站中的作品返回 undefined。 */
   getWork(workId: string): Work | undefined;
   insertWork(work: Work): void;
@@ -327,9 +330,9 @@ export interface CreationRepository {
   /** 列出库中作品包涉及的正式数据、历史、技能与附件的改动时间。 */
   listWorkBackupSources(): WorkBackupSource[];
   /** 读取作品包里的作品信息；不是作品包或版本过新时报错。 */
-  readWorkPackage(file: string): Omit<WorkPackageInfo, 'exists'>;
-  /** 在作品目录旁异步解压展开作品包并升级结构。 */
-  stageWorkPackage(file: string, workId: string): Promise<void>;
+  readWorkPackage(file: string): Omit<WorkPackageInfo, 'existingTitle'>;
+  /** 在作品目录旁展开作品包并升级结构，返回实际解压的来源。 */
+  stageWorkPackage(file: string, workId: string): Promise<WorkPackageSource>;
   discardStagedWork(workId: string): void;
   /** 换上已展开的作品包；previous 不为空时原目录留作导入前快照。返回撤销函数。 */
   installStagedWork(workId: string, previous: Work | null): () => void;

@@ -10,6 +10,7 @@ import {
   type Entry,
   type Work,
   type WorkPackageInfo,
+  type WorkPackageSource,
   type WorkPackageSummary
 } from '@chaptale/creation/contracts';
 
@@ -178,14 +179,21 @@ function parseWork(raw: string): Work {
   };
 }
 
+/** 同路径覆盖和原地写入都可能改变来源。只取文件身份与变动时间，预览不扫描压缩内容。 */
+function fileVersion(file: string): string {
+  const { dev, ino, size, mtimeNs, ctimeNs } = statSync(file, { bigint: true });
+  return [dev, ino, size, mtimeNs, ctimeNs].join(':');
+}
+
 /** 读取包里的作品信息与条目数。 */
-export function readWorkPackage(file: string): Omit<WorkPackageInfo, 'exists'> {
+export function readWorkPackage(file: string): Omit<WorkPackageInfo, 'existingTitle'> {
+  const version = fileVersion(file);
   const database = new Database(file, { readonly: true, fileMustExist: true });
   try {
     const meta = readMeta(database);
     const work = parseWork(meta.work);
     const summary = meta.summary === undefined ? summarize(database) : (JSON.parse(meta.summary) as WorkPackageSummary);
-    return { work, summary };
+    return { work, summary, source: { workId: work.id, version } };
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'SQLITE_NOTADB')
       throw new Error('所选文件不是 Chaptale 作品包', { cause: error });
@@ -196,10 +204,12 @@ export function readWorkPackage(file: string): Omit<WorkPackageInfo, 'exists'> {
 }
 
 /** 把内容库写到 target：格式 4/5 流式解压；格式 3 的包本身就是内容库，取一致副本后去掉包信息。 */
-export async function extractContent(file: string, target: string): Promise<void> {
+export async function extractContent(file: string, target: string): Promise<WorkPackageSource> {
   const database = new Database(file, { readonly: true, fileMustExist: true });
   try {
-    if (readMeta(database).format === plainFormat) {
+    const meta = readMeta(database);
+    const workId = parseWork(meta.work).id;
+    if (meta.format === plainFormat) {
       database.prepare('VACUUM INTO ?').run(target);
       const content = new Database(target);
       try {
@@ -207,9 +217,10 @@ export async function extractContent(file: string, target: string): Promise<void
       } finally {
         content.close();
       }
-      return;
+    } else {
+      await pipeline(Readable.from(readSegments(database)), createZstdDecompress(), createWriteStream(target));
     }
-    await pipeline(Readable.from(readSegments(database)), createZstdDecompress(), createWriteStream(target));
+    return { workId, version: fileVersion(file) };
   } catch (error) {
     // 包文件来自外部，云端没下载完或磁盘上写坏时报给作者。
     if (isDamaged(error)) throw new Error('作品包内容已损坏', { cause: error });

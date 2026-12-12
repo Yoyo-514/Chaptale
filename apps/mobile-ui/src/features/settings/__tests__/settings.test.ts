@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 
 import type { ModelDiscovery, ProviderSave, ProviderView } from '@chaptale/agent-host/protocol';
-import type { WorkPackageInfo } from '@chaptale/creation/contracts';
+import type { ImportWorkPackageInput, WorkPackageInfo } from '@chaptale/creation/contracts';
 
 import {
   disposeBackForTest,
@@ -16,6 +16,7 @@ import {
 import { createBaseHostState, createFakeHost, createSampleWork } from '@/test-utils/mock-host.ts';
 
 import { SettingsView } from '../index.ts';
+import WorkPackagePage from '../WorkPackagePage.vue';
 
 async function flushUi() {
   await new Promise(resolve => setTimeout(resolve, 10));
@@ -344,11 +345,42 @@ describe('settings 模块核心行为', () => {
     wrapper.unmount();
   });
 
+  it('离开导入页后才收到重新确认请求，等宿主读完再释放临时包', async () => {
+    const path = '/cache/work-packages/pending.chaptale';
+    const bridge = createFakeWorkPackageBridge({
+      pickWorkPackage: async () => ({ cancelled: false, path, name: '旧书.chaptale' })
+    });
+    setWorkPackageBridgeForTest(bridge);
+    const work = createSampleWork();
+    const info = {
+      work,
+      existingTitle: null,
+      source: { workId: work.id, version: 'v1' },
+      summary: { manuscripts: 1, resources: 0, images: 0 }
+    };
+    const importing = Promise.withResolvers<{ files: []; reconfirm: WorkPackageInfo }>();
+    const request = vi.fn(() => importing.promise);
+    setHostForTest(createFakeHost({ onCreation: () => ({ ok: true, value: info }), onAgent: request }).clients);
+    const wrapper = mount(WorkPackagePage, { props: { works: [], activeWorkId: null, activeWorkDirty: false } });
+    await wrapper.get('button').trigger('click');
+    await flushUi();
+    expect(request).toHaveBeenCalledWith(
+      'importWorkPackage',
+      expect.objectContaining({ mode: 'add', source: info.source })
+    );
+    wrapper.unmount();
+    expect(bridge.discardTempWorkPackage).not.toHaveBeenCalled();
+    importing.resolve({ files: [], reconfirm: { ...info, existingTitle: '旧书' } });
+    await flushUi();
+    expect(bridge.discardTempWorkPackage).toHaveBeenCalledExactlyOnceWith({ path });
+  });
+
   it('导入已存在作品包时弹出冲突确认并经 agent.importWorkPackage 执行覆盖或副本导入', async () => {
     const existingWork = createSampleWork({ id: 'work-1', title: '长夜行' });
     const packageInfo: WorkPackageInfo = {
       work: existingWork,
-      exists: true,
+      existingTitle: '故城',
+      source: { workId: existingWork.id, version: 'v1' },
       summary: { manuscripts: 5, resources: 2, images: 1 }
     };
     const bridge = createFakeWorkPackageBridge({
@@ -360,16 +392,27 @@ describe('settings 模块核心行为', () => {
     });
     setWorkPackageBridgeForTest(bridge);
 
-    const importedCalls: { path: string; asCopy: boolean }[] = [];
+    const importedCalls: ImportWorkPackageInput[] = [];
     const host = createFakeHost({
       onAgent(method, input) {
         if (method === 'state') return createBaseHostState();
         if (method === 'providers') return [];
         if (method === 'importWorkPackage') {
-          const payload = input as { commandId: string; path: string; asCopy: boolean };
-          importedCalls.push({ path: payload.path, asCopy: payload.asCopy });
+          const payload = input as ImportWorkPackageInput;
+          importedCalls.push(payload);
+          if (importedCalls.length === 2)
+            return {
+              files: [],
+              reconfirm: {
+                ...packageInfo,
+                existingTitle: null,
+                work: { ...existingWork, id: 'work-2', title: '渡口' },
+                source: { workId: 'work-2', version: 'v2' }
+              }
+            };
           return {
-            work: payload.asCopy ? { ...existingWork, id: 'work-copy', title: '长夜行（副本）' } : existingWork,
+            work:
+              payload.mode === 'copy' ? { ...existingWork, id: 'work-copy', title: '长夜行（副本）' } : existingWork,
             files: []
           };
         }
@@ -406,7 +449,9 @@ describe('settings 模块核心行为', () => {
       .trigger('click');
     await flushUi();
 
-    expect(document.body.textContent).toContain('作品库中已有同一部作品');
+    expect(document.body.textContent).toContain('作品 ID 相同');
+    expect(document.body.textContent).toContain('《故城》');
+    expect(document.body.textContent).toContain('《长夜行》');
     expect(document.body.textContent).toContain('5 篇正文 · 2 份资料 · 1 张图片');
     expect(document.body.textContent).toContain('有未保存改动');
 
@@ -417,12 +462,14 @@ describe('settings 模块核心行为', () => {
     overwriteBtn.click();
     await flushUi();
 
-    expect(importedCalls).toEqual([{ path: '/cache/work-packages/import-1.chaptale', asCopy: false }]);
+    expect(importedCalls).toMatchObject([
+      { path: '/cache/work-packages/import-1.chaptale', mode: 'overwrite', source: packageInfo.source }
+    ]);
     expect(bridge.discardTempWorkPackage).toHaveBeenCalledWith({ path: '/cache/work-packages/import-1.chaptale' });
     expect(wrapper.emitted('workImported')).toEqual([[{ work: existingWork, replaced: true }]]);
     expect(wrapper.text()).toContain('已覆盖导入《长夜行》');
 
-    // 再次导入并取消 → 仅清理临时文件，不触发 importWorkPackage
+    // 第二次导入期间来源变化，保留原临时包供作者重新选择。
     vi.mocked(bridge.discardTempWorkPackage).mockClear();
     await wrapper
       .findAll('button')
@@ -430,11 +477,20 @@ describe('settings 模块核心行为', () => {
       .trigger('click');
     await flushUi();
 
-    const cancelBtn = [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '取消')!;
-    cancelBtn.click();
+    const action = (label: string) =>
+      [...document.body.querySelectorAll('button')].find(btn => btn.textContent?.trim() === label);
+    action('另存为副本')!.click();
+    await flushUi();
+    expect(importedCalls[1]).toMatchObject({ mode: 'copy', source: packageInfo.source });
+    expect(document.body.textContent).toContain('重新确认');
+    expect(document.body.textContent).toContain('渡口');
+    expect(action('覆盖原作品')).toBeUndefined();
+    expect(bridge.discardTempWorkPackage).not.toHaveBeenCalled();
+    action('取消')!.click();
     await flushUi();
 
-    expect(importedCalls).toHaveLength(1);
+    expect(importedCalls).toHaveLength(2);
+    expect(wrapper.emitted('workImported')).toHaveLength(1);
     expect(bridge.discardTempWorkPackage).toHaveBeenCalledWith({ path: '/cache/work-packages/import-1.chaptale' });
 
     wrapper.unmount();

@@ -199,13 +199,21 @@ function purge() {
     />
     <AppAlertDialog
       v-model:open="packages.conflictOpen"
-      :title="`作品库中已有《${packages.conflict?.info.work.title}》`"
-      description="另存副本会新建一部作品。覆盖会把这部作品换成作品包里的内容并拒绝它的待接受修改，之后可以在作品库右键菜单恢复导入前的版本。"
-      confirm-label="另存为副本"
-      @confirm="packages.resolveConflict(true)"
+      :title="packages.conflict?.changed ? '作品包或本机作品已变化，请重新确认' : '发现相同的作品 ID'"
+      :confirm-label="packages.conflict?.info.existingTitle === null ? '导入作品' : '另存为副本'"
+      @confirm="packages.resolveConflict(packages.conflict?.info.existingTitle === null ? 'add' : 'copy')"
     >
-      <div class="import-overwrite">
-        <AppButton size="sm" variant="ghost" @click="packages.resolveConflict(false)">覆盖原作品</AppButton>
+      <template #description>
+        <template v-if="packages.conflict?.info.existingTitle === null">
+          当前作品包里是《{{ packages.conflict.info.work.title }}》，将作为新作品导入。
+        </template>
+        <template v-else-if="packages.conflict">
+          包内《{{ packages.conflict.info.work.title }}》与本机《{{ packages.conflict.info.existingTitle }}》的作品 ID
+          相同。另存副本会保留两部作品。覆盖会用包内内容替换本机作品，并拒绝本机的待接受修改。之后可以在作品库右键恢复导入前的版本。
+        </template>
+      </template>
+      <div v-if="packages.conflict && packages.conflict.info.existingTitle !== null" class="import-overwrite">
+        <AppButton size="sm" variant="ghost" @click="packages.resolveConflict('overwrite')">覆盖原作品</AppButton>
       </div>
     </AppAlertDialog>
     <AppAlertDialog

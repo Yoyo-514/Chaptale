@@ -142,6 +142,13 @@ function workWithChapter(title = '雨夜') {
 
 const names = () => readdir(backupDir);
 
+async function importBackup(path: string, mode: 'copy' | 'overwrite') {
+  const { source } = value(await app.execute({ method: 'inspectWorkPackage', input: { path } }));
+  return value(
+    await app.execute({ method: 'importWorkPackage', input: { commandId: randomUUID(), path, source, mode } })
+  );
+}
+
 it('首次为库里各部作品生成包，未改动时跳过；删掉一篇文稿只给这部作品新增一份', async () => {
   const { work, chapter } = workWithChapter();
   const second = workWithChapter('灯塔').work;
@@ -171,12 +178,7 @@ it('首次为库里各部作品生成包，未改动时跳过；删掉一篇文�
   const added = (await names()).filter(name => !initial.includes(name));
   expect(added).toHaveLength(1);
   expect(added[0]).toContain(work.id);
-  const restored = value(
-    await app.execute({
-      method: 'importWorkPackage',
-      input: { commandId: randomUUID(), path: join(backupDir, added[0]!), asCopy: true }
-    })
-  );
+  const restored = await importBackup(join(backupDir, added[0]!), 'copy');
   expect(value(app.executeAuthor({ method: 'listEntries', input: { workId: restored.work.id } }))).toEqual([]);
   expect(failures).toEqual([]);
 });
@@ -201,7 +203,7 @@ it('恢复导入前的快照后，立即备份包含找回的章节；重试恢�
       }
     })
   );
-  value(await app.execute({ method: 'importWorkPackage', input: { commandId: randomUUID(), path, asCopy: false } }));
+  await importBackup(path, 'overwrite');
   expect(value(app.executeAuthor({ method: 'listEntries', input: { workId } }))).toMatchObject([{ title: '第一章' }]);
   expect(await scheduled.runOnce({ upload: false })).toEqual({ saved: 1, failures: [] });
   const before = await names();
@@ -214,12 +216,7 @@ it('恢复导入前的快照后，立即备份包含找回的章节；重试恢�
   expect(value(await app.execute({ method: 'restoreWorkSnapshot', input })).work).toEqual(restored.work);
   expect(await scheduled.runOnce({ upload: false })).toEqual({ saved: 0, failures: [] });
 
-  const copy = value(
-    await app.execute({
-      method: 'importWorkPackage',
-      input: { commandId: randomUUID(), path: join(backupDir, added[0]!), asCopy: true }
-    })
-  );
+  const copy = await importBackup(join(backupDir, added[0]!), 'copy');
   expect(value(app.executeAuthor({ method: 'listEntries', input: { workId: copy.work.id } }))).toMatchObject([
     { title: '第一章' },
     { title: '第二章' }
@@ -513,12 +510,7 @@ it('导出压缩期间正式保存了新修订，下一轮重新归档新内容�
   expect(await names()).toEqual(afterSecond);
 
   const secondName = afterSecond.find(name => !afterFirst.includes(name))!;
-  const restored = value(
-    await app.execute({
-      method: 'importWorkPackage',
-      input: { commandId: randomUUID(), path: join(backupDir, secondName), asCopy: true }
-    })
-  );
+  const restored = await importBackup(join(backupDir, secondName), 'copy');
   const restoredDoc = value(
     app.executeAuthor({ method: 'readDocument', input: { workId: restored.work.id, documentId: chapter.id } })
   );

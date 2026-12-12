@@ -137,7 +137,7 @@ class SqliteCreationRepository implements CreationRepository {
     return readWorkPackage(file);
   }
 
-  stageWorkPackage(file: string, workId: string): Promise<void> {
+  stageWorkPackage(file: string, workId: string) {
     return stageWorkPackage(this.rootDir, file, workId);
   }
 

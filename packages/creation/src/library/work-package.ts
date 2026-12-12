@@ -3,15 +3,27 @@ import { isAbsolute } from 'node:path';
 
 import type {
   ImportWorkPackageInput,
+  Work,
   WorkCommandInput,
   WorkPackageExport,
   WorkPackageInfo,
+  WorkPackageSource,
   WorkReplacement,
   WorkSnapshot
 } from '../contracts/index.ts';
 import type { CreationRepository } from '../repository.ts';
 import type { ReviewService } from '../review/service.ts';
 import type { CreationService } from '../service.ts';
+
+export class WorkPackageChangedError extends Error {
+  constructor() {
+    super('作品包或本机作品已变化，请重新确认导入');
+  }
+}
+
+function checkSource(expected: WorkPackageSource, actual: WorkPackageSource): void {
+  if (actual.workId !== expected.workId || actual.version !== expected.version) throw new WorkPackageChangedError();
+}
 
 /** 作品包导出与导入：包内包含正式作品、附件、作品技能与会话历史；待接受修改留在本机。 */
 export class WorkPackageService {
@@ -30,7 +42,8 @@ export class WorkPackageService {
   inspect(path: string): WorkPackageInfo {
     absolutePath(path);
     const info = this.repository.readWorkPackage(path);
-    return { ...info, exists: this.repository.library.hasWork(info.work.id) };
+    const existing = this.repository.library.registeredWork(info.work.id);
+    return { ...info, existingTitle: existing?.title ?? null };
   }
 
   export(workId: string, path: string): Promise<WorkPackageExport> {
@@ -42,11 +55,7 @@ export class WorkPackageService {
     return this.repository.listWorkBackupSources();
   }
 
-  /**
-   * 作品不存在时按原 ID 加入；asCopy 时另存为新作品；否则覆盖同一作品，原目录留作导入前快照。
-   * 先在旁边展开并升级作品包，再在作品库事务内换上目录；展开期间作品库可能变化，回收站与同名作品在提交时检查。
-   * 提交失败时换回原目录。
-   */
+  /** 预览只授权一个来源和一种操作；展开期间本机作品可能变化，提交时再核对覆盖目标。 */
   import(input: ImportWorkPackageInput): Promise<WorkReplacement> {
     const imported = this.importing.then(() => this.importPackage(input));
     this.importing = imported.catch(() => undefined);
@@ -55,39 +64,34 @@ export class WorkPackageService {
 
   private async importPackage(input: ImportWorkPackageInput): Promise<WorkReplacement> {
     absolutePath(input.path);
-    const { work: packaged } = this.repository.readWorkPackage(input.path);
-    const workId = input.asCopy ? randomUUID() : packaged.id;
-    await this.repository.stageWorkPackage(input.path, workId);
+    const { commandId, path, mode, source } = input;
+    const parameters = ['importWorkPackage', path, mode, source.workId, source.version];
+    const library = this.repository.library;
+    // 已提交的命令只返回原回执，下载的临时包此时可能已清理。
+    const receipt = library.readReceipt<Work>(commandId, parameters);
+    if (receipt) return { work: receipt, files: [] };
+    const info = this.repository.readWorkPackage(path);
+    checkSource(source, info.source);
+    const packaged = info.work;
+    const workId = mode === 'copy' ? randomUUID() : packaged.id;
+    const staged = await this.repository.stageWorkPackage(path, workId);
     let undo: (() => void) | undefined;
     try {
-      const work = this.creation.commit(
-        null,
-        input.commandId,
-        ['importWorkPackage', input.path, input.asCopy],
-        { kind: 'library' },
-        () => {
-          if (this.repository.library.getTrashedWork(packaged.id))
-            throw new Error('作品库回收站中有同一部作品，请先恢复或永久删除后再导入');
-          const now = Date.now();
-          if (input.asCopy) {
-            const copy = { ...packaged, id: workId, title: `${packaged.title}（副本）`, updatedAt: now };
-            this.repository.library.insertWork(copy);
-            undo = this.repository.installStagedWork(workId, null);
-            return copy;
-          }
-          const imported = { ...packaged, updatedAt: now };
-          const previous = this.repository.library.getWork(workId);
-          if (!previous) {
-            this.repository.library.insertWork(imported);
-            undo = this.repository.installStagedWork(workId, null);
-            return imported;
-          }
+      checkSource(source, staged);
+      const work = this.creation.commit(null, commandId, parameters, { kind: 'library' }, () => {
+        if (library.getTrashedWork(packaged.id))
+          throw new Error('作品库回收站中有同一部作品，请先恢复或永久删除后再导入');
+        const previous = mode === 'copy' ? null : library.getWork(workId);
+        if ((mode === 'overwrite') !== Boolean(previous)) throw new WorkPackageChangedError();
+        const title = mode === 'copy' ? `${packaged.title}（副本）` : packaged.title;
+        const imported = { ...packaged, id: workId, title, updatedAt: Date.now() };
+        if (previous) {
           this.replaceContent(workId);
-          this.repository.library.updateWork(imported);
-          undo = this.repository.installStagedWork(workId, previous);
-          return imported;
-        }
-      );
+          library.updateWork(imported);
+        } else library.insertWork(imported);
+        undo = this.repository.installStagedWork(workId, previous ?? null);
+        return imported;
+      });
       return { work, files: this.repository.pruneWorkSnapshots(work.id) };
     } catch (error) {
       undo?.();

@@ -220,10 +220,11 @@ it('导出与重新导入 .chaptale 作品包完整保留生成溯源', async ()
   value(await app().execute({ method: 'exportWorkPackage', input: { workId: work.id, path: packagePath } }));
 
   // 另存为新作品导入，验证文件与 image_generations 均完整携带。
+  const { source } = value(await app().execute({ method: 'inspectWorkPackage', input: { path: packagePath } }));
   const imported = value(
     await app().execute({
       method: 'importWorkPackage',
-      input: { commandId: randomUUID(), path: packagePath, asCopy: true }
+      input: { commandId: randomUUID(), path: packagePath, source, mode: 'copy' }
     })
   );
   expect(imported.work.id).not.toBe(work.id);
@@ -256,10 +257,11 @@ it('导入 v0.2.0（格式 3、第 2 版库）旧作品包时自动升至第 3 �
     legacyDb.close();
   }
 
+  const { source } = value(await app().execute({ method: 'inspectWorkPackage', input: { path: packagePath } }));
   const imported = value(
     await app().execute({
       method: 'importWorkPackage',
-      input: { commandId: randomUUID(), path: packagePath, asCopy: true }
+      input: { commandId: randomUUID(), path: packagePath, source, mode: 'copy' }
     })
   );
   const sourcePath = await writeSource('after-upgrade.png', 'upgraded-img');
