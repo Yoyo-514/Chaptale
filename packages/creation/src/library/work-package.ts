@@ -101,7 +101,7 @@ export class WorkPackageService {
     return this.repository.listWorkSnapshots();
   }
 
-  /** 换回导入前快照与当时的作品信息；换下的目录交给平台移入系统回收站。 */
+  /** 换回导入前的内容和作品信息，按本次恢复时间计入备份；换下的目录交给平台移入系统回收站。 */
   restore(input: WorkCommandInput): WorkReplacement {
     let replaced: { replaced: string; undo: () => void } | undefined;
     try {
@@ -112,11 +112,11 @@ export class WorkPackageService {
         { kind: 'library' },
         () => {
           if (!this.repository.library.hasWork(input.workId)) throw new Error('作品不存在');
-          const snapshot = this.repository.readWorkSnapshot(input.workId);
+          const restored = { ...this.repository.readWorkSnapshot(input.workId), updatedAt: Date.now() };
           this.replaceContent(input.workId);
-          this.repository.library.updateWork(snapshot);
+          this.repository.library.updateWork(restored);
           replaced = this.repository.restoreWorkSnapshot(input.workId);
-          return snapshot;
+          return restored;
         }
       );
       return { work, files: replaced ? [replaced.replaced] : [] };

@@ -181,6 +181,55 @@ it('首次为库里各部作品生成包，未改动时跳过；删掉一篇文�
   expect(failures).toEqual([]);
 });
 
+it('恢复导入前的快照后，立即备份包含找回的章节；重试恢复和无改动的下一轮不重复备份', async () => {
+  const { work } = workWithChapter();
+  const workId = work.id;
+  const path = join(root, '只有第一章.chaptale');
+  value(await app.execute({ method: 'exportWorkPackage', input: { workId, path } }));
+  const second = value(
+    app.executeAuthor({
+      method: 'createEntry',
+      input: {
+        commandId: randomUUID(),
+        workId,
+        parentId: null,
+        section: 'manuscript',
+        kind: 'document',
+        title: '第二章',
+        format: 'txt',
+        content: '雨停后，渡船靠岸。'
+      }
+    })
+  );
+  value(await app.execute({ method: 'importWorkPackage', input: { commandId: randomUUID(), path, asCopy: false } }));
+  expect(value(app.executeAuthor({ method: 'listEntries', input: { workId } }))).toMatchObject([{ title: '第一章' }]);
+  expect(await scheduled.runOnce({ upload: false })).toEqual({ saved: 1, failures: [] });
+  const before = await names();
+
+  const input = { workId, commandId: randomUUID() };
+  const restored = value(await app.execute({ method: 'restoreWorkSnapshot', input }));
+  expect(await scheduled.runOnce({ manual: true, upload: false })).toEqual({ saved: 1, failures: [] });
+  const added = (await names()).filter(name => !before.includes(name));
+  expect(added).toHaveLength(1);
+  expect(value(await app.execute({ method: 'restoreWorkSnapshot', input })).work).toEqual(restored.work);
+  expect(await scheduled.runOnce({ upload: false })).toEqual({ saved: 0, failures: [] });
+
+  const copy = value(
+    await app.execute({
+      method: 'importWorkPackage',
+      input: { commandId: randomUUID(), path: join(backupDir, added[0]!), asCopy: true }
+    })
+  );
+  expect(value(app.executeAuthor({ method: 'listEntries', input: { workId: copy.work.id } }))).toMatchObject([
+    { title: '第一章' },
+    { title: '第二章' }
+  ]);
+  const document = value(
+    app.executeAuthor({ method: 'readDocument', input: { workId: copy.work.id, documentId: second.id } })
+  );
+  expect(document.content).toBe('雨停后，渡船靠岸。');
+});
+
 it('缺库和损坏作品逐部报告、暂停轮换，健康作品照常备份和上传，找回后清除对应故障', async () => {
   const missing = workWithChapter('缺库').work;
   const broken = workWithChapter('损坏').work;
