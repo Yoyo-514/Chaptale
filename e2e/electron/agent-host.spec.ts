@@ -72,6 +72,43 @@ test.afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
+async function createChapter() {
+  await page
+    .getByRole('complementary', { name: '作品导航' })
+    .getByRole('button', { name: '作品操作', exact: true })
+    .click();
+  await page.getByRole('menuitem', { name: '新建文稿', exact: true }).click();
+  await page.getByRole('textbox', { name: '文档标题', exact: true }).fill('第三回');
+  await page.getByRole('button', { name: '创建文档', exact: true }).click();
+  const body = page.getByRole('textbox', { name: '文档正文', exact: true });
+  await body.click();
+  return body;
+}
+
+test('从正文送审只准备专业编辑草稿，章节引用可独立移除', async () => {
+  await createWork();
+  const body = await createChapter();
+  await page.keyboard.insertText('作者尚未保存。');
+  await body.press('Shift+F10');
+  await page.getByRole('menuitem', { name: '新建审稿会话', exact: true }).click();
+  const draft = page.getByLabel('消息', { exact: true });
+  await expect(draft).toHaveValue(/独立审读/);
+  await expect(page.getByLabel('修改模式', { exact: true })).toContainText('讨论');
+  const reference = page.getByRole('group', { name: '引用条目 第三回', exact: true });
+  await expect(reference).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '保存未保存的修改？', exact: true })).toHaveCount(0);
+  expect(
+    await page.evaluate(async () => (await window.chaptaleDesktop.agentHost.request('state', undefined)).sessions)
+  ).toEqual([]);
+  await reference.getByRole('button', { name: '移除引用 第三回' }).click();
+  await expect(reference).toHaveCount(0);
+  await expect(draft).toHaveValue(/独立审读/);
+
+  // 作者最后主动保存，测试窗口退出时才不会停在未保存确认。
+  await body.press('Control+s');
+  await expect(page.getByRole('tab', { name: '第三回', exact: true })).toBeVisible();
+});
+
 test('未保存修改先提示保存再发送，附带当前标签与选区并在重开后保留标记', async () => {
   const requests: string[] = [];
   let markStarted!: () => void;
@@ -94,15 +131,7 @@ test('未保存修改先提示保存再发送，附带当前标签与选区并�
   try {
     await createWork();
     await openSessions();
-    await page
-      .getByRole('complementary', { name: '作品导航' })
-      .getByRole('button', { name: '作品操作', exact: true })
-      .click();
-    await page.getByRole('menuitem', { name: '新建文稿', exact: true }).click();
-    await page.getByRole('textbox', { name: '文档标题', exact: true }).fill('第三回');
-    await page.getByRole('button', { name: '创建文档', exact: true }).click();
-    const body = page.getByRole('textbox', { name: '文档正文', exact: true });
-    await body.click();
+    const body = await createChapter();
     await page.keyboard.insertText('这句需要润色\n未选中的完整稿件内容');
     await body.press('Control+Home');
     await body.press('Shift+End');

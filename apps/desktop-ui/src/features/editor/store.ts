@@ -34,6 +34,8 @@ import { entryStatsFallback } from './word-count';
 interface EditorChat {
   extractChapter(chapter: { id: string; title: string }): Promise<void>;
   quoteToChat(context: EditorContext): void;
+  currentReviewId?: string;
+  prepareReview(entryId: string, appendTo?: string): Promise<void>;
 }
 
 /** 编辑器的标签与分栏；保存与恢复见 saving.ts，离开前的确认见 closing.ts。 */
@@ -243,6 +245,17 @@ export const useEditorStore = defineStore('editor', () => {
     if (find(chapter.id) && !(await closeFlow.confirmClose([chapter.id], false))) return;
     await chat!.extractChapter(chapter);
   }
+  const reviewActions = computed(() => [
+    { id: 'newReview', label: '新建审稿会话' },
+    ...(chat?.currentReviewId ? [{ id: 'appendReview', label: '追加到当前审稿会话' }] : [])
+  ]);
+
+  function reviewChapter(entryId: string, action: 'newReview' | 'appendReview') {
+    const appendTo = action === 'appendReview' ? chat!.currentReviewId : undefined;
+    if (action === 'appendReview' && !appendTo) return;
+    return chat!.prepareReview(entryId, appendTo);
+  }
+
   function quoteToChat(context: EditorContext) {
     chat!.quoteToChat(JSON.parse(JSON.stringify(context)) as EditorContext);
   }
@@ -370,6 +383,8 @@ export const useEditorStore = defineStore('editor', () => {
     focusGroup,
     setChat,
     extractChapter,
+    reviewActions,
+    reviewChapter,
     quoteToChat,
     getBuffer: (id: string) => buffers.get(id),
     registerMountedState,

@@ -1,5 +1,5 @@
 import type { SessionGeneratedImage } from './images.ts';
-import type { AgentInstructions, EditMode } from './instructions.ts';
+import type { AgentInstructions, EditMode, InstructionPreset } from './instructions.ts';
 import type { ModelRef } from './models.ts';
 import type { SkillInvocationView } from './skills.ts';
 
@@ -198,6 +198,7 @@ export interface SessionView {
   compacting: boolean;
   /** 只读历史缺少记录时为空列表。 */
   instructions: AgentInstructions;
+  preset?: InstructionPreset;
   mode?: EditMode;
   /** 本会话的 Agent 生图开关覆写；null 或未设置时沿用全局设置。 */
   imageGenerationEnabled?: boolean | null;

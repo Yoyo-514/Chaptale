@@ -46,7 +46,7 @@ import {
   unsentMessages
 } from './session/outgoing';
 import { useComposerQuotes } from './session/quotes';
-import { toPlainEntryReferences, useComposerReferences } from './session/references';
+import { entryReference, toPlainEntryReferences, useComposerReferences } from './session/references';
 import { formatSkillPrompt } from './skills';
 import { useVectorIndexStore } from './vector-index';
 
@@ -113,7 +113,12 @@ export const useAgentStore = defineStore('agent', () => {
   }
   const active = computed(() => state.value?.sessions.find(session => session.id === activeId.value));
   const activeOutgoing = computed(() => (active.value ? unsent(active.value.id) : []));
-  const draftKey = computed(() => activeId.value ?? `new:${scope.value ?? ''}`);
+  const draftKind = ref<'new' | 'review'>('new');
+  const draftKey = computed(() => activeId.value ?? `${draftKind.value}:${scope.value ?? ''}`);
+  const currentReviewId = computed(() => {
+    const session = active.value;
+    if (session?.preset === 'editor' && session.workId === creation.workId && !session.readonly) return session.id;
+  });
   const quotes = useComposerQuotes(draftKey);
   const references = useComposerReferences(draftKey);
   const attachments = useComposerAttachments(draftKey);
@@ -175,6 +180,7 @@ export const useAgentStore = defineStore('agent', () => {
     const version = ++viewVersion;
     scope.value = workId;
     activeId.value = undefined;
+    draftKind.value = 'new';
     selectInstructions();
     if (!connected.value) return;
     await perform(async () => {
@@ -296,14 +302,42 @@ export const useAgentStore = defineStore('agent', () => {
     return perform(() => remember(workId, session.sessionId));
   }
 
-  async function newDraft(independent = false) {
+  function newDraft(independent = false) {
+    return startDraft(independent ? null : creation.workId);
+  }
+
+  function startDraft(workId: string | null, chapter?: ChatEntryReference) {
     ++viewVersion;
-    const workId = independent ? null : creation.workId;
     choose(workId);
     scope.value = workId;
     activeId.value = undefined;
-    selectInstructions();
+    // 同一作品的送审草稿与普通新对话分别保存文本、选区、引用和附件。
+    draftKind.value = chapter ? 'review' : 'new';
+    selectInstructions(chapter ? { preset: 'editor' } : undefined);
+    if (chapter) addReviewChapter(chapter);
     return perform(() => remember(workId, null));
+  }
+
+  function addReviewChapter(chapter: ChatEntryReference) {
+    references.add(chapter);
+    if (!draft.value.trim())
+      draft.value = '请独立审读引用的章节，指出最影响阅读体验的问题，结合原文说明原因和修改建议。';
+  }
+
+  async function prepareReview(entryId: string, appendTo?: string) {
+    const workId = creation.workId!;
+    const chapter = entryReference(
+      workId,
+      creation.entries.find(entry => entry.id === entryId)!
+    );
+    useWorkbenchStore().showAgent();
+    await connect();
+    if (!connected.value || creation.workId !== workId) return;
+    if (appendTo) {
+      if (appendTo === currentReviewId.value) addReviewChapter(chapter);
+    } else {
+      await startDraft(workId, chapter);
+    }
   }
 
   async function create(): Promise<string | undefined> {
@@ -722,6 +756,8 @@ export const useAgentStore = defineStore('agent', () => {
     editMessage,
     switchBranch,
     extractChapter,
+    currentReviewId,
+    prepareReview,
     deleteSessions,
     activeOutgoing,
     retryOutgoing,

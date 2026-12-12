@@ -49,6 +49,7 @@ const menu = computed<AppContextMenuItem[]>(() => [
   { id: 'paste', label: '粘贴', shortcut: 'Ctrl+V' },
   { id: 'selectAll', label: '全选', shortcut: 'Ctrl+A' },
   { id: 'quoteToChat', label: '引用到对话', disabled: !quoteText.value, separatorBefore: true },
+  ...(props.tab.document?.section === 'manuscript' ? editor.reviewActions : []),
   { id: 'find', label: '查找', shortcut: 'Ctrl+F', separatorBefore: true },
   { id: 'replace', label: '替换', shortcut: 'Ctrl+H' },
   { id: 'illustration', label: '插入插图…', separatorBefore: true }
@@ -70,6 +71,7 @@ function prepareMenu(event: MouseEvent) {
   editingTarget = captureEditingTarget();
 }
 async function selectAction(id: string) {
+  if (id === 'newReview' || id === 'appendReview') return editor.reviewChapter(props.tab.id, id);
   await nextTick();
   if (id === 'quoteToChat') {
     if (!quoteText.value) return;

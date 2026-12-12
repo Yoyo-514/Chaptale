@@ -94,7 +94,7 @@ const menu = computed<AppContextMenuItem[]>(() => [
             ]
           : []),
         ...(target.value.kind === 'document' && target.value.section === 'manuscript'
-          ? [{ id: 'extract', label: '从本章提取' }]
+          ? [{ id: 'extract', label: '从本章提取' }, ...editor.reviewActions]
           : []),
         { id: 'rename', label: '重命名', separatorBefore: true },
         { id: 'move', label: '移动到…' },
@@ -185,6 +185,10 @@ async function selectAction(id: string) {
   }
   if (id === 'export') {
     creation.exportOpen = true;
+    return;
+  }
+  if (id === 'newReview' || id === 'appendReview') {
+    await editor.reviewChapter(target.value!.id, id);
     return;
   }
   if (id === 'extract') {

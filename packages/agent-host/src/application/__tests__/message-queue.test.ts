@@ -1,7 +1,7 @@
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { expect, it } from 'vitest';
 
-import { type EditorContext } from '../../protocol/index.ts';
+import type { ChatEntryReference, EditorContext } from '../../protocol/index.ts';
 import {
   setupHost,
   app,
@@ -18,6 +18,22 @@ import {
 } from './host-fixture.ts';
 
 setupHost();
+
+it('审稿消息使用普通作品引用，重开后保留专业编辑身份和章节定位', async () => {
+  const id = await create({ preset: 'editor' }, capture);
+  const references: ChatEntryReference[] = [
+    { workId: 'work', entryId: 'chapter', title: '第三回', section: 'manuscript', kind: 'document' }
+  ];
+  const done = settled();
+  await app.execute({ method: 'prompt', input: { id, text: '请看节奏', references } });
+  await done;
+  expect(JSON.stringify(captured)).toContain('文稿《第三回》（entryId: chapter');
+  const file = view(id).file;
+  await app.execute({ method: 'close', input: { id } });
+  const restored = view(await open({ file }));
+  expect(restored.preset).toBe('editor');
+  expect(restored.messages.find(message => message.role === 'user')).toMatchObject({ text: '请看节奏', references });
+});
 
 it('每条作者消息附带当前打开标签定位与选区原文，重开后保持关联', async () => {
   const id = await create(undefined, capture);

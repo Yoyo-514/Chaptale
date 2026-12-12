@@ -83,7 +83,7 @@ function tabMenu(id: string) {
   return [
     ...(!props.isSplit || props.groupIndex === 0 ? [{ id: 'splitRight', label: '向右拆分' }] : []),
     { id: 'history', label: '查看历史', separatorBefore: !props.isSplit || props.groupIndex === 0 },
-    ...(chapter ? [{ id: 'extract', label: '从本章提取' }] : []),
+    ...(chapter ? [{ id: 'extract', label: '从本章提取' }, ...editor.reviewActions] : []),
     ...(check.countOf(id) ? [{ id: 'check', label: '核对本章记录' }] : []),
     { id: 'close', label: '关闭', separatorBefore: true }
   ];
@@ -94,6 +94,7 @@ function tabAction(id: string, action: string) {
   if (action === 'splitRight') editor.splitRight(id, props.groupIndex);
   else if (action === 'history') history.open(id);
   else if (action === 'check') check.open(id);
+  else if (action === 'newReview' || action === 'appendReview') void editor.reviewChapter(id, action);
   else if (action === 'extract') void editor.extractChapter(editor.tabs.find(tab => tab.id === id)!);
   else void editor.closeTab(id, props.groupIndex);
 }

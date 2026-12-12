@@ -41,7 +41,7 @@ let pinia: Pinia;
 let creation: ReturnType<typeof useCreationStore>;
 let agent: ReturnType<typeof useAgentStore>;
 let works: Work[];
-let started: Promise<void>;
+let started: Promise<string>;
 let finish: (() => void) | undefined;
 let delay: { method: string; wait: Promise<void> } | undefined;
 let rejectPrompt: boolean;
@@ -60,6 +60,7 @@ async function front() {
   await creation.openWork(works[0]!.id);
   agent = useAgentStore();
   agent.setEditorContextSource(useEditorContext());
+  useEditorStore().setChat(agent);
   agent.selectedModel = model;
 }
 beforeEach(async () => {
@@ -71,8 +72,8 @@ beforeEach(async () => {
     allowModelNetwork: false,
     refreshOnCreate: false
   });
-  let entered!: () => void;
-  started = new Promise<void>(resolve => {
+  let entered!: (messages: string) => void;
+  started = new Promise<string>(resolve => {
     entered = resolve;
   });
   finish = undefined;
@@ -92,7 +93,7 @@ beforeEach(async () => {
       maxTokens: 512,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
     })),
-    streamSimple: (target, _context, streamOptions) => {
+    streamSimple: (target, context, streamOptions) => {
       // 保持真实 SDK 请求运行，结束时只报告测试错误；全程不联网、不生成模型回复。
       const stream = createAssistantMessageEventStream();
       finish = () =>
@@ -119,7 +120,7 @@ beforeEach(async () => {
           }
         });
       streamOptions?.signal?.addEventListener('abort', finish, { once: true });
-      entered();
+      entered(JSON.stringify(context.messages));
       return stream;
     }
   });
@@ -345,6 +346,169 @@ it('同名作品各自归属并使用各自的文件目录，新建独立会话�
   await creation.openWork(works[1]!.id);
   await flushPromises();
   expect(agent.active?.sessionId).toBe(b);
+});
+
+function reviewChapter(title = '渡口') {
+  return value(
+    author.executeAuthor({
+      method: 'createEntry',
+      input: {
+        commandId: crypto.randomUUID(),
+        workId: works[0]!.id,
+        parentId: null,
+        section: 'manuscript',
+        kind: 'document',
+        title,
+        format: 'txt',
+        content: '船已开。\r\n天黑了。'
+      }
+    })
+  );
+}
+
+it('目录送审只挂上章节引用，作者首次选择编辑模型前不创建会话', async () => {
+  await agent.connect();
+  const chapter = reviewChapter();
+  await flushPromises();
+  const editor = useEditorStore();
+  await editor.reviewChapter(chapter.id, 'newReview');
+  expect(agent.error).toBe('');
+  expect(editor.tabs).toHaveLength(0);
+  expect(agent.draftReferences).toEqual([
+    { workId: works[0]!.id, entryId: chapter.id, title: '渡口', section: 'manuscript', kind: 'document' }
+  ]);
+  expect(agent.quotedSelection).toBeUndefined();
+  expect(agent.selectedModel).toBeUndefined();
+  expect(host.snapshot().sessions).toEqual([]);
+});
+
+it('送审在发送时确认保存，取消保留审稿要求和引用，确认后按最新正文保存并只发送定位', async () => {
+  await agent.connect();
+  const workId = works[0]!.id;
+  const editorModel = { provider: model.provider, id: 'editor' };
+  await host.execute({
+    method: 'create',
+    input: { model: editorModel, workId, instructions: { preset: 'editor' } }
+  });
+  await agent.newDraft();
+  agent.draft = '原来的创作草稿';
+  const chapter = reviewChapter();
+  await flushPromises();
+  const editor = useEditorStore();
+  await editor.openDocument(chapter.id);
+  const buffer = editor.getBuffer(chapter.id)!;
+  buffer.replaceContent('船还没开。');
+  editor.updateBuffer(chapter.id, buffer);
+  await editor.reviewChapter(chapter.id, 'newReview');
+  expect(editor.unsavedPrompt).toBeNull();
+  expect(editor.activeTab!.dirty).toBe(true);
+  expect(agent.error).toBe('');
+  expect(agent.active).toBeUndefined();
+  expect(agent.selectedModel).toEqual(editorModel);
+  expect(agent.composeMode).toBe('discuss');
+  expect(agent.draft).toContain('审读');
+  expect(useWorkbenchStore().agentView).toBe('chat');
+  const reference = { workId, entryId: chapter.id, title: chapter.title, section: 'manuscript', kind: 'document' };
+  expect(agent.draftReferences).toEqual([reference]);
+  agent.draft = '重点看结尾';
+  const cancelled = agent.send();
+  await flushPromises();
+  expect(editor.unsavedPrompt).toEqual({ titles: ['渡口'], discard: false });
+  editor.resolveUnsaved('cancel');
+  await cancelled;
+  expect(host.snapshot().sessions).toHaveLength(1);
+  expect(agent.draft).toBe('重点看结尾');
+  expect(agent.draftReferences).toEqual([reference]);
+  expect(editor.activeTab!.dirty).toBe(true);
+
+  buffer.replaceContent('点击后继续写。');
+  editor.updateBuffer(chapter.id, buffer);
+  const other = reviewChapter('下游');
+  await flushPromises();
+  await editor.openDocument(other.id);
+  const sending = agent.send();
+  await flushPromises();
+  editor.resolveUnsaved('save');
+  await sending;
+  expect(agent.error).toBe('');
+  expect(agent.active).toMatchObject({ preset: 'editor', mode: 'discuss', model: editorModel, workId });
+  const request = await started;
+  expect(request).toContain('文稿《渡口》');
+  expect(request).not.toMatch(/船还没开|点击后继续写|船已开/);
+  const sent = agent.active!.messages.find(message => message.role === 'user')!;
+  expect(sent).toMatchObject({ text: '重点看结尾', references: [reference], editorContext: { entryId: other.id } });
+  expect(buffer.dirty).toBe(false);
+  expect(
+    value(author.executeAuthor({ method: 'readDocument', input: { workId, documentId: chapter.id } })).content
+  ).toBe('点击后继续写。');
+  await agent.newDraft();
+  expect(agent.draft).toBe('原来的创作草稿');
+  expect(agent.draftReferences).toEqual([]);
+});
+
+it('正式修订冲突时中止送审，保留未保存的正文、审稿草稿和引用', async () => {
+  await agent.connect();
+  const workId = works[0]!.id;
+  const chapter = reviewChapter();
+  await flushPromises();
+  const editor = useEditorStore();
+  await editor.openDocument(chapter.id);
+  const buffer = editor.getBuffer(chapter.id)!;
+  buffer.replaceContent('作者未保存的修改');
+  editor.updateBuffer(chapter.id, buffer);
+  await editor.reviewChapter(chapter.id, 'newReview');
+  agent.selectedModel = model;
+  agent.draft = '请审读结尾';
+  value(
+    author.executeAuthor({
+      method: 'saveDocument',
+      input: {
+        commandId: crypto.randomUUID(),
+        workId,
+        documentId: chapter.id,
+        expectedRevisionId: chapter.revisionId,
+        title: chapter.title,
+        format: 'txt',
+        content: '另一处保存的新修订'
+      }
+    })
+  );
+  const sending = agent.send();
+  await flushPromises();
+  expect(editor.unsavedPrompt?.titles).toEqual(['渡口']);
+  editor.resolveUnsaved('save');
+  await sending;
+  expect(editor.activeTab!.conflict?.content).toBe('另一处保存的新修订');
+  expect(buffer.content).toBe('作者未保存的修改');
+  expect(agent.draft).toBe('请审读结尾');
+  expect(agent.draftReferences.map(item => item.entryId)).toEqual([chapter.id]);
+  expect(host.snapshot().sessions).toEqual([]);
+});
+
+it('仅当前作品的专业编辑会话提供追加，沿用已有草稿并按条目去重', async () => {
+  await agent.connect();
+  const editor = useEditorStore();
+  const chapter = reviewChapter();
+  await flushPromises();
+  await agent.create();
+  expect(editor.reviewActions.map(item => item.label)).toEqual(['新建审稿会话']);
+  await agent.newDraft();
+  agent.selectInstructions({ preset: 'editor' });
+  agent.selectedModel = model;
+  const id = await agent.create();
+  expect(agent.error).toBe('');
+  expect(editor.reviewActions.map(item => item.label)).toContain('追加到当前审稿会话');
+  agent.draft = '只看这章的对白';
+  await editor.reviewChapter(chapter.id, 'appendReview');
+  await editor.reviewChapter(chapter.id, 'appendReview');
+  expect(agent.activeId).toBe(id);
+  expect(agent.draft).toBe('只看这章的对白');
+  expect(agent.draftReferences.map(item => item.entryId)).toEqual([chapter.id]);
+  expect(agent.quotedSelection).toBeUndefined();
+  expect(agent.active!.messages.filter(item => item.role === 'user')).toEqual([]);
+  await creation.openWork(works[1]!.id);
+  await flushPromises();
+  expect(editor.reviewActions.map(item => item.label)).toEqual(['新建审稿会话']);
 });
 
 it('本章提取新建作品审阅会话，携带资料规则并保留作者已有指令', async () => {

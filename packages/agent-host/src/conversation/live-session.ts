@@ -110,6 +110,7 @@ export class LiveSession {
       running: false,
       compacting: false,
       instructions: applied.entries,
+      preset: applied.preset,
       mode,
       imageGenerationEnabled: options.imageGenerationEnabled ?? null,
       messages: transcriptView(session.sessionManager, initialTargets),

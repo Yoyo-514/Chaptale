@@ -64,6 +64,17 @@ export function removeMentionToken(draft: string, match: DraftMentionMatch): { t
   return { text: `${before}${after}`, caret: before.length };
 }
 
+export function entryReference(workId: string, entry: Entry): ChatEntryReference {
+  return {
+    workId,
+    entryId: entry.id,
+    title: entry.title,
+    section: entry.section,
+    kind: entry.kind,
+    ...(entry.fileName && { fileName: entry.fileName })
+  };
+}
+
 /** 按当前作品的文稿优先、目录树深度优先顺序构建可 `@` 提及的候选列表。 */
 export function buildMentionCandidates(workId: string, entries: readonly Entry[]): MentionCandidate[] {
   const byParent = new Map<string, Entry[]>();
@@ -80,14 +91,7 @@ export function buildMentionCandidates(workId: string, entries: readonly Entry[]
     const siblings = byParent.get(`${section}:${parentId ?? ''}`) ?? [];
     for (const entry of siblings) {
       candidates.push({
-        reference: {
-          workId,
-          entryId: entry.id,
-          title: entry.title,
-          section: entry.section,
-          kind: entry.kind,
-          ...(entry.fileName && { fileName: entry.fileName })
-        },
+        reference: entryReference(workId, entry),
         parentPath: ancestors.join(' / '),
         isImage: entry.kind === 'file' && isImageFile(entry)
       });
