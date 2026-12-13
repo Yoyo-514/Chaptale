@@ -210,9 +210,7 @@ it('封面只能选资料中的图片文件条目，随属性保存', async () =
   ).toEqual({ type: '人物', aliases: [], tags: [], cover: image!.id });
 });
 
-it('导出 Markdown 时插图图片复制到同名文件夹并改为相对路径，TXT 输出插图说明', async () => {
-  const { rootDir, app, work, source, add } = await workspace();
-  const [image] = (await add([await source('城门 1.png', 'img')])).entries;
+async function exportMarkdown({ app, work, rootDir }: Awaited<ReturnType<typeof workspace>>, content: string) {
   const chapter = value(
     app().executeAuthor({
       method: 'createEntry',
@@ -224,13 +222,13 @@ it('导出 Markdown 时插图图片复制到同名文件夹并改为相对路径
         kind: 'document',
         title: '彩页',
         format: 'markdown',
-        content: ['开头。', `![城门](entry:${image!.id})`, '![失效](entry:missing)', '结尾。'].join('\n')
+        content
       }
     })
   );
   const output = join(rootDir, 'export');
   await mkdir(output);
-  const markdown = value(
+  const report = value(
     await app().execute({
       method: 'exportFiles',
       input: {
@@ -240,10 +238,48 @@ it('导出 Markdown 时插图图片复制到同名文件夹并改为相对路径
       }
     })
   );
-  expect(markdown.failure).toBeNull();
-  expect(await readFile(markdown.paths[0]!, 'utf8')).toBe(
-    ['# 彩页', '', '开头。', '![城门](<彩页/城门 1.png>)', '[插图：失效]', '结尾。'].join('\n')
+  expect(report.failure).toBeNull();
+  return { output, markdown: await readFile(report.paths[0]!, 'utf8') };
+}
+
+it('Markdown 插图按目标盘避让同名和已有编号，每个链接读回原图，同一条目只复制一次', async () => {
+  const context = await workspace();
+  const paths = await Promise.all(
+    ['Cover.png', 'cover (2).png', 'cover.png', 'cover.png'].map(async (name, i) => {
+      const directory = join(context.rootDir, `来源${i}`);
+      await mkdir(directory);
+      const path = join(directory, name);
+      await writeFile(path, Buffer.from([i + 1]));
+      return path;
+    })
   );
+  const { entries, failure } = await context.add(paths);
+  expect(failure).toBeNull();
+  const content = [0, 1, 2, 0, 3, 0].map(i => `![图](entry:${entries[i]!.id})`).join('\n');
+  const { output, markdown } = await exportMarkdown(context, content);
+  const links = Array.from(markdown.matchAll(/!\[图\]\(<([^>]+)>\)/g), match => match[1]!);
+  const files = await Promise.all(links.map(link => readFile(join(output, link))));
+  expect(files).toEqual([1, 2, 3, 1, 4, 1].map(byte => Buffer.from([byte])));
+  const folder = join(output, '彩页');
+  const folded = existsSync(join(folder, 'COVER.PNG'));
+  expect(links).toEqual([
+    '彩页/Cover.png',
+    '彩页/cover (2).png',
+    folded ? '彩页/cover (3).png' : '彩页/cover.png',
+    '彩页/Cover.png',
+    folded ? '彩页/cover (4).png' : '彩页/cover (3).png',
+    '彩页/Cover.png'
+  ]);
+  expect(await readdir(folder)).toHaveLength(4);
+});
+
+it('导出 Markdown 时插图图片复制到同名文件夹并改为相对路径，TXT 输出插图说明', async () => {
+  const context = await workspace();
+  const { app, work, source, add } = context;
+  const [image] = (await add([await source('城门 1.png', 'img')])).entries;
+  const content = ['开头。', `![城门](entry:${image!.id})`, '![失效](entry:missing)', '结尾。'].join('\n');
+  const { output, markdown } = await exportMarkdown(context, content);
+  expect(markdown).toBe(['# 彩页', '', '开头。', '![城门](<彩页/城门 1.png>)', '[插图：失效]', '结尾。'].join('\n'));
   expect(await readFile(join(output, '彩页', '城门 1.png'), 'utf8')).toBe('img');
   const book = value(
     await app().execute({

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, lstat, mkdir, open, readFile, readdir, rm, unlink } from 'node:fs/promises';
+import { constants, copyFile, lstat, mkdir, open, readFile, readdir, rm, unlink } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import { Type, type TSchema } from 'typebox';
 import { Compile } from 'typebox/compile';
@@ -258,6 +258,21 @@ function hasMarkdownImages(service: CreationService, workId: string, content: st
   return false;
 }
 
+async function copyIllustration(sourcePath: string, folder: string): Promise<string> {
+  const extension = extname(sourcePath);
+  const stem = basename(sourcePath, extension);
+  for (let suffix = 1; ; suffix += 1) {
+    const name = `${stem}${suffix === 1 ? '' : ` (${suffix})`}${extension}`;
+    try {
+      // 让目标盘判断大小写等价和重名，链接只用独占复制成功的文件名。
+      await copyFile(sourcePath, join(folder, name), constants.COPYFILE_EXCL);
+      return `${basename(folder)}/${name}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+}
+
 /**
  * 插图导出：TXT 输出 `[插图：说明]`；Markdown 把图片复制到与文件同名的文件夹并改为相对路径。
  * 图片条目已不在正常目录中时按 TXT 写法输出说明。
@@ -285,16 +300,8 @@ async function* exportLines(
     }
     let relative = copied.get(image.id);
     if (!relative) {
-      const folder = assetDirectory(path);
-      const taken = new Set(copied.values());
-      const name = basename(folder);
-      const extension = extname(image.fileName!);
-      const stem = image.fileName!.slice(0, image.fileName!.length - extension.length);
-      for (let suffix = 1; ; suffix += 1) {
-        relative = `${name}/${stem}${suffix === 1 ? '' : ` (${suffix})`}${extension}`;
-        if (!taken.has(relative)) break;
-      }
-      await copyFile(join(service.entryFileDir(workId, image.id), image.fileName!), join(folder, basename(relative)));
+      const sourcePath = join(service.entryFileDir(workId, image.id), image.fileName!);
+      relative = await copyIllustration(sourcePath, assetDirectory(path));
       copied.set(image.id, relative);
     }
     yield `![${illustration.caption}](<${relative}>)`;
