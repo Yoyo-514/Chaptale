@@ -148,7 +148,13 @@ export interface WorkFileInventory {
 export function incompletePackage(files: WorkFileInventory): boolean {
   return files.missing.length > 0 || files.damaged.length > 0;
 }
-export type WorkPackageExport = { sessions: number; inventory: WorkFileInventory };
+export type WorkPackageExport = {
+  sessions: number;
+  inventory: WorkFileInventory;
+  work: Work;
+  summary: WorkPackageSummary;
+  skipped: number;
+};
 export function hasFileChoices(inventory: WorkFileInventory) {
   return incompletePackage(inventory) || inventory.unlinked.length > 0;
 }
@@ -173,7 +179,9 @@ export interface WorkFileSelection {
 }
 
 /** 逐部返回可归档内容的最近改动时间（毫秒）或本次读取失败的原因。 */
-export type WorkBackupSource = { workId: string; modifiedAt: number } | { workId: string; error: string };
+export type WorkBackupSource =
+  | { workId: string; modifiedAt: number; version: string; skipped: number }
+  | { workId: string; error: string };
 
 /** 作者预览的作品包。版本标识来自本次读取的文件，不写入作品包。 */
 export interface WorkPackageSource {

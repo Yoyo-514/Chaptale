@@ -7,6 +7,17 @@ import { backupName, parseBackupName, type BackupDevice } from '../cloud-sync/pa
 
 export const AUTO_BACKUP_LIMIT = 10;
 
+/** 调用方按同一部作品、同一安装、从新到旧传入自动包。最近十份内的保护对象只计一次。 */
+export function protectedBackup<T extends { name: string }>(backups: readonly T[]) {
+  let unknown: T | undefined;
+  for (const item of backups) {
+    const integrity = parseBackupName(item.name)?.integrity;
+    if (!integrity) unknown ??= item;
+    else if (!integrity.missing && !integrity.damaged) return item;
+  }
+  return unknown;
+}
+
 /** 备份与作品分开存放，数据文件夹被删除或损坏时备份仍在。 */
 export async function assertBackupDirectory(directory: string, dataDirectory: string): Promise<void> {
   const [target, data] = await Promise.all([realpath(directory), realpath(dataDirectory)]);
@@ -53,13 +64,15 @@ export async function saveLocalBackup(
   directory: string,
   device: BackupDevice,
   names: Set<string>
-): Promise<LocalBackup> {
+) {
   const staging = await mkdtemp(join(directory, '.chaptale-backup-'));
   try {
     const path = join(staging, 'work.chaptale');
-    packageValue(await creation.request('exportWorkPackage', { workId, path }));
-    const { work, summary } = packageValue(await creation.request('inspectWorkPackage', { path }));
-    const base = backupName(work, new Date(), 'auto', device, summary);
+    const { work, summary, inventory } = packageValue(await creation.request('exportWorkPackage', { workId, path }));
+    const base = backupName(work, new Date(), 'auto', device, summary, {
+      missing: inventory.missing.length,
+      damaged: inventory.damaged.length
+    });
     const stem = base.slice(0, -'.chaptale'.length);
     let name = base;
     // 开启与退出可以落在同一分钟；保留较早的一份，也给补传记录一个新名字。
@@ -67,7 +80,7 @@ export async function saveLocalBackup(
     const { mtimeMs } = await stat(path);
     await rename(path, join(directory, name));
     names.add(name.toLowerCase());
-    return { name, modifiedAt: mtimeMs };
+    return { name, modifiedAt: mtimeMs, inventory, title: work.title };
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

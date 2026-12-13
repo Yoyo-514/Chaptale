@@ -31,7 +31,9 @@ async function rewriteContent(
 /** 改动包里的作品库、会话、技能或资料文件，模拟外部改过的作品包。 */
 export function editPackageContent(file: string, change: (content: Database.Database) => void): Promise<void> {
   const { work } = readWorkPackage(file);
-  return rewriteContent(file, change, content => writePackage(file, content, work));
+  return rewriteContent(file, change, async content => {
+    await writePackage(file, content, work);
+  });
 }
 
 /** 改写成 v0.2.0 导出的未压缩格式 3：内容库本身，加上只有格式和作品信息的 package_meta。 */

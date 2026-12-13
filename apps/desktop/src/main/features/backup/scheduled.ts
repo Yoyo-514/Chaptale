@@ -6,22 +6,59 @@ import type { CreationClient } from '@chaptale/creation/contracts';
 import { CLOUD_PROVIDER_LABELS } from '../../../bridge/cloud-sync';
 import type {
   ScheduledBackupFailure,
+  ScheduledBackupNotice,
   ScheduledBackupReport,
   ScheduledBackupSettings,
   ScheduledBackupState
 } from '../../../bridge/scheduled-backup';
 import type { SettingsService } from '../../core/settings/service';
 import { readOptionalTextFile, writeJsonFile } from '../../infra/filesystem/files';
-import type { BackupDevice } from '../cloud-sync/package-name';
+import { parseBackupName, type BackupDevice } from '../cloud-sync/package-name';
 import type { CloudSyncService } from '../cloud-sync/service';
 import { syncBackupAccount, type BackupReceipts } from './cloud';
-import { assertBackupDirectory, AUTO_BACKUP_LIMIT, packageValue, saveLocalBackup, scanLocalBackups } from './local';
+import {
+  assertBackupDirectory,
+  AUTO_BACKUP_LIMIT,
+  packageValue,
+  saveLocalBackup,
+  scanLocalBackups,
+  protectedBackup
+} from './local';
 
-type LocalBackupRecord = { name: string; sourceModifiedAt: number; packageModifiedAt: number };
+type LocalBackupRecord = {
+  name: string;
+  sourceModifiedAt: number;
+  packageModifiedAt: number;
+  version?: string;
+  notice?: ScheduledBackupNotice;
+  issues?: string;
+};
 type BackupProgress = {
   local?: { directory: string; at: number; works?: Record<string, LocalBackupRecord> };
   uploaded?: Record<string, BackupReceipts>;
 };
+
+function describeIncomplete(
+  created: Awaited<ReturnType<typeof saveLocalBackup>>,
+  backups: readonly { name: string }[]
+): ScheduledBackupNotice {
+  const { missing, damaged } = created.inventory;
+  const protectedItem = protectedBackup(backups);
+  const info = protectedItem && parseBackupName(protectedItem.name);
+  const protection = info?.integrity
+    ? `已保留 ${new Date(info.at).toLocaleString('zh-CN')} 的完整备份。`
+    : info
+      ? '已保留最近一份旧备份，完整性未知。'
+      : '当前还没有完整备份。';
+  const items = [
+    ...missing.map(file => (file.trashed ? '回收站 · ' : file.kind === 'attachment' ? '会话附件 · ' : '') + file.name),
+    ...damaged.map(name => '历史损坏：' + name)
+  ];
+  return {
+    title: `《${created.title}》已备份，${missing.length ? '缺少 ' + missing.length + ' 个文件' : '会话历史损坏'}`,
+    message: [protection, ...items].join('\n')
+  };
+}
 
 type ScheduledWorkBackupOptions = {
   creation: Pick<CreationClient, 'request'>;
@@ -31,6 +68,7 @@ type ScheduledWorkBackupOptions = {
   device: () => Promise<BackupDevice>;
   onChange: () => void;
   onFailure: (failure: ScheduledBackupFailure) => void;
+  onNotice: (notice: ScheduledBackupNotice) => void;
   removeFile?: (path: string) => Promise<void>;
 };
 
@@ -71,7 +109,11 @@ export class ScheduledWorkBackups {
       settings,
       lastBackupAt: progress.local?.directory === settings.directory ? progress.local.at : null,
       folderError: this.folderIssue?.directory === settings.directory ? this.folderIssue.message : null,
-      failures: [...this.failed.values()]
+      failures: [...this.failed.values()],
+      notices:
+        progress.local?.directory === settings.directory
+          ? Object.values(progress.local.works ?? {}).flatMap(item => (item.notice ? [item.notice] : []))
+          : []
     };
   }
 
@@ -142,7 +184,14 @@ export class ScheduledWorkBackups {
 
   private async backup(upload: boolean, manual: boolean, signal: AbortSignal): Promise<ScheduledBackupReport> {
     let saved = 0;
-    const report = () => ({ saved, failures: [...this.failed.values()] });
+    let skipped = 0;
+    const notices: ScheduledBackupNotice[] = [];
+    const report = () => ({
+      saved,
+      failures: [...this.failed.values()],
+      ...(notices.length && { notices }),
+      ...(skipped && { skipped })
+    });
     const { enabled, directory } = await this.options.settings.readScheduledBackup();
     if ((!enabled && !manual) || !directory) return report();
     const data = await this.options.dataDirectory();
@@ -175,6 +224,13 @@ export class ScheduledWorkBackups {
     let localFailure: string | undefined;
     let progressChanged = false;
     const workFailures = new Map<string, string>();
+    const currentWorks = new Set(sources.map(source => source.workId));
+    for (const [id, record] of Object.entries(localWorks))
+      if (record.notice && !currentWorks.has(id)) {
+        delete record.notice;
+        delete record.issues;
+        progressChanged = true;
+      }
     for (const source of sources) {
       const { workId } = source;
       // 来源不可读或导出失败时，该书的旧包不参与本轮清理、补传和云端轮换。
@@ -185,21 +241,36 @@ export class ScheduledWorkBackups {
       const { modifiedAt } = source;
       const backups = scan.byWork.get(workId) ?? [];
       const recorded = localWorks[workId];
-      // 最新包与已记进度一致时，以快照前采样的源时间判断是否漏过导出期间的新保存。
-      const coveredAt =
-        backups[0] && recorded?.name === backups[0].name && recorded.packageModifiedAt === backups[0].modifiedAt
-          ? recorded.sourceModifiedAt
-          : backups[0]?.modifiedAt;
-      if (changedDirectory || coveredAt === undefined || coveredAt < modifiedAt) {
+      if (manual) skipped += source.skipped;
+      // 以快照前采样的归档版本判断改动，避免未关联文件引发备份，也能识别保留旧时间的补回。
+      const sameBackup =
+        backups[0] && recorded?.name === backups[0].name && recorded.packageModifiedAt === backups[0].modifiedAt;
+      const changed =
+        sameBackup && recorded.version !== undefined
+          ? recorded.version !== source.version
+          : !backups[0] || (sameBackup ? recorded.sourceModifiedAt : backups[0].modifiedAt) < modifiedAt;
+      if (changedDirectory || changed) {
         try {
           const created = await saveLocalBackup(this.options.creation, workId, directory, device, scan.names);
           backups.unshift(created);
           saved++;
-          localWorks[workId] = {
+          const next: LocalBackupRecord = {
             name: created.name,
             sourceModifiedAt: modifiedAt,
-            packageModifiedAt: created.modifiedAt
+            packageModifiedAt: created.modifiedAt,
+            version: source.version
           };
+          const { missing, damaged } = created.inventory;
+          if (missing.length || damaged.length) {
+            next.issues = JSON.stringify([missing.map(file => file.key).sort(), [...damaged].sort()]);
+            next.notice = describeIncomplete(created, backups);
+            if (recorded?.issues !== next.issues) this.options.onNotice(next.notice);
+          } else if (recorded?.notice) {
+            const recovered = { title: `《${created.title}》已恢复完整备份`, message: '此前报告的文件问题已解决。' };
+            this.options.onNotice(recovered);
+            if (manual) notices.push(recovered);
+          }
+          localWorks[workId] = next;
           progress.local = { directory, at: Date.now(), works: localWorks };
           progressChanged = true;
         } catch (error) {
@@ -208,7 +279,11 @@ export class ScheduledWorkBackups {
         }
       }
       // 保留规则独立于本轮是否新增包：上次清理失败后，下轮无改动也继续补删超额旧包。
+      const notice = localWorks[workId]?.notice;
+      if (notice) notices.push(notice);
+      const protectedItem = protectedBackup(backups);
       for (const old of backups.slice(AUTO_BACKUP_LIMIT)) {
+        if (old === protectedItem) continue;
         try {
           await this.removeFile(join(directory, old.name));
         } catch (error) {
@@ -218,6 +293,7 @@ export class ScheduledWorkBackups {
       if (backups[0]) newest.set(workId, backups[0].name);
     }
     if (progressChanged) {
+      if (progress.local) progress.local.works = localWorks;
       await saveProgress();
       this.options.onChange();
     }

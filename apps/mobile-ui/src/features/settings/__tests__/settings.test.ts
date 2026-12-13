@@ -292,7 +292,16 @@ describe('settings 模块核心行为', () => {
         if (method === 'inspectWorkFiles') return { ok: true, value: { missing: [], unlinked: [], damaged: [] } };
         if (method === 'exportWorkPackage') {
           expect(input).toMatchObject({ workId: 'work-1' });
-          return { ok: true, value: { sessions: 3, inventory: { missing: [], unlinked: [], damaged: [] } } };
+          return {
+            ok: true,
+            value: {
+              sessions: 3,
+              work,
+              summary: { manuscripts: 1, resources: 0, images: 0 },
+              skipped: 0,
+              inventory: { missing: [], unlinked: [], damaged: [] }
+            }
+          };
         }
         throw new Error(`unexpected creation ${method}`);
       }

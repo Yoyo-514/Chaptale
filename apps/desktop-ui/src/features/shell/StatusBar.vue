@@ -42,7 +42,8 @@ const uploadItems = computed(() => {
 const backupHint = computed(() => {
   const state = backup.state;
   if (!state) return '备份';
-  if (state.failures.length) return state.failures.map(({ title, message }) => `${title}：${message}`).join('；');
+  const issues = [...state.failures, ...state.notices];
+  if (issues.length) return issues.map(({ title, message }) => `${title}：${message}`).join('；');
   const last = state.lastBackupAt ? `上次备份 ${formatWhen(state.lastBackupAt)}` : '还没有备份';
   return state.settings.enabled ? last : `${last}（定时备份已关闭）`;
 });
@@ -64,7 +65,11 @@ const status = computed(() => (editor.activeTab?.saving ? '正在保存…' : ed
     <AppDropdownMenu content-size="sm">
       <template #trigger>
         <AppTooltip :text="backupHint" side="top">
-          <AppButton size="xs" variant="ghost" :class="{ 'has-failure': backup.state?.failures.length }">
+          <AppButton
+            size="xs"
+            variant="ghost"
+            :class="{ 'has-failure': backup.state?.failures.length || backup.state?.notices.length }"
+          >
             <span class="i-mingcute-cloud-line backup-icon" aria-hidden="true" />
             备份
           </AppButton>

@@ -96,7 +96,10 @@ it('定时备份的改动时间跟踪作品资源目录里的删除，排除检�
   const [attachmentDir] = readdirSync(resources);
   await rm(join(resources, attachmentDir!), { recursive: true });
   await utimes(resources, changedAt, changedAt);
-  expect(await readSources()).toEqual({ ok: true, value: [{ workId: work.id, modifiedAt: changedAt.getTime() }] });
+  expect(await readSources()).toMatchObject({
+    ok: true,
+    value: [{ workId: work.id, modifiedAt: changedAt.getTime(), skipped: 0 }]
+  });
 });
 
 async function exportPackage(app: CreationApplication, workId: string) {
@@ -252,7 +255,12 @@ it('导出在后台压缩：期间作者继续改稿照常保存，包里是开�
   await new Promise(resolve => setImmediate(resolve));
   expect(done).toBe(false);
   save('雨停了。');
-  expect(ok(await exported)).toEqual({ sessions: 0, inventory: { missing: [], damaged: [], unlinked: [] } });
+  expect(ok(await exported)).toMatchObject({
+    sessions: 0,
+    inventory: { missing: [], damaged: [], unlinked: [] },
+    skipped: 0,
+    work: { id: work.id }
+  });
 
   const target = await open(await temp());
   ok(await importPackage(target, path));

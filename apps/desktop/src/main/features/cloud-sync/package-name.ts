@@ -18,7 +18,8 @@ export function backupName(
   at: Date,
   kind: CloudBackupInfo['kind'],
   device: BackupDevice,
-  { manuscripts, resources, images }: WorkPackageSummary
+  { manuscripts, resources, images }: WorkPackageSummary,
+  integrity?: CloudBackupInfo['integrity']
 ): string {
   const time = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}_${two(at.getHours())}${two(at.getMinutes())}`;
   return [
@@ -28,12 +29,12 @@ export function backupName(
     device.name.replace(unsafe, '_'),
     device.installId.slice(0, 8),
     work.id,
-    `m${manuscripts}-r${resources}-i${images}.chaptale`
+    `m${manuscripts}-r${resources}-i${images}${integrity ? `-f${integrity.missing}-h${integrity.damaged}` : ''}.chaptale`
   ].join('_');
 }
 
 const pattern =
-  /^(.*)_(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})_(manual|auto)_(.+)_([0-9a-f]{8})_([0-9a-f-]{36})_m(\d+)-r(\d+)-i(\d+)(?: \(\d+\)| \d+)?\.chaptale$/;
+  /^(.*)_(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})_(manual|auto)_(.+)_([0-9a-f]{8})_([0-9a-f-]{36})_m(\d+)-r(\d+)-i(\d+)(?:-f(\d+)-h(\d+))?(?: \(\d+\)| \d+)?\.chaptale$/;
 
 /** 读回备份名；重名编号不影响识别。 */
 export function parseBackupName(name: string): (CloudBackupInfo & { installIdPrefix: string }) | null {
@@ -53,7 +54,9 @@ export function parseBackupName(name: string): (CloudBackupInfo & { installIdPre
     workId,
     manuscripts,
     resources,
-    images
+    images,
+    missing,
+    damaged
   ] = match;
   return {
     workId: workId!,
@@ -62,6 +65,7 @@ export function parseBackupName(name: string): (CloudBackupInfo & { installIdPre
     at: new Date(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute)).toISOString(),
     kind: kind as CloudBackupInfo['kind'],
     device: device!,
-    summary: { manuscripts: Number(manuscripts), resources: Number(resources), images: Number(images) }
+    summary: { manuscripts: Number(manuscripts), resources: Number(resources), images: Number(images) },
+    ...(missing !== undefined && { integrity: { missing: Number(missing), damaged: Number(damaged) } })
   };
 }

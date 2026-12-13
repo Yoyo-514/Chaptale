@@ -28,6 +28,7 @@ function backupState(patch: Partial<ScheduledBackupState> = {}): ScheduledBackup
     lastBackupAt: null,
     folderError: null,
     failures: [],
+    notices: [],
     ...patch
   };
 }

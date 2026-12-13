@@ -64,7 +64,7 @@ function sessionFiles({ name, data }: SessionRow) {
 }
 
 /** 快照与旧包使用同一套关联规则。文件键只用于比对，绝不拿清单传入的路径读取磁盘。 */
-export class PackageInventory {
+class PackageInventory {
   private readonly expected = new Map<string, WorkPackageFile>();
   private readonly damagedSessions = new Set<string>();
   private readonly damaged: string[] = [];
@@ -82,8 +82,7 @@ export class PackageInventory {
     }
   }
 
-  session(row: SessionRow) {
-    const session = sessionFiles(row);
+  session(session: ReturnType<typeof sessionFiles>) {
     if (session.damaged) {
       this.damaged.push(session.name);
       if (session.id) this.damagedSessions.add(session.id);
@@ -139,23 +138,43 @@ function* walk(root: string, parts: string[] = []): Generator<DiskFile> {
   }
 }
 
+/** 轮询时仅复用未改动 JSONL 的引用清单。每轮替换索引，已删除的历史随之释放。 */
+export type HistoryIndex = Map<string, { stamp: string; session: ReturnType<typeof sessionFiles> }>;
+
 /** 读取历史时立即交给归档方，避免同时持有全部 JSONL 和图片。 */
 export function scanFiles(
   rootDir: string,
   workId: string,
   database: Database.Database,
-  archive?: (row: SessionRow) => void
+  archive?: (row: SessionRow) => void,
+  poll?: { previous: HistoryIndex; next: HistoryIndex; stamps: string[] }
 ) {
   const { histories, files } = packageDirectories(rootDir, workId);
   const inventory = new PackageInventory(database);
+  let historyTime = 0;
   const actual = new Map<string, DiskFile>();
   for (const dir of histories) {
     if (!statSync(dir, { throwIfNoEntry: false })) continue;
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-      const row = { name: entry.name, data: readFileSync(path.join(dir, entry.name)) };
-      inventory.session(row);
-      archive?.(row);
+      const file = path.join(dir, entry.name);
+      if (poll) {
+        const stat = statSync(file);
+        const stamp = entry.name + ':' + stat.size + ':' + stat.mtimeMs + ':' + stat.ctimeMs;
+        poll.stamps.push(stamp);
+        historyTime = Math.max(historyTime, stat.mtimeMs);
+        const known = poll.previous.get(file);
+        const record =
+          known?.stamp === stamp
+            ? known
+            : { stamp, session: sessionFiles({ name: entry.name, data: readFileSync(file) }) };
+        inventory.session(record.session);
+        poll.next.set(file, record);
+      } else {
+        const row = { name: entry.name, data: readFileSync(file) };
+        inventory.session(sessionFiles(row));
+        archive?.(row);
+      }
     }
     for (const item of walk(path.join(dir, 'attachments'))) {
       const [sessionId, attachmentId, ...rest] = item.parts;
@@ -170,14 +189,14 @@ export function scanFiles(
     if (inventory.match(item.file)) registered.add(item.file.key);
     else item.file.size = statSync(item.path).size;
   }
-  return { inventory: inventory.result(), actual, registered };
+  return { inventory: inventory.result(), actual, registered, historyTime };
 }
 
 /** 格式 3–5 的历史作品包可能没有清单，按包里的快照与附件表核对，避免读取大 BLOB。 */
 export function packagedFiles(db: Database.Database): WorkFileInventory {
   const files = new PackageInventory(db);
   for (const row of db.prepare('SELECT name,data FROM package_sessions').iterate() as Iterable<SessionRow>)
-    files.session(row);
+    files.session(sessionFiles(row));
   for (const row of db
     .prepare('SELECT entryId,fileName,length(data) AS size FROM package_files')
     .iterate() as Iterable<{ entryId: string; fileName: string; size: number }>) {

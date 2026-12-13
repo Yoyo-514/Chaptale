@@ -28,7 +28,7 @@ import {
   workDir,
   workSchema
 } from './work/database.ts';
-import { exportWorkPackage, workPackageModifiedAt, inspectWorkFiles } from './work/package/export.ts';
+import { exportWorkPackage, workBackupSource, inspectWorkFiles } from './work/package/export.ts';
 import { readWorkPackage } from './work/package/format.ts';
 import {
   inspectWorkPackage,
@@ -40,6 +40,7 @@ import {
   stageWorkPackage,
   workSnapshotDirs
 } from './work/package/import.ts';
+import type { HistoryIndex } from './work/package/inventory.ts';
 import { scanFiles } from './work/package/inventory.ts';
 import { SqliteWorkRepository } from './work/repository.ts';
 
@@ -54,6 +55,7 @@ class SqliteCreationRepository implements CreationRepository {
   private readonly rootDir: string;
   private readonly libraryDatabase: Database.Database;
   private current?: { id: string; database: Database.Database };
+  private histories: HistoryIndex = new Map();
 
   constructor(rootDir: string, libraryDatabase: Database.Database) {
     this.rootDir = rootDir;
@@ -140,11 +142,13 @@ class SqliteCreationRepository implements CreationRepository {
   }
 
   listWorkBackupSources(): WorkBackupSource[] {
+    const previous = this.histories;
+    this.histories = new Map();
     return this.library.listWorks().map(work => {
       const workId = work.id;
       if (work.issue) return { workId, error: `《${work.title}》：${work.issue.message}` };
       try {
-        return { workId, modifiedAt: workPackageModifiedAt(this.rootDir, work) };
+        return this.readWorkDatabase(workId, db => workBackupSource(this.rootDir, work, db, previous, this.histories));
       } catch (cause) {
         return { workId, error: `《${work.title}》：${cause instanceof Error ? cause.message : String(cause)}` };
       }
@@ -226,11 +230,15 @@ class SqliteCreationRepository implements CreationRepository {
       const { updatedAt } = db.prepare(query).get() as { updatedAt: number | null };
       return { ...work, updatedAt: Math.max(work.updatedAt, updatedAt ?? work.createdAt) };
     };
-    const file = existingWorkFile(this.rootDir, work.id);
-    if (this.current?.id === work.id) return readMax(this.current.database);
+    return this.readWorkDatabase(work.id, readMax);
+  }
+
+  private readWorkDatabase<T>(workId: string, read: (db: Database.Database) => T): T {
+    const file = existingWorkFile(this.rootDir, workId);
+    if (this.current?.id === workId) return read(this.current.database);
     const database = new Database(file, { readonly: true, fileMustExist: true });
     try {
-      return readMax(database);
+      return read(database);
     } finally {
       database.close();
     }

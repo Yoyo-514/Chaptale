@@ -22,7 +22,7 @@ onMounted(() => void backup.load());
   <SettingsSection
     title="备份"
     title-id="settings-backup-title"
-    description="应用打开期间按间隔检查，作品有改动才保存一份作品包，每部作品保留最近 10 份。登录云端账户后同时上传。"
+    description="应用打开期间按间隔检查，作品有改动才保存一份作品包，每部作品保留最近 10 份和最近一次完整备份。登录云端账户后同时上传。"
   >
     <div v-if="backup.state" class="scheduled-backup">
       <div class="scheduled-backup-row">
@@ -56,6 +56,9 @@ onMounted(() => void backup.load());
           打开文件夹
         </AppButton>
       </div>
+      <AppNotice v-for="(notice, index) in backup.state.notices" :key="index" tone="warning"
+        ><strong>{{ notice.title }}</strong><br />{{ notice.message }}</AppNotice
+      >
       <AppNotice v-if="backup.state.folderError" tone="error">{{ backup.state.folderError }}</AppNotice>
     </div>
     <AppNotice v-if="backup.error" tone="error">{{ backup.error }}</AppNotice>

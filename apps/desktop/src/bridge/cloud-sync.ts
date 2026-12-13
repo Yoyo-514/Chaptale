@@ -83,6 +83,8 @@ export type CloudBackupInfo = {
   kind: 'manual' | 'auto';
   device: string;
   summary: WorkPackageSummary;
+  /** 旧版备份未记录完整性。 */
+  integrity?: { missing: number; damaged: number };
 };
 
 /** 云端应用目录顶层的一份作品包。文件名不是应用写的格式时没有 info，列表按 name 显示。 */

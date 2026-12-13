@@ -7,7 +7,7 @@ import type { Work, WorkPackageExport } from '@chaptale/creation/contracts';
 
 import { workDatabaseFile } from '../database.ts';
 import { contentSchema, writePackage } from './format.ts';
-import { packageDirectories, scanFiles, resource } from './inventory.ts';
+import { packageDirectories, scanFiles, resource, type HistoryIndex } from './inventory.ts';
 
 function treeModifiedAt(file: string): number {
   const stat = lstatSync(file, { throwIfNoEntry: false });
@@ -20,15 +20,38 @@ function treeModifiedAt(file: string): number {
   return latest;
 }
 
-export function workPackageModifiedAt(rootDir: string, work: Work): number {
-  const { histories, skills, files } = packageDirectories(rootDir, work.id);
-  return Math.max(
+/** 旧进度以时间比较；新进度只比较会进入包的文件，连同缺失、补回与保留原时间的复制。 */
+export function workBackupSource(
+  rootDir: string,
+  work: Work,
+  db: Database.Database,
+  previous: HistoryIndex,
+  next: HistoryIndex
+) {
+  const { skills, files } = packageDirectories(rootDir, work.id);
+  const stamps: string[] = [];
+  const { actual, registered, inventory, historyTime } = scanFiles(rootDir, work.id, db, undefined, {
+    previous,
+    next,
+    stamps
+  });
+  const databaseTime = treeModifiedAt(workDatabaseFile(rootDir, work.id));
+  const skillTime = treeModifiedAt(skills);
+  let modifiedAt = Math.max(
     work.updatedAt,
-    treeModifiedAt(workDatabaseFile(rootDir, work.id)),
-    ...histories.map(treeModifiedAt),
-    treeModifiedAt(skills),
-    treeModifiedAt(files)
+    databaseTime,
+    historyTime,
+    skillTime,
+    lstatSync(files, { throwIfNoEntry: false })?.mtimeMs ?? 0
   );
+  for (const key of registered) {
+    const file = actual.get(key)!;
+    const stat = lstatSync(file.path);
+    modifiedAt = Math.max(modifiedAt, stat.mtimeMs);
+    stamps.push(key + ':' + stat.size + ':' + stat.mtimeMs + ':' + stat.ctimeMs);
+  }
+  const version = JSON.stringify([work.updatedAt, databaseTime, skillTime, stamps.sort()]);
+  return { workId: work.id, modifiedAt, version, skipped: inventory.unlinked.length };
 }
 
 /** 技能正文及其引用以相对路径归档；根目录只取技能目录和停用设置。 */
@@ -50,12 +73,7 @@ export function inspectWorkFiles(rootDir: string, workId: string, database: Data
   return scanFiles(rootDir, workId, database).inventory;
 }
 
-function archiveFiles(
-  database: Database.Database,
-  rootDir: string,
-  workId: string,
-  include: readonly string[]
-): WorkPackageExport {
+function archiveFiles(database: Database.Database, rootDir: string, workId: string, include: readonly string[]) {
   const insertSession = database.prepare('INSERT INTO package_sessions VALUES (?, ?)');
   const insertAttachment = database.prepare('INSERT INTO package_session_attachments VALUES (?, ?, ?, ?)');
   const insertFile = database.prepare('INSERT INTO package_files VALUES (?, ?, ?)');
@@ -84,7 +102,7 @@ function archiveFiles(
     }
     if (unlinked) packed.push({ ...file, size: data.length });
   }
-  return { sessions, inventory: { ...inventory, unlinked: packed } };
+  return { sessions, inventory: { ...inventory, unlinked: packed }, skipped: extras.size - selected.size };
 }
 
 /**
@@ -105,7 +123,7 @@ export async function exportWorkPackage(
     database.prepare('VACUUM INTO ?').run(content);
     const { skills } = packageDirectories(rootDir, work.id);
     const target = new Database(content);
-    let result: WorkPackageExport;
+    let result: ReturnType<typeof archiveFiles>;
     try {
       target.exec(contentSchema);
       result = target.transaction(() => {
@@ -115,9 +133,9 @@ export async function exportWorkPackage(
     } finally {
       target.close();
     }
-    await writePackage(partial, content, work, result.inventory);
+    const summary = await writePackage(partial, content, work, result.inventory);
     renameSync(partial, file);
-    return result;
+    return { ...result, work, summary };
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }

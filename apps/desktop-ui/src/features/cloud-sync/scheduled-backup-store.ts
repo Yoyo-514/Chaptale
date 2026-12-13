@@ -5,18 +5,21 @@ import type { ScheduledBackupPatch, ScheduledBackupReport, ScheduledBackupState 
 import { useNotificationStore } from '@/features/notifications';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
-function describeReport({ saved, failures }: ScheduledBackupReport) {
+function describeReport({ saved, failures, notices = [], skipped }: ScheduledBackupReport) {
+  const details = [...failures, ...notices].map(({ title, message }) => `${title}：${message}`);
+  if (skipped) details.push(`跳过 ${skipped} 个未关联文件`);
+  const description = details.join('\n');
   if (!failures.length) {
     return {
-      kind: 'success' as const,
+      kind: notices.length ? ('info' as const) : ('success' as const),
       title: saved ? `已备份 ${saved} 部作品` : '没有改动，不用备份',
-      description: ''
+      description
     };
   }
   return {
     kind: 'error' as const,
     title: saved ? `已在本机备份 ${saved} 部作品，部分备份失败` : '备份失败',
-    description: failures.map(({ title, message }) => `${title}：${message}`).join('\n')
+    description
   };
 }
 
@@ -37,7 +40,8 @@ export const useScheduledBackupStore = defineStore('scheduled-backup', {
       this.connected = true;
       getDesktopApi().scheduledBackup.subscribe(event => {
         if (event.kind === 'changed') void this.load();
-        else if (!this.backingUp) useNotificationStore().error(event.title, event.message);
+        else if (!this.backingUp)
+          useNotificationStore().push(event.kind === 'failed' ? 'error' : 'info', event.title, event.message);
       });
       void this.load();
     },

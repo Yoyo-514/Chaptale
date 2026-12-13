@@ -25,6 +25,7 @@ let app: CreationApplication;
 let settings: SettingsService;
 let scheduled: ScheduledWorkBackups;
 let failures: ScheduledBackupFailure[];
+let notices: ScheduledBackupFailure[];
 let store: CloudSyncStore;
 let cloud: CloudSyncService;
 let remote: Map<string, Set<string>>;
@@ -46,6 +47,7 @@ beforeEach(async () => {
   settings = new SettingsService({ rootDir: join(root, 'app') });
   await settings.setScheduledBackup({ enabled: true, directory: backupDir, intervalMinutes: 30 });
   failures = [];
+  notices = [];
   remote = new Map();
   uploadUnavailable = false;
   holdUpload = undefined;
@@ -99,6 +101,7 @@ function createScheduled(options?: {
     device: async () => device,
     onChange: () => {},
     onFailure: failure => failures.push(failure),
+    onNotice: notice => notices.push(notice),
     removeFile: options?.removeFile
   });
 }
@@ -148,6 +151,103 @@ async function importBackup(path: string, mode: 'copy' | 'overwrite') {
     await app.execute({ method: 'importWorkPackage', input: { commandId: randomUUID(), path, source, mode } })
   );
 }
+
+async function withPhoto() {
+  const { work } = workWithChapter();
+  const path = join(root, '地图.png');
+  await writeFile(path, '图');
+  const result = value(
+    await app.execute({
+      method: 'addFiles',
+      input: { commandId: randomUUID(), workId: work.id, parentId: null, paths: [path] }
+    })
+  );
+  return { work, photo: join(dataDir, 'works', work.id, 'files', result.entries[0]!.id, '地图.png') };
+}
+function revise(workId: string, writingGuidelines: string) {
+  value(
+    app.executeAuthor({
+      method: 'writeWritingGuidelines',
+      input: { commandId: randomUUID(), workId, writingGuidelines }
+    })
+  );
+}
+
+it('只改未关联资料和会话残留时不再生成包，已登记文件删掉和补回都要备份', async () => {
+  const { work, photo } = await withPhoto();
+  await scheduled.runOnce({ upload: false });
+  const extra = join(dataDir, 'works', work.id, 'files', 'extra');
+  const leftover = join(dataDir, 'sessions', work.id, 'attachments', 'unused', 'img');
+  for (const dir of [extra, leftover]) {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, '草图.png'), 'x');
+    expect((await scheduled.runOnce({ upload: false })).saved).toBe(0);
+  }
+  await rm(photo);
+  const partial = await scheduled.runOnce({ upload: false });
+  expect(partial).toMatchObject({
+    saved: 1,
+    failures: [],
+    notices: [{ message: expect.stringContaining('地图.png') }]
+  });
+  expect((await createScheduled().runOnce({ upload: false })).saved).toBe(0);
+  await writeFile(photo, '新图');
+  await utimes(photo, new Date(2020, 0, 1), new Date(2020, 0, 1));
+  expect((await scheduled.runOnce({ upload: false })).saved).toBe(1);
+  expect(await names()).toHaveLength(3);
+});
+
+it('连续十一份不完整包仍能恢复上一份完整包，补齐文件后解除旧保护且只提醒一次', async () => {
+  const { work, photo } = await withPhoto();
+  await scheduled.runOnce({ upload: false });
+  const [original] = await names();
+  await rm(photo);
+  for (let i = 0; i < 11; i++) {
+    revise(work.id, '第' + i + '次');
+    expect((await scheduled.runOnce({ upload: false })).saved).toBe(1);
+  }
+  const kept = await names();
+  expect(kept).toContain(original);
+  expect(kept).toHaveLength(11);
+  const status = await createScheduled().getState();
+  expect(status).toMatchObject({ notices: [{ message: expect.stringContaining('地图.png') }] });
+  expect(failures).toEqual([]);
+  expect(notices).toHaveLength(1);
+  const restored = await importBackup(join(backupDir, original!), 'copy');
+  expect(value(await app.execute({ method: 'inspectWorkFiles', input: { workId: restored.work.id } })).missing).toEqual(
+    []
+  );
+  await writeFile(photo, '图');
+  await scheduled.runOnce({ upload: false });
+  expect((await names()).filter(name => name.includes(work.id))).toHaveLength(10);
+  expect(await names()).not.toContain(original);
+  expect((await scheduled.getState()).notices).toEqual([]);
+  expect(notices).toHaveLength(2);
+  expect(notices[1]!.title).toContain('已恢复完整备份');
+}, 20000);
+
+it('尚无完整包时只额外保护最新未知旧包，已确认完整后释放', async () => {
+  const { work, photo } = await withPhoto();
+  const old = [];
+  for (const day of [1, 2]) {
+    const date = new Date(2020, 0, day);
+    const name = backupName(work, date, 'auto', device, { manuscripts: 1, resources: 1, images: 1 });
+    await writeFile(join(backupDir, name), '旧包');
+    await utimes(join(backupDir, name), date, date);
+    old.push(name);
+  }
+  await rm(photo);
+  for (let i = 0; i < 10; i++) {
+    revise(work.id, '新' + i);
+    await scheduled.runOnce({ upload: false });
+  }
+  expect(await names()).toContain(old[1]);
+  expect(await names()).not.toContain(old[0]);
+  await writeFile(photo, '图');
+  await scheduled.runOnce({ upload: false });
+  expect(await names()).toHaveLength(10);
+  expect(await names()).not.toContain(old[1]);
+}, 20000);
 
 it('首次为库里各部作品生成包，未改动时跳过；删掉一篇文稿只给这部作品新增一份', async () => {
   const { work, chapter } = workWithChapter();

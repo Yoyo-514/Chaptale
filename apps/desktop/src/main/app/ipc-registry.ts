@@ -38,7 +38,8 @@ export function registerApplicationIpc(
     cloud: context.cloudSyncService,
     device,
     onChange: () => emit({ kind: 'changed' }),
-    onFailure: failure => emit({ kind: 'failed', ...failure })
+    onFailure: failure => emit({ kind: 'failed', ...failure }),
+    onNotice: notice => emit({ kind: 'notice', ...notice })
   });
   const cloudBackups = new CloudBackups(
     context.cloudSyncService,

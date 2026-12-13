@@ -15,7 +15,8 @@ const closed: ScheduledBackupState = {
   settings: { enabled: false, directory: null, intervalMinutes: 30 },
   lastBackupAt: null,
   folderError: null,
-  failures: []
+  failures: [],
+  notices: []
 };
 
 let emit: (event: ScheduledBackupEvent) => void;
@@ -72,7 +73,8 @@ it('文件夹不可用时在分区里说明原因；改选文件夹的报错也�
       settings: { enabled: true, directory: 'E:/备份', intervalMinutes: 10 },
       lastBackupAt: null,
       folderError: '找不到备份文件夹。请接回存储设备，或更换备份位置。',
-      failures: []
+      failures: [],
+      notices: []
     }),
     chooseDirectory: vi
       .fn()
@@ -91,6 +93,28 @@ it('文件夹不可用时在分区里说明原因；改选文件夹的报错也�
   await flushPromises();
   expect(wrapper.text()).toContain('备份文件夹不能放在应用数据文件夹里');
   expect(wrapper.text()).not.toContain('Error invoking');
+  wrapper.unmount();
+});
+
+it('不完整包在设置持续列出，立即备份汇报缺失和跳过数量，不报成失败', async () => {
+  const notice = { title: '《雨夜》已备份，缺少 1 个文件', message: '回收站 · 地图.png' };
+  installApi({
+    getState: vi.fn().mockResolvedValue({ ...closed, notices: [notice] }),
+    backupNow: vi.fn().mockResolvedValue({ saved: 0, failures: [], notices: [notice], skipped: 2 })
+  });
+  const wrapper = mount(ScheduledBackupSettings);
+  await flushPromises();
+  expect(wrapper.text()).toContain('地图.png');
+  const store = useScheduledBackupStore();
+  store.connect();
+  emit({ kind: 'notice', ...notice });
+  expect(useNotificationStore().items.at(-1)).toMatchObject({ kind: 'info', title: notice.title });
+  await store.backupNow();
+  expect(useNotificationStore().items.at(-1)).toMatchObject({
+    kind: 'info',
+    description: expect.stringContaining('地图.png')
+  });
+  expect(useNotificationStore().items.at(-1)?.description).toContain('跳过 2 个未关联文件');
   wrapper.unmount();
 });
 

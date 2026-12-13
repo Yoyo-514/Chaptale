@@ -107,7 +107,7 @@ export async function writePackage(
   content: string,
   work: Work,
   inventory?: WorkFileInventory
-): Promise<void> {
+): Promise<WorkPackageSummary> {
   const source = new Database(content, { readonly: true });
   let version: number;
   let summary: WorkPackageSummary;
@@ -144,6 +144,7 @@ export async function writePackage(
       }
     );
     database.exec('COMMIT');
+    return summary;
   } finally {
     database.close();
   }
