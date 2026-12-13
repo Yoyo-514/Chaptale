@@ -1,11 +1,16 @@
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
 import { type HostEvent, instructionsEntryType, modeEntryType } from '../../protocol/index.ts';
+import { HostModelConfiguration } from '../../runtime/model-configuration.ts';
+import { createHostModelRuntime } from '../../runtime/model-runtime.ts';
 import {
+  restart,
   setupHost,
   root,
   app,
@@ -156,6 +161,64 @@ it('凭据缺失在写入会话历史前直接拒绝，不产生空白助手消�
   ]);
 });
 
+it('已有空闲会话下次请求采用同一份新地址和新密钥', async () => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(`${req.url} ${req.headers.authorization}`);
+    res.writeHead(401).end('离线测试');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const configDir = join(root, 'config');
+    await mkdir(configDir);
+    const modelRuntime = await createHostModelRuntime({ configDir });
+    await restart({ modelRuntime, modelConfiguration: new HostModelConfiguration(configDir, modelRuntime) });
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const save = (path: string, apiKey: string) =>
+      app.execute({
+        method: 'saveProvider',
+        input: {
+          id: 'local',
+          apiKey,
+          config: { api: 'openai-completions', baseUrl: url + path, models: [{ id: 'story' }] }
+        }
+      });
+    await save('/first', 'old');
+    const id = await create(undefined, { provider: 'local', id: 'story' });
+    await save('/second', 'new');
+    const done = settled();
+    await app.execute({ method: 'prompt', input: { id, text: '仅检查请求目的地' } });
+    await done;
+    expect(requests).toEqual(['/second/chat/completions Bearer new']);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+it('旧的跨服务模型配置可以打开和修改，但不能把供应商密钥发给独立地址', async () => {
+  const configDir = join(root, 'config');
+  await mkdir(configDir);
+  const file = join(configDir, 'models.json');
+  const original = JSON.stringify({
+    providers: {
+      local: {
+        api: 'openai-completions',
+        apiKey: 'offline',
+        baseUrl: 'http://127.0.0.1:9',
+        models: [{ id: 'story', baseUrl: 'http://127.0.0.1:8' }]
+      }
+    }
+  });
+  await writeFile(file, original);
+  const modelRuntime = await createHostModelRuntime({ configDir });
+  await restart({ modelRuntime, modelConfiguration: new HostModelConfiguration(configDir, modelRuntime) });
+  const id = await create(undefined, { provider: 'local', id: 'story' });
+  await expect(app.execute({ method: 'prompt', input: { id, text: '不得发送' } })).rejects.toThrow('单独的供应商');
+  expect(view(id).messages).toEqual([]);
+  expect(await readFile(file, 'utf8')).toBe(original);
+});
+
 it('正在生成内容的模型及其供应商不能删除，结束后可以删除', async () => {
   let release!: () => void;
   const busy = { provider: 'application-busy', id: 'busy-model' };
@@ -200,14 +263,30 @@ it('正在生成内容的模型及其供应商不能删除，结束后可以删�
   await running;
 
   const rejected = '正在生成内容';
-  await expect(app.execute({ method: 'deleteProvider', input: { id: busy.provider } })).rejects.toThrow(rejected);
-  await expect(
-    app.execute({ method: 'saveProvider', input: { id: busy.provider, config: { models: [{ id: 'other' }] } } })
-  ).rejects.toThrow(rejected);
-  await app.execute({ method: 'deleteProvider', input: { id: model.provider } });
-
-  release();
-  await done;
+  try {
+    await expect(app.execute({ method: 'deleteProvider', input: { id: busy.provider } })).rejects.toThrow(rejected);
+    await expect(
+      app.execute({ method: 'saveProvider', input: { id: busy.provider, config: { models: [{ id: 'other' }] } } })
+    ).rejects.toThrow(rejected);
+    await expect(
+      app.execute({
+        method: 'saveProvider',
+        input: {
+          id: busy.provider,
+          apiKey: 'replacement',
+          config: {
+            baseUrl: 'http://127.0.0.1:8',
+            api: 'openai-completions',
+            models: [{ id: busy.id }]
+          }
+        }
+      })
+    ).rejects.toThrow(rejected);
+    await app.execute({ method: 'deleteProvider', input: { id: model.provider } });
+  } finally {
+    release();
+    await done;
+  }
   await app.execute({ method: 'deleteProvider', input: { id: busy.provider } });
   expect(view(id).running).toBe(false);
 });

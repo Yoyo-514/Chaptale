@@ -19,6 +19,7 @@ import { useNotificationStore } from '@/features/notifications';
 import { SettingsSidebar, useSettingsStore } from '@/features/settings';
 
 import VectorIndexEntry from '../components/VectorIndexEntry.vue';
+import ModelSettings from '../settings/ModelSettings.vue';
 import RetrievalSettings from '../settings/RetrievalSettings.vue';
 import { useAgentStore } from '../store';
 
@@ -173,6 +174,74 @@ it('设置页填写检索服务后可以测试连接和保存，密钥保存后�
   await page.get('input[type="url"]').setValue('ftp://example.com');
   await page.get('form').trigger('submit');
   await vi.waitFor(() => expect(page.get('[role="alert"]').text()).toBe('服务地址必须为有效的 HTTP 或 HTTPS 地址'));
+});
+
+it('模型设置按新服务选择旧密钥和请求头，保存后只保留勾选的值', async () => {
+  const id = 'local';
+  await host.execute({
+    method: 'saveProvider',
+    input: {
+      id,
+      apiKey: 'saved',
+      config: {
+        api: 'openai-completions',
+        baseUrl,
+        headers: { 'X-Team': 'old', 'X-Private': 'secret' },
+        models: [{ id: 'novel' }]
+      }
+    }
+  });
+  const page = mount(ModelSettings, { attachTo: document.body });
+  wrapper = page;
+  await vi.waitFor(() => expect(page.get('[aria-label="供应商列表"] [aria-current="true"]').text()).toContain(id));
+  const address = page.get('input[type="url"]');
+  await address.setValue('https://new.invalid');
+  await page.get('[aria-label="继续使用原密钥"]').trigger('click');
+  await address.setValue('https://another.invalid');
+  expect(page.get('[aria-label="继续使用原密钥"]').attributes('aria-checked')).toBe('false');
+  await page.get('[aria-label="沿用请求头 X-Team"]').trigger('click');
+  await page.get('form').trigger('submit');
+  await vi.waitFor(() => expect(page.text()).toContain('已保存，可在会话中选择'));
+  const [provider] = (await host.execute({
+    method: 'providers',
+    input: undefined
+  })) as HostCommands['providers']['output'];
+  expect(provider?.config.headers).toEqual({ 'X-Team': 'old' });
+  expect(provider?.hasApiKey).toBe(false);
+});
+
+it('检索设置区分同源改路径和换服务，未保存的密钥在编辑地址结束后清空', async () => {
+  await host.execute({
+    method: 'saveEmbeddingSettings',
+    input: { baseUrl, apiKey: 'saved', model: 'embedding', dimensions: null }
+  });
+  const page = mount(RetrievalSettings, { attachTo: document.body });
+  wrapper = page;
+  const address = page.get('input[type="url"]');
+  const key = page.get('input[type="password"]');
+  await vi.waitFor(() => expect(button(page.element, '测试连接').disabled).toBe(false));
+  await address.setValue(`${baseUrl}/new`);
+  expect(page.text()).toContain('清除已保存的 API 密钥');
+  await key.setValue('typed');
+  await address.setValue('https://new.invalid');
+  expect((key.element as HTMLInputElement).value).toBe('typed');
+  await address.trigger('blur');
+  expect((key.element as HTMLInputElement).value).toBe('');
+  expect(page.text()).toContain('已清空刚才填写的密钥');
+  expect(page.text()).toContain(new URL(baseUrl).origin);
+  const reuse = page.get('[role="checkbox"][aria-label="继续使用原密钥"]');
+  expect(reuse.attributes('aria-checked')).toBe('false');
+  await reuse.trigger('click');
+  await page.get('form').trigger('submit');
+  await vi.waitFor(() => expect(page.text()).toContain('已保存。'));
+  expect(await host.execute({ method: 'embeddingSettings', input: undefined })).toMatchObject({
+    baseUrl: 'https://new.invalid',
+    hasApiKey: true
+  });
+  await page.get('[role="checkbox"][aria-label="清除已保存的 API 密钥"]').trigger('click');
+  await page.get('form').trigger('submit');
+  await vi.waitFor(() => expect((key.element as HTMLInputElement).placeholder).toBe('服务不需要密钥时留空'));
+  expect(await host.execute({ method: 'embeddingSettings', input: undefined })).toMatchObject({ hasApiKey: false });
 });
 
 it('索引弹层先提示设置服务；建立前列出要发送的内容，确认后建立并通知完成', async () => {

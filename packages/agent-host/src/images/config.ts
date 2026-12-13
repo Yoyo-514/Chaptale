@@ -14,7 +14,7 @@ import {
   type ImageProfileView,
   type ImageResolutionSize
 } from '../protocol/index.ts';
-import { httpUrl } from '../runtime/model-configuration.ts';
+import { connectionPolicy } from '../runtime/connection.ts';
 
 /** 磁盘上保存的完整生图档案（包含可选明文 apiKey，仅宿主持有）。 */
 export interface StoredImageProfile extends Omit<ImageProfileView, 'hasApiKey'> {
@@ -133,10 +133,10 @@ function toSettingsView(settings: StoredImageGenerationSettings): ImageGeneratio
   };
 }
 
-/** 校验并归一化单个生图档案；省略 apiKey 且未要求清空时沿用已存密钥。测试连接模式允许尚未填写名称或待发现的模型名。 */
+/** 测试连接允许尚未填写名称或待发现的模型名。 */
 export function normalizeImageProfile(
   input: ImageProfileSave,
-  savedKey?: string,
+  saved?: StoredImageProfile,
   mode: 'save' | 'test' = 'save'
 ): StoredImageProfile {
   const id = input.id.trim() || (mode === 'test' ? 'draft' : '');
@@ -145,7 +145,7 @@ export function normalizeImageProfile(
   if (!name) throw new Error('生图档案名称不能为空');
   if (!validApis.has(input.api)) throw new Error(`不支持的生图协议：${String(input.api)}`);
   const api = input.api as ImageGenerationApi;
-  httpUrl(input.baseUrl);
+  const policy = connectionPolicy(input, input.baseUrl, saved);
   const baseUrl = input.baseUrl.trim();
   const model = input.model.trim();
   const requireModel = mode === 'save' ? api !== 'comfyui' : api === 'google-gemini-images';
@@ -159,11 +159,8 @@ export function normalizeImageProfile(
     }
     if (rawWorkflow) comfyWorkflowJson = rawWorkflow;
   }
-  if (!input.clearApiKey && input.apiKey !== undefined && !input.apiKey.trim()) {
-    throw new Error('API 密钥必须为非空文本');
-  }
-  const apiKey = input.clearApiKey ? undefined : (input.apiKey?.trim() ?? savedKey);
-  const headers = normalizeHeaders(input.headers);
+  const apiKey = policy.apiKey?.trim();
+  const headers = policy.headers(normalizeHeaders(input.headers), saved?.headers);
   const defaults = normalizeDefaults(input.defaults);
   return {
     id,
@@ -185,11 +182,11 @@ function normalizeSettings(
   input: ImageGenerationSettingsSave,
   existing: StoredImageGenerationSettings
 ): StoredImageGenerationSettings {
-  const existingKeys = new Map(existing.profiles.map(profile => [profile.id, profile.apiKey]));
+  const existingProfiles = new Map(existing.profiles.map(profile => [profile.id, profile]));
   const seenIds = new Set<string>();
   const profiles: StoredImageProfile[] = [];
   for (const profileInput of input.profiles) {
-    const normalized = normalizeImageProfile(profileInput, existingKeys.get(profileInput.id.trim()));
+    const normalized = normalizeImageProfile(profileInput, existingProfiles.get(profileInput.id.trim()));
     if (seenIds.has(normalized.id)) throw new Error(`存在重复的生图档案标识：${normalized.id}`);
     seenIds.add(normalized.id);
     profiles.push(normalized);
@@ -228,8 +225,8 @@ export class ImageGenerationConfiguration {
   async resolveProfile(input: ImageProfileSave, existingProfileId?: string): Promise<StoredImageProfile> {
     const current = await this.settings();
     const lookupId = (existingProfileId ?? input.id).trim();
-    const savedKey = current.profiles.find(profile => profile.id === lookupId)?.apiKey;
-    return normalizeImageProfile(input, savedKey, 'test');
+    const saved = current.profiles.find(profile => profile.id === lookupId);
+    return normalizeImageProfile(input, saved, 'test');
   }
 
   save(input: ImageGenerationSettingsSave): Promise<ImageGenerationSettingsView> {

@@ -33,6 +33,42 @@ describe('图像生成配置与校验', () => {
     return dir;
   }
 
+  it('生图只转用作者为新来源选中的密钥和请求头，测试不改原档案', async () => {
+    const config = new ImageGenerationConfiguration(await makeTempDir());
+    const profile = {
+      id: 'draw',
+      name: '插画',
+      api: 'openai-images' as const,
+      model: 'image',
+      baseUrl: 'https://draw.invalid/v1',
+      headers: { 'X-Team': 'old', 'X-Private': 'saved' }
+    };
+    const settings = { allowAgent: false, defaultProfileId: 'draw' };
+    await config.save({ ...settings, profiles: [{ ...profile, apiKey: 'saved' }] });
+    const other = { ...profile, baseUrl: 'http://draw.invalid/v2' };
+    const transfer = { from: 'https://draw.invalid', to: 'http://draw.invalid', apiKey: true, headers: ['X-Team'] };
+    expect(await config.resolveProfile(other)).not.toHaveProperty('apiKey');
+    expect(await config.resolveProfile(other)).not.toHaveProperty('headers');
+    expect(await config.resolveProfile({ ...other, transfer })).toMatchObject({ apiKey: 'saved' });
+    expect((await config.resolveProfile({ ...other, transfer })).headers).toEqual({ 'X-Team': 'old' });
+    const third = {
+      ...other,
+      transfer,
+      baseUrl: 'https://other.invalid/v1',
+      headers: { ...profile.headers, 'X-Team': 'new' }
+    };
+    expect((await config.resolveProfile(third)).headers).toEqual({ 'X-Team': 'new' });
+    expect(await config.resolveProfile(third)).not.toHaveProperty('apiKey');
+    expect(await config.resolveProfile({ ...profile, baseUrl: 'https://DRAW.invalid:443/v2' })).toMatchObject({
+      apiKey: 'saved',
+      headers: profile.headers
+    });
+    await config.save({ ...settings, profiles: [other] });
+    const stored = (await config.settings()).profiles[0]!;
+    expect(stored).not.toHaveProperty('apiKey');
+    expect(stored).not.toHaveProperty('headers');
+  });
+
   it('未初始化时返回关闭 Agent 生图的空配置，保存后脱敏返回视图并保留/清空密钥', async () => {
     const dir = await makeTempDir();
     const config = new ImageGenerationConfiguration(dir);

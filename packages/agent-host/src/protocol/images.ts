@@ -1,5 +1,7 @@
 import type { ImageGenerationRecordInput } from '@chaptale/creation/contracts';
 
+import type { ConnectionCredentials } from './connection.ts';
+
 /** Agent 生图工具名；在所有编辑模式下受全局/会话开关与外部路径授权边界约束。 */
 export const generateImageToolName = 'generate_image';
 
@@ -69,11 +71,8 @@ export interface ImageProfileView {
   hasApiKey: boolean;
 }
 
-/** 保存单个生图档案时的提交结构；省略 apiKey 时沿用已存密钥，clearApiKey 为 true 时清空密钥。 */
-export interface ImageProfileSave extends Omit<ImageProfileView, 'hasApiKey'> {
-  apiKey?: string;
-  clearApiKey?: boolean;
-}
+/** 保存和测试使用相同的密钥及请求头选择。 */
+export interface ImageProfileSave extends Omit<ImageProfileView, 'hasApiKey'>, ConnectionCredentials {}
 
 export interface ImageGenerationSettingsView {
   allowAgent: boolean;

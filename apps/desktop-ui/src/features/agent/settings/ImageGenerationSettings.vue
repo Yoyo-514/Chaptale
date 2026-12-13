@@ -38,6 +38,8 @@ import {
 } from '../images/constants';
 import { useImageGenerationStore } from '../images/store';
 import { useAgentStore } from '../store';
+import { useConnectionDraft } from './connection-draft';
+import ConnectionKey from './ConnectionKey.vue';
 
 interface HeaderRow {
   key: string;
@@ -53,8 +55,10 @@ const profileId = ref('');
 const name = ref('');
 const api = ref<ImageGenerationApi>('openai-images');
 const baseUrl = ref('https://api.openai.com/v1');
-const apiKey = ref('');
-const clearApiKey = ref(false);
+const credentials = useConnectionDraft(
+  () => current.value,
+  () => baseUrl.value
+);
 const model = ref('');
 const supportsReferenceImages = ref(true);
 const comfyWorkflowJson = ref('');
@@ -129,8 +133,7 @@ function edit(profile?: ImageProfileView) {
     defaultsOpen.value = false;
     headersOpen.value = false;
   }
-  apiKey.value = '';
-  clearApiKey.value = false;
+  credentials.reset();
   discoveredModels.value = [];
   error.value = '';
   status.value = '';
@@ -143,6 +146,7 @@ function handleApiChange(nextValue: string) {
   api.value = nextApi;
   if (!baseUrl.value.trim() || baseUrl.value.trim() === previousDesc.defaultBaseUrl) {
     baseUrl.value = nextDesc.defaultBaseUrl;
+    credentials.finishAddress();
   }
   if (!current.value) {
     profileId.value = createDraftId(nextApi);
@@ -185,7 +189,6 @@ function buildProfileSave(): ImageProfileSave {
     samplerName: defaultSamplerName.value || undefined,
     denoisingStrength: defaultDenoisingStrength.value
   });
-  const trimmedKey = apiKey.value.trim();
   return {
     id: (current.value?.id ?? profileId.value).trim() || createDraftId(api.value),
     name: name.value.trim(),
@@ -196,8 +199,7 @@ function buildProfileSave(): ImageProfileSave {
     ...(headers ? { headers } : {}),
     ...(defaults ? { defaults } : {}),
     ...(api.value === 'comfyui' ? { comfyWorkflowJson: comfyWorkflowJson.value } : {}),
-    ...(clearApiKey.value && !trimmedKey ? { clearApiKey: true } : {}),
-    ...(trimmedKey ? { apiKey: trimmedKey } : {})
+    ...credentials.input()
   };
 }
 
@@ -419,33 +421,15 @@ function testConnection() {
                 required
                 autocomplete="off"
                 :placeholder="descriptor.baseUrlPlaceholder"
+                @blur="credentials.finishAddress"
               />
             </label>
             <p class="agent-field-help">{{ descriptor.endpointHint }}</p>
 
-            <label>
-              API 密钥
-              <AppInput
-                v-model="apiKey"
-                type="password"
-                autocomplete="new-password"
-                :placeholder="
-                  current?.hasApiKey
-                    ? '已保存，留空保持不变'
-                    : descriptor.localByDefault
-                      ? '本地服务通常无需密钥，可留空'
-                      : '填入服务商提供的密钥'
-                "
-              />
-            </label>
-            <label v-if="current?.hasApiKey && !apiKey.trim()" class="agent-check">
-              <AppCheckbox
-                :model-value="clearApiKey"
-                aria-label="保存时清除已存储的 API 密钥"
-                @update:model-value="clearApiKey = $event === true"
-              />
-              保存时清除已存储的 API 密钥
-            </label>
+            <ConnectionKey
+              :draft="credentials"
+              :placeholder="descriptor.localByDefault ? '本地服务通常无需密钥，可留空' : '填入服务商提供的密钥'"
+            />
 
             <div class="image-model-field">
               <label class="image-model-input">

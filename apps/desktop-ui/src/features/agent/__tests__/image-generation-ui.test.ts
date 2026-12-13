@@ -216,6 +216,40 @@ describe('图像生成设置页、会话开关与对话结果卡片', () => {
     });
   });
 
+  it('生图档案更换服务后，保存时只转用勾选的密钥，不带旧请求头', async () => {
+    await host.execute({
+      method: 'saveImageGenerationSettings',
+      input: {
+        allowAgent: false,
+        defaultProfileId: 'image',
+        profiles: [
+          {
+            id: 'image',
+            name: '插画',
+            api: 'openai-images',
+            baseUrl,
+            model: 'image',
+            headers: { 'X-Team': 'old' },
+            apiKey: 'saved'
+          }
+        ]
+      }
+    });
+    const page = mount(ImageGenerationSettings, { attachTo: document.body });
+    wrapper = page;
+    await vi.waitFor(() => expect(buttonByText(page.element, '保存')?.disabled).toBe(false));
+    await page.get('input[type="url"]').setValue('https://new.invalid');
+    await page.get('[aria-label="继续使用原密钥"]').trigger('click');
+    await page.get('form').trigger('submit');
+    await vi.waitFor(() => expect(page.text()).toContain('生图档案已保存'));
+    const { profiles } = (await host.execute({
+      method: 'getImageGenerationSettings',
+      input: undefined
+    })) as ImageGenerationSettingsView;
+    expect(profiles[0]).toMatchObject({ baseUrl: 'https://new.invalid', hasApiKey: true });
+    expect(profiles[0]?.headers).toBeUndefined();
+  });
+
   it('会话设置展示三态 Agent 生图策略并向宿主提交覆写命令', async () => {
     await host.execute({
       method: 'saveImageGenerationSettings',

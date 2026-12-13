@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 
 import type {
+  ConnectionCredentials,
   DiscoveredModel,
   NativeModel,
   NativeProvider,
@@ -42,6 +43,48 @@ const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const providerId = ref('');
 const config = ref<NativeProvider>({ api: 'openai-completions', models: [] });
 const apiKey = ref('');
+const from = computed(() => URL.parse(props.provider?.config.baseUrl ?? props.provider?.defaultBaseUrl ?? '')?.origin);
+const to = computed(() => URL.parse(config.value.baseUrl ?? props.provider?.defaultBaseUrl ?? '')?.origin);
+const changed = computed(() => !!props.provider && (!from.value || from.value !== to.value));
+const clearKey = ref(false);
+const reuseKey = ref(false);
+const reuseHeaders = ref<string[]>([]);
+const keyCleared = ref(false);
+let typedFor: string | undefined;
+const headerNames = computed(() => {
+  const old = props.provider?.config;
+  const sources = [old, ...(old?.models ?? []), ...Object.values(old?.modelOverrides ?? {})];
+  return [...new Set(sources.flatMap(item => Object.keys(item?.headers ?? {})))];
+});
+function resetChoices() {
+  clearKey.value = false;
+  reuseKey.value = false;
+  reuseHeaders.value = [];
+}
+watch(to, resetChoices, { flush: 'sync' });
+function setKey(key: string) {
+  apiKey.value = key;
+  typedFor = to.value;
+  keyCleared.value = false;
+  clearKey.value = false;
+  reuseKey.value = false;
+}
+function finishAddress() {
+  if (apiKey.value && typedFor && typedFor !== to.value) {
+    apiKey.value = '';
+    keyCleared.value = true;
+  }
+}
+function credentials(): ConnectionCredentials {
+  finishAddress();
+  const input: ConnectionCredentials = {};
+  if (apiKey.value) input.apiKey = apiKey.value;
+  if (clearKey.value) input.clearApiKey = true;
+  if (changed.value && from.value && to.value && (reuseKey.value || reuseHeaders.value.length)) {
+    input.transfer = { from: from.value, to: to.value, apiKey: reuseKey.value, headers: [...reuseHeaders.value] };
+  }
+  return input;
+}
 const showKey = ref(false);
 const manualModelId = ref('');
 const discovered = ref<DiscoveredModel[]>([]);
@@ -70,7 +113,8 @@ watch(
     providerId.value = current?.id ?? '';
     config.value = current ? plain(current.config) : { api: 'openai-completions', models: [] };
     if (!config.value.api) config.value.api = 'openai-completions';
-    apiKey.value = '';
+    setKey('');
+    resetChoices();
     showKey.value = false;
     manualModelId.value = '';
     discovered.value = [];
@@ -176,7 +220,7 @@ function setImageInput(model: NativeModel, enabled: boolean) {
   model.input = enabled ? ['text', 'image'] : ['text'];
 }
 
-function applyJson(): boolean {
+function applyJson(submitting = false): boolean {
   try {
     const parsed: unknown = JSON.parse(jsonText.value);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -187,7 +231,13 @@ function applyJson(): boolean {
       emit('notice', 'API 密钥请在上方密钥栏填写，不要写入 JSON');
       return false;
     }
+    const before = to.value;
     config.value = parsed as NativeProvider;
+    finishAddress();
+    if (submitting && before !== to.value) {
+      emit('notice', '高级配置更改了服务地址，请核对上方密钥和请求头后再操作。');
+      return false;
+    }
     expanded.value = new Set();
     emit('notice', '');
     return true;
@@ -209,7 +259,7 @@ function toggleJson() {
 }
 
 async function fetchModels() {
-  if (jsonOpen.value && !applyJson()) return;
+  if (jsonOpen.value && !applyJson(true)) return;
   const trimmedUrl = (config.value.baseUrl ?? '').trim();
   if (!trimmedUrl) {
     emit('notice', '请先填写 API 地址（Base URL）');
@@ -223,7 +273,7 @@ async function fetchModels() {
       api: config.value.api ?? 'openai-completions',
       baseUrl: trimmedUrl,
       ...(config.value.headers ? { headers: plain(config.value.headers) } : {}),
-      ...(apiKey.value ? { apiKey: apiKey.value } : {})
+      ...credentials()
     });
     if (discovered.value.length === 0) {
       emit('notice', '未拉取到可用模型，可手动输入模型 ID 添加');
@@ -236,7 +286,7 @@ async function fetchModels() {
 }
 
 function submit() {
-  if (jsonOpen.value && !applyJson()) return;
+  if (jsonOpen.value && !applyJson(true)) return;
 
   const id = providerId.value.trim();
   if (!id) {
@@ -279,9 +329,7 @@ function submit() {
     }
   }
 
-  const payload: ProviderSave = { id, config: normalized };
-  if (apiKey.value) payload.apiKey = apiKey.value;
-  emit('save', payload);
+  emit('save', { id, config: normalized, ...credentials() });
 }
 
 defineExpose({ submit, canSave: () => Boolean(providerId.value.trim()) && !props.saving });
@@ -327,6 +375,7 @@ defineExpose({ submit, canSave: () => Boolean(providerId.value.trim()) && !props
           placeholder="https://api.openai.com/v1"
           autocapitalize="off"
           spellcheck="false"
+          @blur="finishAddress"
           @input="config.baseUrl = ($event.target as HTMLInputElement).value || undefined"
           @focus="handleFocus"
         />
@@ -336,10 +385,11 @@ defineExpose({ submit, canSave: () => Boolean(providerId.value.trim()) && !props
         <span class="field-label">API 密钥</span>
         <div class="key-row">
           <input
-            v-model="apiKey"
+            :value="apiKey"
+            @input="setKey(($event.target as HTMLInputElement).value)"
             class="m-input key-input"
             :type="showKey ? 'text' : 'password'"
-            :placeholder="provider?.hasApiKey ? '已保存密钥，留空则保持不变' : '输入 API Key'"
+            :placeholder="provider?.hasApiKey && !changed && !clearKey ? '已保存密钥，留空则保持不变' : '输入 API Key'"
             autocomplete="off"
             @focus="handleFocus"
           />
@@ -352,6 +402,42 @@ defineExpose({ submit, canSave: () => Boolean(providerId.value.trim()) && !props
           </button>
         </div>
       </label>
+      <p v-if="keyCleared" role="status" class="hint-text">服务地址已更换，已清空刚才填写的密钥。</p>
+      <p v-if="provider?.nativeCredential" class="hint-text">
+        此供应商优先使用 pi 原生凭据。清除上方密钥不会退出原生登录。更换服务请使用新供应商标识。
+      </p>
+      <label v-if="provider?.hasApiKey && !changed && !apiKey" class="toggle-item">
+        <input
+          v-model="clearKey"
+          type="checkbox"
+          class="toggle-checkbox"
+          aria-label="清除已保存的 API 密钥"
+        />清除已保存的 API 密钥
+      </label>
+      <template v-if="changed && !provider?.nativeCredential && (provider?.hasApiKey || headerNames.length)">
+        <p class="hint-text break-all">
+          服务从 {{ from ?? '未知地址' }} 改为 {{ to ?? '未确定地址' }}。未选择的旧密钥和请求头不会发送，保存后会移除。
+        </p>
+        <template v-if="from && to">
+          <label v-if="provider?.hasApiKey && !apiKey" class="toggle-item">
+            <input
+              v-model="reuseKey"
+              type="checkbox"
+              class="toggle-checkbox"
+              aria-label="继续使用原密钥"
+            />继续使用原密钥
+          </label>
+          <label v-for="name in headerNames" :key="name" class="toggle-item break-all">
+            <input
+              v-model="reuseHeaders"
+              type="checkbox"
+              class="toggle-checkbox"
+              :aria-label="`沿用请求头 ${name}`"
+              :value="name"
+            />沿用请求头 {{ name }}
+          </label>
+        </template>
+      </template>
     </div>
 
     <div class="m-card form-card">

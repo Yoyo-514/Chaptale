@@ -2,23 +2,18 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { EmbeddingSettingsSave, EmbeddingSettingsView } from '../protocol/index.ts';
-import { httpUrl } from '../runtime/model-configuration.ts';
+import { connectionPolicy } from '../runtime/connection.ts';
 import type { EmbeddingConnection } from './embeddings.ts';
 
 function view({ apiKey, ...settings }: EmbeddingConnection): EmbeddingSettingsView {
   return { ...settings, hasApiKey: apiKey !== undefined };
 }
 
-/** 校验表单里的设置；没有填密钥时沿用已保存的 savedKey。 */
-function connectionOf(
-  { baseUrl, model, dimensions, apiKey }: EmbeddingSettingsSave,
-  savedKey: string | undefined
-): EmbeddingConnection {
-  httpUrl(baseUrl);
+function connectionOf(input: EmbeddingSettingsSave, saved: EmbeddingConnection | null): EmbeddingConnection {
+  const { baseUrl, model, dimensions } = input;
+  const { apiKey: key } = connectionPolicy(input, baseUrl, saved);
   if (!model.trim()) throw new Error('模型名不能为空');
   if (dimensions !== null && !(Number.isInteger(dimensions) && dimensions > 0)) throw new Error('向量维度必须为正整数');
-  if (apiKey !== undefined && !apiKey.trim()) throw new Error('API 密钥必须为非空凭据文本');
-  const key = apiKey ?? savedKey;
   return { baseUrl: baseUrl.trim(), model: model.trim(), dimensions, ...(key !== undefined && { apiKey: key }) };
 }
 
@@ -45,12 +40,12 @@ export class EmbeddingConfiguration {
 
   /** 表单里的设置对应的连接，用于保存前测试。 */
   async resolve(input: EmbeddingSettingsSave): Promise<EmbeddingConnection> {
-    return connectionOf(input, (await this.connection())?.apiKey);
+    return connectionOf(input, await this.connection());
   }
 
   save(input: EmbeddingSettingsSave): Promise<EmbeddingSettingsView> {
     const operation = this.queue.then(async () => {
-      const connection = connectionOf(input, (await this.read())?.apiKey);
+      const connection = connectionOf(input, await this.read());
       const temporary = this.file + '.tmp';
       await writeFile(temporary, JSON.stringify(connection, null, 2) + '\n');
       await rename(temporary, this.file);

@@ -89,6 +89,102 @@ it('拒绝无效地址、密钥与原生校验失败的配置，失败后保留�
   expect(runtime.getAvailableSnapshot().map(model => model.id)).toEqual(['first-model', 'second-model']);
 });
 
+it('拉取模型、保存和重开都不把旧服务凭据带到新服务，转用只适用于已确认的来源', async () => {
+  const requests: (string | undefined)[][] = [];
+  const server = createServer(({ headers }, response) => {
+    requests.push([headers.authorization, headers['x-team'] as string]);
+    response.end('{"data":[]}');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { directory, configuration } = await setup();
+    const id = 'local';
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    await configuration.save({ id, config: provider, apiKey: 'saved' });
+    const discovery = { id, baseUrl, api: provider.api!, headers: provider.headers };
+    const transfer = { from: new URL(provider.baseUrl!).origin, to: new URL(baseUrl).origin, apiKey: true };
+    await configuration.discover(discovery);
+    await configuration.discover({ ...discovery, transfer });
+    await configuration.discover({ ...discovery, transfer: { ...transfer, headers: ['X-Team'] } });
+    await configuration.discover({ ...discovery, apiKey: 'new' });
+    expect(requests).toEqual([
+      [undefined, undefined],
+      ['Bearer saved', undefined],
+      ['Bearer saved', 'chaptale'],
+      ['Bearer new', undefined]
+    ]);
+    await configuration.save({ id, config: { ...provider, baseUrl } });
+    const reopened = new HostModelConfiguration(directory, await createHostModelRuntime({ configDir: directory }));
+    expect((await reopened.list())[0]?.hasApiKey).toBe(false);
+    expect((await reopened.list())[0]?.config.headers).toBeUndefined();
+    await reopened.save({ id, config: { ...provider, baseUrl }, apiKey: 'new' });
+    await reopened.discover({ ...discovery, clearApiKey: true });
+    expect(requests.at(-1)).toEqual([undefined, 'chaptale']);
+    await reopened.save({ id, config: { ...provider, baseUrl }, clearApiKey: true });
+    expect((await reopened.list())[0]?.hasApiKey).toBe(false);
+  } finally {
+    server.close();
+  }
+});
+
+it('pi 内置地址与显式同源地址可以互换，不把密钥带给第三方代理', async () => {
+  const { configuration } = await setup();
+  const config = { headers: { 'X-Team': 'old' } };
+  await configuration.save({ id: 'openai', config, apiKey: 'offline' });
+  expect(await configuration.list()).toMatchObject([{ defaultBaseUrl: 'https://api.openai.com/v1' }]);
+  await configuration.save({ id: 'openai', config: { ...config, baseUrl: 'https://API.openai.com:443/v2' } });
+  expect(await configuration.list()).toMatchObject([{ hasApiKey: true }]);
+  await configuration.save({ id: 'openai', config });
+  expect(await configuration.list()).toMatchObject([{ hasApiKey: true }]);
+  await configuration.save({ id: 'openai', config: { ...config, baseUrl: 'https://proxy.invalid/v1' } });
+  expect(await configuration.list()).toMatchObject([{ hasApiKey: false }]);
+});
+
+it('独立原生凭据优先于配置密钥时提示来源，换服务或转用须另建供应商', async () => {
+  const { directory, configuration } = await setup();
+  await configuration.save({ id: 'local', config: provider, apiKey: 'configured' });
+  await writeFile(join(directory, 'auth.json'), JSON.stringify({ local: { type: 'api_key', key: 'independent' } }));
+  const current = new HostModelConfiguration(directory, await createHostModelRuntime({ configDir: directory }));
+  expect(await current.list()).toMatchObject([{ id: 'local', nativeCredential: true }]);
+  const baseUrl = 'http://127.0.0.1:8/v1';
+  const transfer = { from: 'http://127.0.0.1:9', to: 'http://127.0.0.1:8', apiKey: true };
+  await expect(current.discover({ id: 'local', baseUrl, api: provider.api!, transfer })).rejects.toThrow(
+    '新供应商标识'
+  );
+  await expect(current.save({ id: 'local', config: { ...provider, baseUrl }, apiKey: 'new' })).rejects.toThrow(
+    '新供应商标识'
+  );
+  expect((await current.list())[0]?.config.baseUrl).toBe(provider.baseUrl);
+});
+
+it('模型独立地址只能同源，换服务时一并筛选模型和覆盖项的自定义头', async () => {
+  const { configuration } = await setup();
+  const model = { id: 'first-model', headers: { 'X-Service': 'private' } };
+  const config = {
+    ...provider,
+    models: [model],
+    modelOverrides: { 'first-model': { headers: { 'X-Old': 'private' }, maxTokens: 10 } }
+  };
+  await configuration.save({ id: 'local', config, apiKey: 'saved' });
+  const baseUrl = 'https://second.invalid';
+  await expect(
+    configuration.save({ id: 'local', config: { ...config, models: [{ ...model, baseUrl }] } })
+  ).rejects.toThrow('单独的供应商');
+  await expect(
+    configuration.save({ id: 'local', config: { ...config, baseUrl, models: [{ id: 'bad', maxTokens: 0 }] } })
+  ).rejects.toThrow('已恢复原配置');
+  expect(await configuration.list()).toMatchObject([
+    { hasApiKey: true, config: { baseUrl: provider.baseUrl, headers: provider.headers } }
+  ]);
+  await configuration.save({
+    id: 'local',
+    config: { ...config, baseUrl, models: [{ ...model, baseUrl: `${baseUrl}/v2` }] }
+  });
+  const saved = (await configuration.list())[0]!.config;
+  expect(saved.models).toEqual([{ id: 'first-model', baseUrl: `${baseUrl}/v2` }]);
+  expect(saved.modelOverrides).toEqual({ 'first-model': { maxTokens: 10 } });
+});
+
 it('按表单连接拉取模型列表，未填密钥时使用已保存的凭据', async () => {
   const requests: { url?: string; authorization?: string; team?: string }[] = [];
   const server = createServer((request, response) => {

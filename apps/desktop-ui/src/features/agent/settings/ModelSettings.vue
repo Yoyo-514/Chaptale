@@ -19,6 +19,8 @@ import { SettingsSectionView as SettingsSection } from '@/features/settings';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
 import { useAgentStore } from '../store';
+import { useConnectionDraft } from './connection-draft';
+import ConnectionKey from './ConnectionKey.vue';
 
 const apis = [
   { value: 'openai-completions', label: 'OpenAI Chat Completions' },
@@ -34,7 +36,20 @@ const providers = ref<ProviderView[]>([]);
 const current = ref<ProviderView>();
 const id = ref('');
 const config = ref<NativeProvider>({ api: 'openai-completions', models: [] });
-const apiKey = ref('');
+const credentials = useConnectionDraft(
+  () => {
+    const item = current.value;
+    return (
+      item && {
+        ...item.config,
+        baseUrl: item.config.baseUrl ?? item.defaultBaseUrl,
+        hasApiKey: item.hasApiKey,
+        nativeCredential: item.nativeCredential
+      }
+    );
+  },
+  () => config.value.baseUrl ?? current.value?.defaultBaseUrl
+);
 const json = ref('');
 const jsonOpen = ref(false);
 const discovered = ref<DiscoveredModel[]>([]);
@@ -74,7 +89,7 @@ function edit(provider?: ProviderView) {
   current.value = provider;
   id.value = provider?.id ?? '';
   config.value = provider ? plain(provider.config) : { api: 'openai-completions', models: [] };
-  apiKey.value = '';
+  credentials.reset();
   discovered.value = [];
   selectedModels.value = [];
   candidatesOpen.value = false;
@@ -113,9 +128,17 @@ async function run(label: string, action: () => Promise<void>) {
   }
 }
 
-function applyJson() {
+function applyJson(submitting = false) {
   try {
-    config.value = JSON.parse(json.value);
+    const next = JSON.parse(json.value);
+    if (!next || typeof next !== 'object' || Array.isArray(next)) throw new Error('高级配置必须为 JSON 对象');
+    const before = credentials.to;
+    config.value = next;
+    credentials.finishAddress();
+    if (submitting && credentials.to !== before) {
+      error.value = '高级配置更改了服务地址，请核对上方密钥和请求头后再操作。';
+      return false;
+    }
     return true;
   } catch (cause) {
     error.value = `JSON 格式错误：${toErrorMessage(cause)}`;
@@ -130,10 +153,10 @@ function toggleJson(open: boolean) {
 }
 
 function save() {
-  if (jsonOpen.value && !applyJson()) return Promise.resolve();
+  if (jsonOpen.value && !applyJson(true)) return Promise.resolve();
   return run('save', async () => {
     const saved = id.value.trim();
-    await host().request('saveProvider', { id: saved, config: plain(config.value), apiKey: apiKey.value || undefined });
+    await host().request('saveProvider', { id: saved, config: plain(config.value), ...credentials.input() });
     await load(saved);
     status.value = '已保存，可在会话中选择。';
   });
@@ -152,6 +175,7 @@ function removeProvider() {
 }
 
 async function discover() {
+  if (jsonOpen.value && !applyJson(true)) return;
   candidatesOpen.value = false;
   await run('discover', async () => {
     discovered.value = await host().request('discoverModels', {
@@ -159,7 +183,7 @@ async function discover() {
       baseUrl: config.value.baseUrl ?? '',
       api: config.value.api ?? '',
       headers: config.value.headers && plain(config.value.headers),
-      apiKey: apiKey.value || undefined
+      ...credentials.input()
     });
     selectedModels.value = selectedModels.value.filter(modelId => candidates.value.some(item => item.id === modelId));
     if (!candidates.value.length) status.value = '没有可添加的新模型。';
@@ -270,16 +294,11 @@ function setInput(model: NativeModel, image: boolean) {
               >服务地址<AppInput
                 :model-value="config.baseUrl"
                 type="url"
-                placeholder="https://…"
+                :placeholder="current?.defaultBaseUrl ?? 'https://…'"
+                @blur="credentials.finishAddress"
                 @update:model-value="config.baseUrl = $event || undefined"
             /></label>
-            <label
-              >API 密钥<AppInput
-                v-model="apiKey"
-                type="password"
-                autocomplete="new-password"
-                :placeholder="current?.hasApiKey ? '已保存，留空保持不变' : '填入供应商提供的密钥'"
-            /></label>
+            <ConnectionKey :draft="credentials" placeholder="填入供应商提供的密钥" />
 
             <header class="model-editor-header">
               <h4 class="model-section-title">模型</h4>

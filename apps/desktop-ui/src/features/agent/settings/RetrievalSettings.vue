@@ -11,12 +11,17 @@ import { SettingsSectionView as SettingsSection } from '@/features/settings';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
 
 import { useAgentStore } from '../store';
+import { useConnectionDraft } from './connection-draft';
+import ConnectionKey from './ConnectionKey.vue';
 
 const agent = useAgentStore();
 const host = () => getDesktopApi().agentHost;
 const saved = ref<EmbeddingSettingsView | null>(null);
 const baseUrl = ref('');
-const apiKey = ref('');
+const credentials = useConnectionDraft(
+  () => saved.value,
+  () => baseUrl.value
+);
 const model = ref('');
 const dimensions = ref<number>();
 const loading = ref(true);
@@ -29,7 +34,7 @@ function show(settings: EmbeddingSettingsView | null) {
   baseUrl.value = settings?.baseUrl ?? '';
   model.value = settings?.model ?? '';
   dimensions.value = settings?.dimensions ?? undefined;
-  apiKey.value = '';
+  credentials.reset();
 }
 
 function form(): EmbeddingSettingsSave {
@@ -37,7 +42,7 @@ function form(): EmbeddingSettingsSave {
     baseUrl: baseUrl.value,
     model: model.value,
     dimensions: dimensions.value ?? null,
-    apiKey: apiKey.value || undefined
+    ...credentials.input()
   };
 }
 
@@ -93,16 +98,16 @@ function test() {
   >
     <AppForm class="agent-form retrieval-settings" :disabled="!!pending || loading || !agent.connected" @submit="save">
       <label
-        >服务地址<AppInput v-model="baseUrl" type="url" required autocomplete="off" placeholder="https://…/v1"
+        >服务地址<AppInput
+          v-model="baseUrl"
+          type="url"
+          required
+          autocomplete="off"
+          placeholder="https://…/v1"
+          @blur="credentials.finishAddress"
       /></label>
       <p class="agent-field-help">OpenAI 兼容接口的地址，请求发往这个地址下的 /embeddings。</p>
-      <label
-        >API 密钥<AppInput
-          v-model="apiKey"
-          type="password"
-          autocomplete="new-password"
-          :placeholder="saved?.hasApiKey ? '已保存，留空保持不变' : '服务不需要密钥时留空'"
-      /></label>
+      <ConnectionKey :draft="credentials" placeholder="服务不需要密钥时留空" />
       <div class="agent-form-pair">
         <label
           >模型名<AppInput

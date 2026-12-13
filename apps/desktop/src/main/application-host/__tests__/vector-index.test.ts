@@ -101,6 +101,30 @@ it('检索服务设置保存后不回显密钥，留空密钥时沿用已保存�
     await expect(save(change)).rejects.toThrow(message);
 });
 
+it('检索换端口不沿用旧密钥，转用只对确认的地址生效，测试与保存分开', async () => {
+  const other = await startEmbeddingServer();
+  try {
+    await save();
+    const next = settings({ baseUrl: other.baseUrl });
+    const transfer = { from: new URL(server.baseUrl).origin, to: new URL(other.baseUrl).origin, apiKey: true };
+    await host.execute({ method: 'testEmbedding', input: next });
+    expect(other.requests.at(-1)?.authorization).toBeUndefined();
+    await host.execute({ method: 'testEmbedding', input: { ...next, transfer } });
+    expect(other.requests.at(-1)?.authorization).toBe('Bearer sk-local');
+    await host.execute({ method: 'testEmbedding', input: { ...next, apiKey: 'replacement' } });
+    expect(other.requests.at(-1)?.authorization).toBe('Bearer replacement');
+    await host.execute({ method: 'testEmbedding', input: settings({ clearApiKey: true }) });
+    expect(server.requests.at(-1)?.authorization).toBeUndefined();
+    await host.execute({ method: 'testEmbedding', input: settings() });
+    expect(server.requests.at(-1)?.authorization).toBe('Bearer sk-local');
+    expect(await host.execute({ method: 'saveEmbeddingSettings', input: next })).toMatchObject({ hasApiKey: false });
+    await host.execute({ method: 'testEmbedding', input: next });
+    expect(other.requests.at(-1)?.authorization).toBeUndefined();
+  } finally {
+    await other.close();
+  }
+});
+
 it('测试连接按表单里的设置发送一段短文字，返回服务给出的维度', async () => {
   // 还没有保存过设置也能测试。
   expect(await host.execute({ method: 'testEmbedding', input: settings({ apiKey: 'sk-form' }) })).toEqual({

@@ -16,6 +16,7 @@ import {
 import { createBaseHostState, createFakeHost, createSampleWork } from '@/test-utils/mock-host.ts';
 
 import { SettingsView } from '../index.ts';
+import ProviderEditPage from '../ProviderEditPage.vue';
 import WorkPackagePage from '../WorkPackagePage.vue';
 
 async function flushUi() {
@@ -120,6 +121,44 @@ describe('settings 模块核心行为', () => {
     expect(captured.saved?.apiKey).toBeUndefined();
 
     wrapper.unmount();
+  });
+
+  it('手机端换地址清掉刚填的密钥，拉取和保存共用作者勾选的凭据', async () => {
+    const discovery: ModelDiscovery[] = [];
+    const host = createFakeHost({
+      onAgent(method, input) {
+        if (method !== 'discoverModels') throw new Error(`unexpected ${method}`);
+        discovery.push(input as ModelDiscovery);
+        return [];
+      }
+    });
+    setHostForTest(host.clients);
+    const provider = {
+      id: 'local',
+      hasApiKey: true,
+      config: { baseUrl: 'https://old.invalid/v1', headers: { 'X-Team': 'old' } }
+    };
+    const page = mount(ProviderEditPage, { props: { provider, saving: false } });
+    await page.get('input[type="password"]').setValue('typed');
+    const address = page.get('input[type="url"]');
+    await address.setValue('https://new.invalid');
+    await address.trigger('blur');
+    expect((page.get('input[type="password"]').element as HTMLInputElement).value).toBe('');
+    await page.get('[aria-label="继续使用原密钥"]').setValue(true);
+    await page.get('[aria-label="沿用请求头 X-Team"]').setValue(true);
+    await page
+      .findAll('button')
+      .find(btn => btn.text().includes('自动获取模型'))!
+      .trigger('click');
+    const transfer = { from: 'https://old.invalid', to: 'https://new.invalid', apiKey: true, headers: ['X-Team'] };
+    expect(discovery[0]?.transfer).toEqual(transfer);
+    page.vm.submit();
+    expect(page.emitted('save')![0]![0]).toMatchObject({ transfer });
+    await address.setValue(provider.config.baseUrl);
+    await page.get('[aria-label="清除已保存的 API 密钥"]').setValue(true);
+    page.vm.submit();
+    expect(page.emitted('save')![1]![0]).toMatchObject({ clearApiKey: true });
+    page.unmount();
   });
 
   it('可编辑单个模型的上下文、最大输出、思考与图片输入参数，以及高级配置 JSON', async () => {

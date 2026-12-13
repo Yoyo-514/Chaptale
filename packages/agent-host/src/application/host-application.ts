@@ -60,6 +60,7 @@ export interface HostApplicationOptions {
  */
 export class HostApplication {
   private readonly listeners = new Set<(event: HostEvent) => void>();
+  private readonly preparing = new Set<string>();
   private cursor = 0;
   private stopping = false;
 
@@ -223,9 +224,8 @@ export class HostApplication {
       case 'assignSession':
         return this.sessions.assign(command.input.sessionId, command.input.workId);
       case 'prompt':
-        return this.sessions
-          .live(command.input.id)
-          .prompt(
+        return this.startRequest(command.input.id, live =>
+          live.prompt(
             command.input.text,
             command.input.editorContext && structuredClone(command.input.editorContext),
             command.input.delivery,
@@ -233,13 +233,13 @@ export class HostApplication {
               references: command.input.references && structuredClone(command.input.references),
               attachments: command.input.attachments
             }
-          );
+          )
+        );
       case 'dequeue':
         return this.sessions.live(command.input.id).dequeue(command.input.delivery, command.input.index);
       case 'editMessage':
-        return this.sessions
-          .live(command.input.id)
-          .editMessage(
+        return this.startRequest(command.input.id, live =>
+          live.editMessage(
             command.input.entryId,
             command.input.text,
             command.input.editorContext && structuredClone(command.input.editorContext),
@@ -248,7 +248,8 @@ export class HostApplication {
               references: command.input.references && structuredClone(command.input.references),
               attachments: command.input.attachments
             }
-          );
+          )
+        );
       case 'locateAttachment':
         return this.sessions.locateAttachment(command.input.id, command.input.attachmentId);
       case 'switchBranch':
@@ -256,7 +257,7 @@ export class HostApplication {
       case 'cancel':
         return this.sessions.live(command.input.id).stop();
       case 'compact':
-        return this.sessions.live(command.input.id).compact();
+        return this.startRequest(command.input.id, live => live.compact());
       case 'dismissError':
         this.sessions.find(command.input.id)?.clearError();
         return;
@@ -341,13 +342,15 @@ export class HostApplication {
         return this.options.modelConfiguration.list();
       case 'saveProvider': {
         const kept = new Set(command.input.config.models?.map(item => item.id));
-        this.assertIdle(command.input.id, model => !kept.has(model));
-        await this.options.modelConfiguration.save(command.input);
+        await this.options.modelConfiguration.save(command.input, changed =>
+          this.assertIdle(command.input.id, model => changed || !kept.has(model))
+        );
         return this.emit({ kind: 'models', models: this.models() });
       }
       case 'deleteProvider':
-        this.assertIdle(command.input.id, () => true);
-        await this.options.modelConfiguration.remove(command.input.id);
+        await this.options.modelConfiguration.remove(command.input.id, () =>
+          this.assertIdle(command.input.id, () => true)
+        );
         return this.emit({ kind: 'models', models: this.models() });
       case 'discoverModels':
         return this.options.modelConfiguration.discover(command.input);
@@ -392,11 +395,26 @@ export class HostApplication {
     }
   }
 
-  /** 正在生成内容的模型不能被移除；removed 判断该供应商下的模型是否会被移除。 */
-  private assertIdle(provider: string, removed: (model: string) => boolean): void {
+  /** 附件准备和历史回退早于 running 事件。这段时间同样不能换连接。 */
+  private async startRequest(id: string, run: (live: LiveSession) => Promise<void> | void): Promise<void> {
+    const live = this.sessions.live(id);
+    const model = live.session.model;
+    if (!model || live.view.running) return run(live);
+    if (this.preparing.has(id)) throw new Error('会话正在准备请求，请稍后重试');
+    // 同一个模型重新取配置，不写入新的切换模型历史。
+    live.session.agent.state.model = this.options.modelConfiguration.requestModel(model.provider, model.id);
+    this.preparing.add(id);
+    try {
+      await run(live);
+    } finally {
+      this.preparing.delete(id);
+    }
+  }
+
+  private assertIdle(provider: string, affected: (model: string) => boolean): void {
     for (const view of this.sessions.views())
-      if (view.running && view.model?.provider === provider && removed(view.model.id))
-        throw new Error('模型正在生成内容，结束后再删除');
+      if ((view.running || this.preparing.has(view.id)) && view.model?.provider === provider && affected(view.model.id))
+        throw new Error('模型正在生成内容，请在任务结束后再删除模型或修改连接');
   }
 
   /** 按会话 id 取原生会话，供平台宿主在命令之外直接使用 SDK 能力；不新建也不取消执行者。 */

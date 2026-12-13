@@ -1,3 +1,5 @@
+import type { ConnectionCredentials } from './connection.ts';
+
 export interface ModelRef {
   provider: string;
   id: string;
@@ -13,6 +15,8 @@ export interface ModelChoice extends ModelRef {
 export interface NativeModel {
   id: string;
   name?: string;
+  baseUrl?: string;
+  headers?: Record<string, string>;
   reasoning?: boolean;
   input?: ('text' | 'image')[];
   contextWindow?: number;
@@ -26,6 +30,7 @@ export interface NativeProvider {
   api?: string;
   headers?: Record<string, string>;
   models?: NativeModel[];
+  modelOverrides?: Record<string, { headers?: Record<string, string>; [field: string]: unknown }>;
   [field: string]: unknown;
 }
 
@@ -33,22 +38,23 @@ export interface ProviderView {
   id: string;
   config: NativeProvider;
   hasApiKey: boolean;
+  /** pi 内置服务的默认地址；不把原生凭据内容传到界面。 */
+  defaultBaseUrl?: string;
+  nativeCredential?: true;
 }
 
-/** 整体替换一个供应商；apiKey 省略时保留已保存的密钥。 */
-export interface ProviderSave {
+/** 整体替换一个供应商，默认只在同源时沿用密钥。 */
+export interface ProviderSave extends ConnectionCredentials {
   id: string;
   config: NativeProvider;
-  apiKey?: string;
 }
 
-/** 按表单中的连接拉取模型列表；apiKey 省略时使用 id 对应供应商已保存的凭据。 */
-export interface ModelDiscovery {
+/** 按表单中的连接拉取模型列表，沿用与保存相同的凭据选择。 */
+export interface ModelDiscovery extends ConnectionCredentials {
   id?: string;
   baseUrl: string;
   api: string;
   headers?: Record<string, string>;
-  apiKey?: string;
 }
 
 export interface DiscoveredModel {
