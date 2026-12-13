@@ -52,17 +52,25 @@ function handleEntryTap(entry: Entry) {
   emit('update:open', false);
 }
 
-async function handleCreate() {
-  const trimmed = newTitle.value.trim();
-  if (!trimmed || creating.value) return;
+function handleCreate() {
+  const title = newTitle.value.trim();
+  if (!title || creating.value) return;
+  const section = writer.section;
+  if (writer.dirty) emit('update:open', false);
+  return writer.requestSwitch(() => create(title, section), '新建');
+}
+
+async function create(title: string, section: Entry['section']) {
   creating.value = true;
   try {
-    const created = await writer.createDocument(trimmed, writer.section);
+    const created = await writer.createDocument(title, section);
     if (created) {
       newTitle.value = '';
       showCreate.value = false;
       emit('update:open', false);
     }
+  } catch (error) {
+    writer.notice = error instanceof Error ? error.message : String(error);
   } finally {
     creating.value = false;
   }

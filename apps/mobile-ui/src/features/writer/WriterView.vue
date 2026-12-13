@@ -30,9 +30,7 @@ const workSwitcherOpen = ref(false);
 const editorFocused = ref(false);
 const editorEl = ref<HTMLTextAreaElement | null>(null);
 
-type PendingSwitch = { kind: 'entry'; entry: Entry } | { kind: 'work'; workId: string };
-const unsavedConfirmOpen = ref(false);
-const pendingSwitch = ref<PendingSwitch | null>(null);
+const switchAction = computed(() => writer.pendingSwitch?.action);
 
 const showSymbolBar = computed(() => keyboard.open.value && editorFocused.value && writer.activeDocument !== null);
 
@@ -68,47 +66,12 @@ function handleInsertSymbol(symbol: QuickSymbol) {
 
 function requestEntrySwitch(entry: Entry) {
   if (writer.activeDocument?.id === entry.id) return;
-  if (writer.dirty) {
-    pendingSwitch.value = { kind: 'entry', entry };
-    unsavedConfirmOpen.value = true;
-    return;
-  }
-  void writer.openEntry(entry);
+  writer.requestSwitch(() => writer.openEntry(entry));
 }
 
 function requestWorkSwitch(workId: string | null) {
   if (!workId || workId === worksStore.activeWorkId) return;
-  if (writer.dirty) {
-    pendingSwitch.value = { kind: 'work', workId };
-    unsavedConfirmOpen.value = true;
-    return;
-  }
-  worksStore.selectWork(workId);
-}
-
-async function runPendingSwitch() {
-  const action = pendingSwitch.value;
-  pendingSwitch.value = null;
-  if (!action) return;
-  if (action.kind === 'entry') {
-    await writer.openEntry(action.entry);
-  } else {
-    worksStore.selectWork(action.workId);
-  }
-}
-
-async function handleSaveAndSwitch() {
-  const ok = await writer.save();
-  if (ok) {
-    await runPendingSwitch();
-  } else {
-    pendingSwitch.value = null;
-  }
-}
-
-async function handleDiscardAndSwitch() {
-  await writer.discardUnsavedChanges();
-  await runPendingSwitch();
+  writer.requestSwitch(() => worksStore.selectWork(workId));
 }
 
 async function handleQuickCreateChapter() {
@@ -224,17 +187,19 @@ async function handleQuickCreateChapter() {
       :selected-work-id="worksStore.activeWorkId"
       :allow-independent="false"
       @select="requestWorkSwitch"
+      @create="run => writer.requestSwitch(run, '新建')"
     />
 
     <ConfirmSheet
-      v-model:open="unsavedConfirmOpen"
+      :open="Boolean(switchAction)"
       title="当前文稿有未保存修改"
-      message="切换前是否保存当前更改？"
-      confirm-label="保存并切换"
-      secondary-label="放弃修改并切换"
+      :message="`${switchAction}前是否保存当前更改？`"
+      :confirm-label="`保存并${switchAction}`"
+      :secondary-label="`放弃修改并${switchAction}`"
       cancel-label="继续编辑"
-      @confirm="handleSaveAndSwitch"
-      @secondary="handleDiscardAndSwitch"
+      @confirm="writer.resolveSwitch('save')"
+      @secondary="writer.resolveSwitch('discard')"
+      @cancel="writer.resolveSwitch('cancel')"
     />
   </div>
 </template>

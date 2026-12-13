@@ -21,6 +21,7 @@ withDefaults(
 const emit = defineEmits<{
   'update:open': [value: boolean];
   select: [workId: string | null];
+  create: [run: () => Promise<void>];
 }>();
 
 const worksStore = useWorksStore();
@@ -40,24 +41,30 @@ function handleFocus(event: FocusEvent) {
   target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
-async function handleCreate() {
-  const trimmed = newTitle.value.trim();
-  if (!trimmed || creating.value) return;
+function handleCreate() {
+  const title = newTitle.value.trim();
+  if (!title || creating.value) return;
+  const kind = newKind.value;
+  emit('update:open', false);
+  emit('create', () => create(title, kind));
+}
+
+async function create(title: string, kind: Work['kind']) {
   creating.value = true;
   errorText.value = '';
   try {
-    const created = await worksStore.createWork(trimmed, newKind.value);
+    const created = await worksStore.createWork(title, kind);
     if (!created) {
       errorText.value = worksStore.notice || '创建作品失败';
       return;
     }
     newTitle.value = '';
-    emit('select', created.id);
-    emit('update:open', false);
+    choose(created.id);
   } catch (error) {
     errorText.value = error instanceof Error ? error.message : String(error);
   } finally {
     creating.value = false;
+    if (errorText.value) emit('update:open', true);
   }
 }
 </script>

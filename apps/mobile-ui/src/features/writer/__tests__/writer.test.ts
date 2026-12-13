@@ -1,6 +1,6 @@
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { nextTick } from 'vue';
 
 import type { Document, Entry, RecoveryDraft, SaveDocumentInput } from '@chaptale/creation/contracts';
@@ -185,6 +185,159 @@ describe('writer 模块核心行为', () => {
 
     writer.dispose();
     works.dispose();
+  });
+
+  async function startCreation(text = '刚输入的正文', save?: () => Promise<{ ok: true; value: Entry }>) {
+    const work = createSampleWork();
+    const entry = createSampleEntry();
+    const next = createSampleWork({ id: 'work-2', title: '新剧本', kind: 'script' });
+    let createdWork = false;
+    let createdEntry: Entry | undefined;
+    const host = createFakeHost({
+      onCreation(method, input) {
+        if (method === 'listWorks') return { ok: true, value: createdWork ? [work, next] : [work] };
+        if (method === 'listEntries')
+          return {
+            ok: true,
+            value:
+              (input as { workId: string }).workId === next.id ? [] : createdEntry ? [entry, createdEntry] : [entry]
+          };
+        if (method === 'readDocument') {
+          const first = (input as { documentId: string }).documentId === entry.id;
+          return {
+            ok: true,
+            value: {
+              ...(first ? entry : createdEntry!),
+              kind: 'document',
+              format: 'markdown',
+              content: first ? '原文' : '',
+              attributes: null
+            }
+          };
+        }
+        if (method === 'readDraftState') return { ok: true, value: { version: null, draft: null } };
+        if (method === 'writeDraft') return { ok: true, value: { version: 'd1', draft: null } };
+        if (method === 'saveDocument') return save ? save() : { ok: true, value: entry };
+        if (method === 'createEntry') {
+          const { section, title } = input as { section: Entry['section']; title: string };
+          createdEntry = createSampleEntry({ id: 'entry-2', title, section });
+          return { ok: true, value: createdEntry };
+        }
+        if (method === 'createWork') {
+          createdWork = true;
+          return { ok: true, value: next };
+        }
+        throw new Error(`unexpected ${method}`);
+      }
+    });
+    setHostForTest(host.clients);
+    const works = useWorksStore();
+    const writer = useWriterStore();
+    await works.init();
+    await writer.init();
+    const page = mount(WriterView, {
+      props: { agentRunning: false, pendingReviewCount: 0 },
+      global: { stubs: { teleport: true } }
+    });
+    onTestFinished(() => {
+      page.unmount();
+      writer.dispose();
+      works.dispose();
+    });
+    const click = (label: string) =>
+      page
+        .findAll('button')
+        .find(button => button.text() === label)!
+        .trigger('click');
+    const writes = () =>
+      host.creationCalls.filter(call => ['saveDocument', 'createEntry', 'createWork'].includes(call.method));
+    await page.get('textarea').setValue(text);
+    await page.get('[aria-label="打开目录"]').trigger('click');
+    return { page, writer, works, entry, work, click, writes };
+  }
+
+  it('正文没有修改时直接创建并打开章节', async () => {
+    const { page, writer, writes } = await startCreation('原文');
+    await page.get('[aria-label="新建章节"]').trigger('click');
+    await page.get('[placeholder="输入章节名称"]').setValue('第二章');
+    await page.get('form').trigger('submit');
+    await flushPromises();
+    expect(page.text()).not.toContain('当前文稿有未保存修改');
+    expect(writes()).toMatchObject([{ method: 'createEntry', input: { title: '第二章', section: 'manuscript' } }]);
+    expect(writer.activeDocument?.title).toBe('第二章');
+  });
+
+  it.each(['继续编辑', '保存并新建', '放弃修改并新建'])('刚输入正文就新建资料：%s', async choice => {
+    const { page, writer, entry, work, click, writes } = await startCreation();
+    await click('资料');
+    await page.get('[aria-label="新建资料"]').trigger('click');
+    await page.get('[placeholder="输入资料名称"]').setValue('人物');
+    await page.get('form').trigger('submit');
+    await flushPromises();
+    expect(writes()).toEqual([]);
+    expect(page.text()).toContain('当前文稿有未保存修改');
+    await click(choice);
+    await flushPromises();
+    if (choice === '继续编辑') {
+      expect(writes()).toEqual([]);
+      expect(writer.activeDocument?.id).toBe(entry.id);
+      expect(writer.content).toBe('刚输入的正文');
+      expect(writer.dirty).toBe(true);
+    } else {
+      const created = { method: 'createEntry', input: { title: '人物', section: 'resource', workId: work.id } };
+      expect(writes()).toMatchObject(
+        choice === '保存并新建' ? [{ method: 'saveDocument', input: { content: '刚输入的正文' } }, created] : [created]
+      );
+      expect(writer.activeDocument).toMatchObject({ title: '人物', section: 'resource' });
+    }
+  });
+
+  it('新建作品前可取消，确认保存后才创建并切换到所选的剧本', async () => {
+    const { page, works, work, writer, click, writes } = await startCreation();
+    await click(work.title);
+    await click('剧本');
+    await page.get('[placeholder="输入作品名称"]').setValue('新剧本');
+    await page.get('form').trigger('submit');
+    await flushPromises();
+    expect(writes()).toEqual([]);
+    await click('继续编辑');
+    expect(works.activeWorkId).toBe(work.id);
+    expect(writer.content).toBe('刚输入的正文');
+    await page.get('[aria-label="打开目录"]').trigger('click');
+    await click(work.title);
+    await page.get('[placeholder="输入作品名称"]').setValue('新剧本');
+    await page.get('form').trigger('submit');
+    await click('保存并新建');
+    await flushPromises();
+    expect(writes()).toMatchObject([
+      { method: 'saveDocument', input: { content: '刚输入的正文' } },
+      { method: 'createWork', input: { kind: 'script', title: '新剧本' } }
+    ]);
+    expect(works.activeWorkId).toBe('work-2');
+  });
+
+  it.each(['保存失败', '保存期间继续输入'])('新建章节时%s，不创建也不离开当前文稿', async reason => {
+    let complete!: () => void;
+    const waiting = new Promise<void>(resolve => {
+      complete = resolve;
+    });
+    const { page, writer, entry, click, writes } = await startCreation('刚输入的正文', async () => {
+      await waiting;
+      if (reason === '保存失败') throw new Error('磁盘不可用');
+      return { ok: true, value: entry };
+    });
+    await page.get('[aria-label="新建章节"]').trigger('click');
+    await page.get('[placeholder="输入章节名称"]').setValue('第二章');
+    await page.get('form').trigger('submit');
+    await click('保存并新建');
+    await flushPromises();
+    if (reason === '保存期间继续输入') await page.get('textarea').setValue('后续输入');
+    complete();
+    await flushPromises();
+    expect(writes()).toMatchObject([{ method: 'saveDocument', input: { content: '刚输入的正文' } }]);
+    expect(writer.activeDocument?.id).toBe(entry.id);
+    expect(writer.dirty).toBe(true);
+    expect(writer.content).toBe(reason === '保存失败' ? '刚输入的正文' : '后续输入');
   });
 
   it('按父子层级展平目录并支持折叠卷目录', () => {

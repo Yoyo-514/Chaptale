@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, ref, watch } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 
 import type {
   Document,
@@ -46,6 +46,24 @@ export const useWriterStore = defineStore('mobile-writer', () => {
     () => activeDocument.value !== null && (content.value !== savedContent.value || title.value !== savedTitle.value)
   );
   const wordCount = computed(() => countDocumentWords(content.value));
+
+  // 写作页常驻。对话页新建作品也会切换当前作品，共用写作页的未保存确认。
+  type SwitchAction = { action: '切换' | '新建'; run: () => void | Promise<unknown> };
+  const pendingSwitch = shallowRef<SwitchAction | null>(null);
+
+  function requestSwitch(run: SwitchAction['run'], action: SwitchAction['action'] = '切换') {
+    if (!dirty.value) return run();
+    pendingSwitch.value = { action, run };
+  }
+
+  async function resolveSwitch(choice: 'save' | 'discard' | 'cancel') {
+    const pending = pendingSwitch.value!;
+    pendingSwitch.value = null;
+    if (choice === 'cancel') return;
+    if (choice === 'save' && !(await save())) return;
+    if (choice === 'discard') await discardUnsavedChanges();
+    return pending.run();
+  }
 
   function clearDraftTimer() {
     if (draftTimer !== null) {
@@ -520,6 +538,9 @@ export const useWriterStore = defineStore('mobile-writer', () => {
     conflictDocument,
     dirty,
     wordCount,
+    pendingSwitch,
+    requestSwitch,
+    resolveSwitch,
     init,
     dispose,
     refreshEntries,

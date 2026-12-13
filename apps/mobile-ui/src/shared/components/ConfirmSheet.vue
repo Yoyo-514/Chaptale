@@ -23,7 +23,13 @@ const emit = defineEmits<{
   'update:open': [value: boolean];
   confirm: [];
   secondary: [];
+  cancel: [];
 }>();
+
+function handleCancel() {
+  emit('update:open', false);
+  emit('cancel');
+}
 
 function handleConfirm() {
   emit('update:open', false);
@@ -37,13 +43,13 @@ function handleSecondary() {
 </script>
 
 <template>
-  <BottomSheet :open="open" :title="title" @update:open="emit('update:open', $event)">
+  <BottomSheet :open="open" :title="title" @update:open="handleCancel">
     <p class="confirm-message">{{ message }}</p>
     <div class="confirm-actions" :class="{ 'is-stacked': Boolean(secondaryLabel) }">
       <button v-if="secondaryLabel" type="button" class="m-secondary-btn" @click="handleSecondary">
         {{ secondaryLabel }}
       </button>
-      <button type="button" class="m-secondary-btn" @click="emit('update:open', false)">
+      <button type="button" class="m-secondary-btn" @click="handleCancel">
         {{ cancelLabel }}
       </button>
       <button type="button" :class="danger ? 'm-danger-btn' : 'm-primary-btn'" @click="handleConfirm">

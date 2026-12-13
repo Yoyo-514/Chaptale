@@ -4,6 +4,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import type { EditMode } from '@chaptale/agent-host/protocol';
 
 import { WorkSwitcherSheet } from '@/features/works';
+import { useWriterStore } from '@/features/writer';
 import { ConfirmSheet } from '@/shared';
 
 import HistoryDrawer from './HistoryDrawer.vue';
@@ -21,6 +22,7 @@ const emit = defineEmits<{
 }>();
 
 const agent = useAgentStore();
+const writer = useWriterStore();
 
 const historyOpen = ref(false);
 const modelPickerOpen = ref(false);
@@ -223,6 +225,7 @@ async function handleRejectAll() {
       :selected-work-id="agent.chatWorkId"
       :allow-independent="true"
       @select="agent.selectChatWork"
+      @create="run => writer.requestSwitch(run, '新建')"
     />
 
     <ConfirmSheet

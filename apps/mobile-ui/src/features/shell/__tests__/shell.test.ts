@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { nextTick } from 'vue';
@@ -40,7 +40,7 @@ describe('shell 导航与常驻写作主页', () => {
       },
       onAgent(method) {
         if (method === 'state') return createBaseHostState();
-        if (method === 'history') return [];
+        if (method === 'history' || method === 'listSessionCleanup') return [];
         if (method === 'providers') return [];
         if (method === 'approve') return undefined;
         throw new Error(`unexpected ${method}`);
@@ -69,6 +69,24 @@ describe('shell 导航与常驻写作主页', () => {
     shell.openChat();
     await nextTick();
     expect(shell.overlay).toBe('chat');
+
+    // 对话页也能新建作品。返回键应先取消写作页的未保存确认，不创建作品或关闭对话。
+    await wrapper.get('[aria-label="历史对话"]').trigger('click');
+    document.querySelector<HTMLButtonElement>('[aria-label="历史对话"] .scope-btn')!.click();
+    await nextTick();
+    const title = document.querySelector<HTMLInputElement>('[placeholder="输入作品名称"]')!;
+    title.value = '另一本书';
+    title.dispatchEvent(new Event('input'));
+    await nextTick();
+    title.form!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await flushPromises();
+    expect(document.body.textContent).toContain('保存并新建');
+    expect(triggerBackForTest()).toBe(true);
+    await nextTick();
+    expect(document.body.textContent).not.toContain('保存并新建');
+    expect(shell.overlay).toBe('chat');
+    expect(host.creationCalls.some(call => call.method === 'createWork')).toBe(false);
+    expect(writer.content).toBe('原文加上未保存灵感');
 
     shell.openSettings('chat', 'providers');
     await nextTick();

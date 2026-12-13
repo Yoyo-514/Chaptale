@@ -93,7 +93,6 @@ export const useWorksStore = defineStore('mobile-works', () => {
     notice.value = '';
     prefs.log(`新建作品：${res.value.title}`);
     await refresh();
-    selectWork(res.value.id);
     return res.value;
   }
 
