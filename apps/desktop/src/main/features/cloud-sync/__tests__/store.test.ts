@@ -4,6 +4,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { TokenVault, type SafeStorageLike } from '../../../infra/security/token-vault';
+import { CloudAccounts } from '../accounts';
+import { createDropboxAdapter } from '../providers/dropbox/provider';
 import { CloudSyncStore } from '../store';
 
 /** 内存实现：与 Electron `safeStorage` 同形，只为验证存储行为而非加密强度。 */
@@ -45,7 +47,12 @@ describe('云同步本机状态', () => {
     expect(account.displayName).toBe('writer@example.com');
     expect(account.connectedAt).toEqual(expect.any(String));
     expect(await store.listAccounts()).toEqual([
-      { provider: 'dropbox', displayName: 'writer@example.com', connectedAt: account.connectedAt }
+      {
+        provider: 'dropbox',
+        displayName: 'writer@example.com',
+        connectedAt: account.connectedAt,
+        encryption: 'encrypted'
+      }
     ]);
     expect(await store.listBackupAccounts()).toEqual([{ provider: 'dropbox', accountId: 'writer-id' }]);
     expect(await store.readCredential('dropbox')).toEqual({
@@ -57,6 +64,92 @@ describe('云同步本机状态', () => {
 
     expect(raw).not.toContain('refresh-secret');
     expect(raw).toContain('writer@example.com');
+  });
+  it('授权期间系统加密失效时不落盘，重新登录的同意不沿用到下一次', async () => {
+    let available = true;
+    let opened = 0;
+    const vault = new TokenVault({ ...storage, isAsyncEncryptionAvailable: async () => available });
+    const local = new CloudSyncStore(vault, file);
+    const accounts = new CloudAccounts({
+      store: local,
+      adapters: [
+        {
+          ...createDropboxAdapter(),
+          oauth: () => ({
+            clientId: 'offline',
+            authorizeEndpoint: 'https://provider.invalid/authorize',
+            scopes: [],
+            redirectPort: 0,
+            redirectUri: port => `http://127.0.0.1:${port}/`
+          }),
+          exchangeCode: async () => ({
+            credential: { refreshToken: 'offline-token' },
+            profile: { accountId: 'offline', displayName: '测试' }
+          })
+        }
+      ],
+      openExternal: async url => {
+        opened++;
+        available = false;
+        const params = new URL(url).searchParams;
+        const callback = new URL(params.get('redirect_uri')!);
+        callback.searchParams.set('code', 'offline-code');
+        callback.searchParams.set('state', params.get('state')!);
+        await (await fetch(callback)).text();
+      }
+    });
+    expect(await accounts.beginAuth('dropbox')).toMatchObject({ ok: false, code: 'failed' });
+    expect(await accounts.getState()).toMatchObject({ encryptionAvailable: false, accounts: [] });
+    expect(await accounts.beginAuth('dropbox', true)).toMatchObject({ ok: true, account: { encryption: 'plaintext' } });
+    expect(await accounts.beginAuth('dropbox')).toMatchObject({ ok: false, code: 'failed' });
+    expect(opened).toBe(2);
+    expect(await local.readCredential('dropbox')).toEqual({ refreshToken: 'offline-token' });
+  });
+  it('旧未加密账户重开时只标记不改写，手动加密失败可重试且不影响另一个账户', async () => {
+    const input = {
+      provider: 'dropbox' as const,
+      displayName: '测试',
+      accountId: 'offline',
+      credential: { refreshToken: 'offline-token' }
+    };
+    const locked = new CloudSyncStore(
+      new TokenVault({ ...storage, isAsyncEncryptionAvailable: async () => false }),
+      file
+    );
+    await expect(locked.saveAccount(input)).rejects.toThrow('未加密');
+    expect(await locked.listAccounts()).toEqual([]);
+    const old = await locked.saveAccount({ ...input, allowPlaintext: true });
+    await locked.saveAccount({ ...input, provider: 'onedrive', allowPlaintext: true });
+    const original = await readFile(file, 'utf8');
+    expect((await store.listAccounts())[0]).toEqual({
+      provider: 'dropbox',
+      displayName: '测试',
+      connectedAt: old.connectedAt,
+      encryption: 'plaintext'
+    });
+    expect(await store.readCredential('dropbox')).toEqual(input.credential);
+    await expect(locked.encryptAccount('dropbox')).rejects.toThrow('未加密');
+    const failing = new CloudSyncStore(
+      new TokenVault({
+        ...storage,
+        encryptStringAsync: async () => {
+          throw new Error('加密失败');
+        }
+      }),
+      file
+    );
+    await expect(failing.encryptAccount('dropbox')).rejects.toThrow('加密失败');
+    expect(await readFile(file, 'utf8')).toBe(original);
+    await store.encryptAccount('dropbox');
+    const reopened = new CloudSyncStore(new TokenVault(storage), file);
+    expect(await reopened.listAccounts()).toEqual([
+      { ...old, encryption: 'encrypted' },
+      expect.objectContaining({ provider: 'onedrive', encryption: 'plaintext' })
+    ]);
+    expect(await reopened.readCredential('dropbox', 'offline')).toEqual(input.credential);
+    await expect(locked.readCredential('dropbox')).rejects.toThrow('密钥环不可用');
+    await locked.removeAccount('dropbox');
+    expect(await locked.listBackupAccounts()).toEqual([{ provider: 'onedrive', accountId: 'offline' }]);
   });
   it('重新打开同一文件仍能读回凭据，同服务商重复授权按覆盖处理', async () => {
     await store.saveAccount({

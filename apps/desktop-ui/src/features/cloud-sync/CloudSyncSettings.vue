@@ -15,7 +15,7 @@ onMounted(() => {
   <SettingsSection
     title="云端账户"
     title-id="settings-cloud-sync-title"
-    description="登录 Dropbox 或 OneDrive 后，可以在作品库把作品备份到云端、从云端恢复。凭据经系统密钥环加密后保存在本机。"
+    description="登录 Dropbox 或 OneDrive 后，可以在作品库备份和恢复作品。登录凭据保存在本机，各账户的加密状态见下方。"
     ><div class="cloud-sync"><CloudAccounts /></div
   ></SettingsSection>
 </template>

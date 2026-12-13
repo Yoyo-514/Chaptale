@@ -41,7 +41,8 @@ beforeEach(async () => {
   store.state = {
     availability: [],
     authorizing: null,
-    accounts: [{ provider: 'dropbox', displayName: '作者', connectedAt: newer }]
+    encryptionAvailable: true,
+    accounts: [{ provider: 'dropbox', displayName: '作者', encryption: 'encrypted', connectedAt: newer }]
   };
   store.backups = [backup(newer)];
   store.restoreOpen = true;

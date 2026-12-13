@@ -10,6 +10,12 @@ const REMOTE_ID = Type.String({ minLength: 1, maxLength: 2048 });
 /** 无参数频道：状态查询与取消授权都只认空参数。 */
 export const CloudNoArgsValidator = Compile(Type.Tuple([]));
 
+export const CloudAuthArgsSchema = Type.Object(
+  { provider: CloudProviderSchema, allowPlaintext: Type.Optional(Type.Literal(true)) },
+  { additionalProperties: false }
+);
+export const CloudAuthArgsValidator = Compile(Type.Tuple([CloudAuthArgsSchema]));
+
 export const CloudProviderArgsSchema = Type.Object({ provider: CloudProviderSchema }, { additionalProperties: false });
 export const CloudProviderArgsValidator = Compile(Type.Tuple([CloudProviderArgsSchema]));
 

@@ -5,6 +5,7 @@ import type { CreationClient } from '@chaptale/creation/contracts';
 import { EditCommandValidator } from '../../../bridge/app';
 import { IPC_CHANNELS } from '../../../bridge/channels';
 import {
+  CloudAuthArgsValidator,
   CloudBackupWorkArgsValidator,
   CloudBackupFileArgsValidator,
   CloudDiscardDownloadArgsValidator,
@@ -80,7 +81,8 @@ const expectedRegistrations: Registration[] = [
   trusted(IPC_CHANNELS.dataDirectory.select),
   validated(IPC_CHANNELS.dataDirectory.choose, ChooseDataDirectoryArgsValidator),
   validated(IPC_CHANNELS.cloudSync.getState, CloudNoArgsValidator),
-  validated(IPC_CHANNELS.cloudSync.beginAuth, CloudProviderArgsValidator),
+  validated(IPC_CHANNELS.cloudSync.beginAuth, CloudAuthArgsValidator),
+  validated(IPC_CHANNELS.cloudSync.encryptAccount, CloudProviderArgsValidator),
   validated(IPC_CHANNELS.cloudSync.cancelAuth, CloudNoArgsValidator),
   validated(IPC_CHANNELS.cloudSync.signOut, CloudProviderArgsValidator),
   validated(IPC_CHANNELS.cloudSync.backupWork, CloudBackupWorkArgsValidator),

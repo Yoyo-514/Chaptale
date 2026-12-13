@@ -19,7 +19,7 @@ export type AppContext = {
 export function createAppContext(): AppContext {
   const settingsService = new SettingsService();
   const dataDirectory = new DataDirectory(settingsService);
-  // 云端账户落应用配置目录：凭据经 safeStorage 加密后存盘。
+  // 网盘凭据单独存放，由 TokenVault 按系统加密能力与本次授权选择保存。
   const cloudSyncService = new CloudSyncService({
     adapters: createCloudProviderAdapters(),
     store: new CloudSyncStore(

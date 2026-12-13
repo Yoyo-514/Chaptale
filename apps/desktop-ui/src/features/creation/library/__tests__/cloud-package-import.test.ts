@@ -52,7 +52,15 @@ beforeEach(() => {
     cloudSync: {
       getState: async () => ({
         availability: [{ provider: 'dropbox', configured: true }],
-        accounts: [{ provider: 'dropbox', displayName: '作者', connectedAt: new Date(time).toISOString() }],
+        encryptionAvailable: true,
+        accounts: [
+          {
+            provider: 'dropbox',
+            displayName: '作者',
+            encryption: 'encrypted',
+            connectedAt: new Date(time).toISOString()
+          }
+        ],
         authorizing: null
       }),
       listBackups: async () => ({ ok: true, backups: [{ id: `/${name}`, name }] }),

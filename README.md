@@ -92,7 +92,9 @@ Windows 安装包目前未签名，macOS 版没有 Developer ID 签名，也没�
 
 应用设置、模型配置、全局的 Skills 和 MCP 配置在 `~/.chaptale/`，不随数据文件夹移动。
 
-模型服务、embedding 服务和生图服务的密钥保存在 `~/.chaptale/pi/config/` 的 `models.json`、`embedding.json`、`image-generation.json` 里，没有加密，不要把这个目录同步或发给别人。Dropbox、OneDrive 的登录凭据经系统加密后保存。
+模型服务、embedding 服务和生图服务的密钥保存在 `~/.chaptale/pi/config/` 的 `models.json`、`embedding.json`、`image-generation.json` 里，没有加密，不要把这个目录同步或发给别人。
+
+Dropbox、OneDrive 的登录凭据优先使用系统密钥环加密。系统加密不可用时，只有明确同意，应用才会在本机保存未加密的凭据。能读取配置文件的人也能读取这些凭据。打开“设置 → 云端账户”查看各账户的加密状态。系统加密恢复后，刷新账户，点“改为加密保存”即可加密原有凭据，不必重新登录。
 
 会话内容和 Agent 读取的作品内容会发给你配置的模型服务。作品文字从你点“建立索引”起才会发给 embedding 服务，之后按意思查找时，查找的问题也会发过去。
 

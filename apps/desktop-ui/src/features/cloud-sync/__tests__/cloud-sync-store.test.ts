@@ -1,3 +1,4 @@
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,6 +7,7 @@ import type { CloudAccount, CloudSyncState } from '@chaptale/desktop/bridge';
 import { useNotificationStore } from '@/features/notifications';
 import { useSettingsStore } from '@/features/settings';
 
+import CloudAccounts from '../components/CloudAccounts.vue';
 import { useCloudSyncStore } from '../store';
 
 type CloudSyncApi = NonNullable<typeof window.chaptaleDesktop>['cloudSync'];
@@ -13,10 +15,16 @@ type CloudSyncApi = NonNullable<typeof window.chaptaleDesktop>['cloudSync'];
 const account: CloudAccount = {
   provider: 'dropbox',
   displayName: 'writer@example.com',
+  encryption: 'encrypted',
   connectedAt: '2026-09-13T00:00:00.000Z'
 };
 
-const second: CloudAccount = { provider: 'onedrive', displayName: '写作', connectedAt: '2026-09-14T00:00:00.000Z' };
+const second: CloudAccount = {
+  provider: 'onedrive',
+  displayName: '写作',
+  encryption: 'encrypted',
+  connectedAt: '2026-09-14T00:00:00.000Z'
+};
 const older = {
   id: '/雨夜_2026-11-20_0900.chaptale',
   name: '雨夜_2026-11-20_0900.chaptale',
@@ -35,6 +43,7 @@ function cloudState(accounts: CloudAccount[] = []): CloudSyncState {
       { provider: 'onedrive', configured: true }
     ],
     accounts,
+    encryptionAvailable: true,
     authorizing: null
   };
 }
@@ -43,6 +52,7 @@ function installApi(overrides: Partial<CloudSyncApi> = {}) {
   const api: CloudSyncApi = {
     getState: vi.fn().mockResolvedValue(cloudState()),
     beginAuth: vi.fn(),
+    encryptAccount: vi.fn(),
     cancelAuth: vi.fn().mockResolvedValue(undefined),
     signOut: vi.fn().mockResolvedValue(cloudState()),
     backupWork: vi.fn(),
@@ -79,6 +89,46 @@ describe('云端账户与作品包备份', () => {
 
     expect(store.error).toBe('主进程未响应');
     expect(store.isLoading).toBe(false);
+  });
+  it('不可加密时登录需单独确认，取消不登录，旧记录可手动改为加密保存', async () => {
+    const unencrypted = { ...account, encryption: 'plaintext' as const };
+    const state = { ...cloudState(), encryptionAvailable: false };
+    const api = installApi({
+      beginAuth: vi.fn().mockResolvedValue({ ok: true, account: unencrypted }),
+      getState: vi.fn().mockResolvedValue({ ...state, accounts: [unencrypted] }),
+      encryptAccount: vi.fn().mockResolvedValue(cloudState([account]))
+    });
+    const cloud = useCloudSyncStore();
+    cloud.state = state;
+    const page = mount(CloudAccounts, { attachTo: document.body });
+    const button = (label: string) =>
+      [...document.querySelectorAll('button')].find(item => item.textContent?.trim() === label)!;
+    try {
+      button('登录').click();
+      await flushPromises();
+      expect(api.beginAuth).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('Dropbox');
+      button('取消').click();
+      await flushPromises();
+      expect(api.beginAuth).not.toHaveBeenCalled();
+      button('登录').click();
+      await flushPromises();
+      button('允许未加密保存').click();
+      await flushPromises();
+      expect(api.beginAuth).toHaveBeenCalledExactlyOnceWith({ provider: 'dropbox', allowPlaintext: true });
+      expect(page.text()).toContain('凭据未加密');
+      expect(page.text()).not.toContain('改为加密保存');
+      cloud.state!.encryptionAvailable = true;
+      await flushPromises();
+      button('改为加密保存').click();
+      await flushPromises();
+      expect(api.encryptAccount).toHaveBeenCalledExactlyOnceWith({ provider: 'dropbox' });
+      expect(page.text()).toContain('凭据已加密');
+      expect(page.text()).not.toContain('凭据未加密');
+    } finally {
+      page.unmount();
+      document.body.replaceChildren();
+    }
   });
   it('登录成功后刷新账户', async () => {
     installApi({

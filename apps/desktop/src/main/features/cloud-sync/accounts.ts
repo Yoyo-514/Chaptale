@@ -24,12 +24,13 @@ export class CloudAccounts {
         provider,
         configured: Boolean(this.adapter(provider)?.oauth())
       })),
+      encryptionAvailable: await this.options.store.encryptionAvailable(),
       accounts: await this.options.store.listAccounts(),
       authorizing: this.authorizing
     };
   }
 
-  async beginAuth(provider: CloudProvider): Promise<CloudAuthResult> {
+  async beginAuth(provider: CloudProvider, allowPlaintext = false): Promise<CloudAuthResult> {
     const adapter = this.adapter(provider);
     const oauth = adapter?.oauth();
     const label = CLOUD_PROVIDER_LABELS[provider];
@@ -48,6 +49,10 @@ export class CloudAccounts {
     const controller = new AbortController();
     this.controller = controller;
     try {
+      if (!allowPlaintext && !(await this.options.store.encryptionAvailable())) {
+        return { ok: false, code: 'failed', message: '系统加密不可用。请刷新账户后重新登录，选择是否允许未加密保存。' };
+      }
+      controller.signal.throwIfAborted();
       const flow = await runAuthorizationCodeFlow({
         ...oauth,
         openExternal: this.options.openExternal,
@@ -61,8 +66,16 @@ export class CloudAccounts {
         signal: controller.signal
       });
       controller.signal.throwIfAborted();
-      const account = await this.options.store.saveAccount({ provider, ...profile, credential });
-      return { ok: true, account };
+      try {
+        const account = await this.options.store.saveAccount({ provider, ...profile, credential, allowPlaintext });
+        return { ok: true, account };
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'failed',
+          message: `${label} 登录凭据未保存：${error instanceof Error ? error.message : String(error)}`
+        };
+      }
     } catch (error) {
       return controller.signal.aborted
         ? { ok: false, code: 'canceled', message: '已取消登录' }

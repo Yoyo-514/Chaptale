@@ -1,10 +1,4 @@
-/**
- * 云同步凭据的加密封装。
- *
- * 与 API Key 明文落盘的旧惯例不同：云 token 泄了等于把整个网盘交出去，两者不该同规格。
- * safeStorage 在缺少密钥环的 Linux 桌面上会不可用，那种情况**如实上报降级**——
- * 凭据要落盘是作者的选择，但应用不能在这件事上撒谎。
- */
+/** 云同步凭据仅在系统加密不可用且作者明确同意时才允许未加密保存。 */
 export type SealedSecret = {
   encryption: 'encrypted' | 'plaintext';
   /** base64；`plaintext` 时是原文的 base64，只为让文件形状统一。 */
@@ -21,11 +15,16 @@ export type SafeStorageLike = {
 export class TokenVault {
   constructor(private readonly storage: SafeStorageLike) {}
 
-  async seal(value: string): Promise<SealedSecret> {
-    if (await this.storage.isAsyncEncryptionAvailable()) {
+  encryptionAvailable(): Promise<boolean> {
+    return this.storage.isAsyncEncryptionAvailable();
+  }
+
+  async seal(value: string, allowPlaintext = false): Promise<SealedSecret> {
+    if (await this.encryptionAvailable()) {
       return { encryption: 'encrypted', payload: (await this.storage.encryptStringAsync(value)).toString('base64') };
     }
 
+    if (!allowPlaintext) throw new Error('系统加密不可用，未获准以未加密方式保存凭据。请刷新账户后重试。');
     return { encryption: 'plaintext', payload: Buffer.from(value, 'utf8').toString('base64') };
   }
 

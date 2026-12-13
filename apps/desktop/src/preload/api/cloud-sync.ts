@@ -7,7 +7,8 @@ import type { ChaptaleDesktopApi } from '../../bridge/contracts';
 export function createCloudSyncApi(): ChaptaleDesktopApi['cloudSync'] {
   return {
     getState: () => ipcRenderer.invoke(IPC_CHANNELS.cloudSync.getState),
-    beginAuth: (args: CloudProviderArgs) => ipcRenderer.invoke(IPC_CHANNELS.cloudSync.beginAuth, args),
+    beginAuth: args => ipcRenderer.invoke(IPC_CHANNELS.cloudSync.beginAuth, args),
+    encryptAccount: args => ipcRenderer.invoke(IPC_CHANNELS.cloudSync.encryptAccount, args),
     cancelAuth: () => ipcRenderer.invoke(IPC_CHANNELS.cloudSync.cancelAuth),
     signOut: (args: CloudProviderArgs) => ipcRenderer.invoke(IPC_CHANNELS.cloudSync.signOut, args),
     async backupWork(args, onUpload) {

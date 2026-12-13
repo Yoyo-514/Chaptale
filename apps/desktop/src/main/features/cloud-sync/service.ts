@@ -41,8 +41,13 @@ export class CloudSyncService {
   }
 
   /** 授权结束（成功/取消/超时/拒绝）才 resolve，界面据此显示等待状态。 */
-  beginAuth(provider: CloudProvider): Promise<CloudAuthResult> {
-    return this.accounts.beginAuth(provider);
+  beginAuth(provider: CloudProvider, allowPlaintext?: boolean): Promise<CloudAuthResult> {
+    return this.accounts.beginAuth(provider, allowPlaintext);
+  }
+
+  async encryptAccount(provider: CloudProvider): Promise<CloudSyncState> {
+    await this.options.store.encryptAccount(provider);
+    return this.getState();
   }
 
   async cancelAuth(): Promise<void> {

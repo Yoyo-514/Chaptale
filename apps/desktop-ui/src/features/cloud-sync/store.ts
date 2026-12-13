@@ -90,12 +90,14 @@ export const useCloudSyncStore = defineStore('cloudSync', {
         this.isLoading = false;
       }
     },
-    async signIn(provider: CloudProvider) {
+    async signIn(provider: CloudProvider, allowPlaintext = false) {
       if (this.busy) return;
       this.busy = provider;
       this.error = '';
       try {
-        const result = await getDesktopApi().cloudSync.beginAuth({ provider });
+        const result = await getDesktopApi().cloudSync.beginAuth(
+          allowPlaintext ? { provider, allowPlaintext: true } : { provider }
+        );
         if (!result.ok) {
           if (result.code !== 'canceled') this.error = result.message;
           return;
@@ -110,12 +112,15 @@ export const useCloudSyncStore = defineStore('cloudSync', {
     async cancelSignIn() {
       await getDesktopApi().cloudSync.cancelAuth();
     },
-    async signOut(provider: CloudProvider) {
+    signOut(provider: CloudProvider) {
+      return this.updateAccount(provider, 'signOut');
+    },
+    async updateAccount(provider: CloudProvider, action: 'encryptAccount' | 'signOut') {
       if (this.busy) return;
       this.busy = provider;
       this.error = '';
       try {
-        this.state = await getDesktopApi().cloudSync.signOut({ provider });
+        this.state = await getDesktopApi().cloudSync[action]({ provider });
       } catch (cause) {
         this.error = toErrorMessage(cause);
       } finally {

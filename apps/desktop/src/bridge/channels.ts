@@ -34,6 +34,7 @@ export const IPC_CHANNELS = {
   cloudSync: {
     getState: 'cloud-sync:get-state',
     beginAuth: 'cloud-sync:begin-auth',
+    encryptAccount: 'cloud-sync:encrypt-account',
     cancelAuth: 'cloud-sync:cancel-auth',
     signOut: 'cloud-sync:sign-out',
     backupWork: 'cloud-sync:backup-work',

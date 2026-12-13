@@ -25,7 +25,7 @@ export type CloudOAuthConfig = {
   extraAuthorizeParams?: Record<string, string>;
 };
 
-/** 凭据载荷。字段由各服务商自定，只有对应适配器读得懂；落盘前整体加密。 */
+/** 凭据载荷。字段由各服务商自定，落盘前统一交给 TokenVault。 */
 export type CloudCredential = Record<string, unknown>;
 
 /** 账号标识用于在重登后沿用定时备份回执；界面只使用显示名。 */

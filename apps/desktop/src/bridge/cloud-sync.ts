@@ -3,6 +3,7 @@ import type { Static } from 'typebox';
 import type { WorkPackageSummary, WorkFileInventory } from '@chaptale/creation/contracts';
 
 import type {
+  CloudAuthArgsSchema,
   CloudBackupWorkArgsSchema,
   CloudBackupFileArgsSchema,
   CloudProviderArgsSchema,
@@ -51,9 +52,11 @@ export type CloudAccount = {
   displayName: string;
   /** 授权完成时间（ISO 8601）。 */
   connectedAt: string;
+  encryption: 'encrypted' | 'plaintext';
 };
 
 export type CloudSyncState = {
+  encryptionAvailable: boolean;
   availability: CloudProviderAvailability[];
   accounts: CloudAccount[];
   /** 正在进行的授权流程；没有则为 null。界面据此禁用重复入口。 */
@@ -99,6 +102,7 @@ export type CloudBackup = {
 
 export type CloudBackupWorkArgs = Static<typeof CloudBackupWorkArgsSchema>;
 export type CloudBackupFileArgs = Static<typeof CloudBackupFileArgsSchema>;
+export type CloudAuthArgs = Static<typeof CloudAuthArgsSchema>;
 export type CloudProviderArgs = Static<typeof CloudProviderArgsSchema>;
 
 export type CloudFailure = { ok: false; code: CloudErrorCode; message: string };

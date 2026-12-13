@@ -11,6 +11,7 @@ import type {
   CloudDeleteBackupResult,
   CloudDownloadBackupResult,
   CloudListBackupsResult,
+  CloudAuthArgs,
   CloudProviderArgs,
   CloudSyncState
 } from './cloud-sync';
@@ -109,7 +110,8 @@ export type ChaptaleDesktopApi = {
   cloudSync: {
     getState: () => Promise<CloudSyncState>;
     /** 打开系统浏览器等待回环回调；授权结束（成功/取消/超时/拒绝）才 resolve。 */
-    beginAuth: (args: CloudProviderArgs) => Promise<CloudAuthResult>;
+    beginAuth: (args: CloudAuthArgs) => Promise<CloudAuthResult>;
+    encryptAccount: (args: CloudProviderArgs) => Promise<CloudSyncState>;
     cancelAuth: () => Promise<void>;
     /** 只清除本机凭据，不调用服务商撤销接口。 */
     signOut: (args: CloudProviderArgs) => Promise<CloudSyncState>;

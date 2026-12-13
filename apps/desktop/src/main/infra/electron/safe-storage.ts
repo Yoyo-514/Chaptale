@@ -10,7 +10,9 @@ import type { SafeStorageLike } from '../security/token-vault';
  */
 export function createSafeStorageCipher(): SafeStorageLike {
   return {
-    isAsyncEncryptionAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
+    isAsyncEncryptionAvailable: async () =>
+      (await safeStorage.isAsyncEncryptionAvailable()) &&
+      (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
     encryptStringAsync: value => safeStorage.encryptStringAsync(value),
     decryptStringAsync: value => safeStorage.decryptStringAsync(value)
   };

@@ -83,7 +83,7 @@ beforeEach(() => {
     },
     paths: { rootDir: 'root', settingsPath: 'settings.json' }
   };
-  useCloudSyncStore().state = { accounts: [], authorizing: null, availability: [] };
+  useCloudSyncStore().state = { accounts: [], encryptionAvailable: true, authorizing: null, availability: [] };
   useScheduledBackupStore().state = backupState({ settings: { enabled: false, directory: null, intervalMinutes: 30 } });
   useCreationStore().connected = true;
   wrapper = mount(StatusBar, { attachTo: document.body });
@@ -157,8 +157,8 @@ it('从本机备份恢复时取消选择，停留在当前界面', async () => {
 
 it('两家都登录时平铺上传目标；选一家就把当前作品上传到那一家', async () => {
   useCloudSyncStore().state!.accounts = [
-    { provider: 'dropbox', displayName: '作者', connectedAt },
-    { provider: 'onedrive', displayName: '作者', connectedAt }
+    { provider: 'dropbox', displayName: '作者', encryption: 'encrypted', connectedAt },
+    { provider: 'onedrive', displayName: '作者', encryption: 'encrypted', connectedAt }
   ];
   const creation = useCreationStore();
   creation.works = [{ id: 'w1', title: '雨夜', kind: 'novel', createdAt: 1, updatedAt: 2 }];
@@ -180,7 +180,9 @@ it('两家都登录时平铺上传目标；选一家就把当前作品上传到�
 });
 
 it('没有打开作品时，上传当前作品的菜单项不可用', async () => {
-  useCloudSyncStore().state!.accounts = [{ provider: 'dropbox', displayName: '作者', connectedAt }];
+  useCloudSyncStore().state!.accounts = [
+    { provider: 'dropbox', displayName: '作者', encryption: 'encrypted', connectedAt }
+  ];
   await flushPromises();
 
   const upload = (await openMenu())[2]!;
