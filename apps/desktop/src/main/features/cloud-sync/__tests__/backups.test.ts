@@ -9,6 +9,7 @@ import { CreationApplication } from '@chaptale/creation/application';
 import { openCreationStorage } from '@chaptale/storage';
 
 import { TokenVault, type SafeStorageLike } from '../../../infra/security/token-vault';
+import { readBackupReceipts } from '../../backup/scheduled';
 import { CloudBackups, type DownloadOwner } from '../backups';
 import { backupName, parseBackupName } from '../package-name';
 import { createDropboxAdapter } from '../providers/dropbox/provider';
@@ -44,19 +45,19 @@ beforeEach(async () => {
   const dropbox = createDropboxAdapter({
     fetch: async (url, init) => {
       const arg = () =>
-        (JSON.parse((init!.headers as Record<string, string>)['dropbox-api-arg']!) as { path: string }).path.slice(1);
+        (JSON.parse((init!.headers as Record<string, string>)['dropbox-api-arg']!) as { path: string }).path;
+      const file = (name: string) => ({ '.tag': 'file', id: `id:${name}`, name });
       if (String(url).endsWith('/token')) return Response.json({ access_token: 'short', expires_in: 3600 });
       if (String(url).endsWith('/upload')) {
-        const name = arg();
+        const name = arg().slice(1);
         remote.set(name, await new Response(init!.body).arrayBuffer());
         onDropboxUpload();
-        return Response.json({ name });
+        return Response.json(file(name));
       }
-      if (String(url).endsWith('/list_folder'))
-        return Response.json({ entries: [...remote.keys()].map(name => ({ '.tag': 'file', name })) });
-      if (String(url).endsWith('/download')) return new Response(remote.get(arg()));
+      if (String(url).endsWith('/list_folder')) return Response.json({ entries: [...remote.keys()].map(file) });
+      if (String(url).endsWith('/download')) return new Response(remote.get(arg().slice('id:'.length)));
       if (String(url).endsWith('/delete_v2')) {
-        remote.delete((JSON.parse(String(init!.body)) as { path: string }).path.slice(1));
+        remote.delete((JSON.parse(String(init!.body)) as { path: string }).path.slice('id:'.length));
         return Response.json({});
       }
       throw new Error(`意外请求：${String(url)}`);
@@ -77,6 +78,7 @@ beforeEach(async () => {
   service = new CloudSyncService({
     adapters: [dropbox, onedrive],
     store,
+    readBackupReceipts: account => readBackupReceipts(path.join(dir, '原库'), account),
     openExternal: async () => {
       throw new Error('离线测试不打开浏览器');
     }
@@ -177,7 +179,7 @@ it('上传期间作品变化时，Dropbox 和 OneDrive 仍收到同一份作品�
   const [, uploadedName] = [...remote.keys()];
   expect(remote.size).toBe(2);
   expect(listing.backups[0]).toMatchObject({
-    id: `/${uploadedName}`,
+    id: `id:${uploadedName}`,
     name: uploadedName,
     info: {
       workId: work.id,
@@ -225,9 +227,9 @@ it('名字不是应用写的作品包照常列出，只是没有来源；不是�
 
   expect(await service.listBackups('dropbox')).toEqual({
     ok: true,
-    backups: [{ id: '/旧包.chaptale', name: '旧包.chaptale' }]
+    backups: [{ id: 'id:旧包.chaptale', name: '旧包.chaptale' }]
   });
-  expect(await service.deleteBackup('dropbox', '/旧包.chaptale')).toEqual({ ok: true });
+  expect(await service.deleteBackup('dropbox', 'id:旧包.chaptale')).toEqual({ ok: true });
   expect(remote.has('旧包.chaptale.summary.json')).toBe(true);
 });
 
@@ -392,7 +394,7 @@ it('单个账号本机凭据解密失败不影响其他账号手动备份（首�
           const name = (
             JSON.parse((init!.headers as Record<string, string>)['dropbox-api-arg']!) as { path: string }
           ).path.slice(1);
-          return Response.json({ name });
+          return Response.json({ id: 'id:dropbox-1', name });
         }
         throw new Error(`意外请求：${String(url)}`);
       }
@@ -410,6 +412,7 @@ it('单个账号本机凭据解密失败不影响其他账号手动备份（首�
     const localService = new CloudSyncService({
       adapters: [dropbox, onedrive],
       store: localStore,
+      readBackupReceipts: account => readBackupReceipts(path.join(dir, '原库'), account),
       openExternal: async () => {
         throw new Error('离线测试不打开浏览器');
       }
@@ -478,7 +481,7 @@ it('云恢复临时包在页面销毁时自动回收，关窗后才完成的下�
 
   // 1. 下载完成后页面关闭：自动清理临时目录。
   const firstOwner = createOwner();
-  const downloaded = await backups.downloadBackup({ provider: 'dropbox', fileId: '/pkg.chaptale' }, firstOwner.owner);
+  const downloaded = await backups.downloadBackup({ provider: 'dropbox', fileId: 'id:pkg.chaptale' }, firstOwner.owner);
   if (!downloaded.ok) throw new Error(downloaded.message);
   expect(existsSync(downloaded.path)).toBe(true);
   firstOwner.dispose();
@@ -500,7 +503,7 @@ it('云恢复临时包在页面销毁时自动回收，关窗后才完成的下�
     async () => device
   );
   const secondOwner = createOwner();
-  const pending = delayedBackups.downloadBackup({ provider: 'dropbox', fileId: '/pkg.chaptale' }, secondOwner.owner);
+  const pending = delayedBackups.downloadBackup({ provider: 'dropbox', fileId: 'id:pkg.chaptale' }, secondOwner.owner);
   secondOwner.dispose();
   releaseDownload();
   expect(await pending).toMatchObject({ ok: false, code: 'canceled' });
@@ -519,7 +522,7 @@ it('云恢复临时包在页面销毁时自动回收，关窗后才完成的下�
       await rm(targetDir, { recursive: true, force: true });
     }
   );
-  const retryDownload = await retryBackups.downloadBackup({ provider: 'dropbox', fileId: '/pkg.chaptale' });
+  const retryDownload = await retryBackups.downloadBackup({ provider: 'dropbox', fileId: 'id:pkg.chaptale' });
   if (!retryDownload.ok) throw new Error(retryDownload.message);
   await expect(retryBackups.discardDownload(retryDownload.path)).rejects.toThrow('EBUSY');
   expect(existsSync(retryDownload.path)).toBe(true);

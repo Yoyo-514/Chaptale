@@ -4,10 +4,7 @@ import { Compile } from 'typebox/compile';
 /** 服务商取值表；接入一个才会出现在这里，未接入的不给假入口。 */
 export const CloudProviderSchema = Type.Union([Type.Literal('dropbox'), Type.Literal('onedrive')]);
 
-/**
- * 服务商侧的文件标识：Dropbox 用路径、OneDrive 用 id。
- * 只拦空值与超长，不猜服务商的字符集（Dropbox 允许 `:` 等字符出现在路径里）。
- */
+/** 文件 ID 由服务商返回，只校验长度，不限制字符集（如 Dropbox 的 `id:` 前缀）。 */
 const REMOTE_ID = Type.String({ minLength: 1, maxLength: 2048 });
 
 /** 无参数频道：状态查询与取消授权都只认空参数。 */

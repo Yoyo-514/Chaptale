@@ -15,6 +15,7 @@ import type { CloudCredential, CloudProviderAdapter, CloudRemoteEntry } from './
 import type { CloudBackupAccount, CloudSyncStore } from './store';
 
 type CloudTarget = CloudProvider | CloudBackupAccount;
+type CompleteReceipts = Readonly<Record<string, { completeId?: string }>>;
 
 const isBackup = (entry: CloudRemoteEntry) => entry.kind === 'file' && entry.name.endsWith('.chaptale');
 
@@ -22,6 +23,7 @@ export type CloudSyncServiceOptions = {
   /** 已接入的服务商适配器；未接入的不出现在这里，界面只显示配置说明。 */
   adapters: CloudProviderAdapter[];
   store: CloudSyncStore;
+  readBackupReceipts: (account: CloudBackupAccount) => Promise<CompleteReceipts | undefined>;
   /** 打开系统浏览器；装配层注入 `shell.openExternal`。 */
   openExternal: (url: string) => Promise<void>;
 };
@@ -74,13 +76,31 @@ export class CloudSyncService {
         readBytes: () => readFile(path, { signal }),
         signal
       });
+      if (!entry.id || !entry.name) throw new Error('网盘未返回文件标识或名称，无法确认上传结果');
       return { ok: true, entry };
     });
   }
 
-  listBackups(target: CloudTarget, signal?: AbortSignal): Promise<CloudListBackupsResult> {
+  async listBackups(target: CloudTarget, signal?: AbortSignal): Promise<CloudListBackupsResult> {
+    // 恢复列表按当前账户读回执，并用同一账户取云端清单。定时备份已有本轮进度，不重复读盘。
+    let receipts: CompleteReceipts | undefined;
+    if (typeof target === 'string') {
+      try {
+        const account = (await this.listBackupAccounts()).find(item => item.provider === target);
+        if (account) {
+          target = account;
+          receipts = await this.options.readBackupReceipts(account);
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'failed',
+          message: `读取备份进度失败：${error instanceof Error ? error.message : String(error)}`
+        };
+      }
+    }
     return this.withAccount(target, async (adapter, credential) => {
-      const groups = new Map<string, { name: string; at: string; modifiedAt?: string; backup: CloudBackup }[]>();
+      const groups = new Map<string, { completeId?: string; items: CloudBackup[] }>();
       const backups: CloudBackup[] = [];
       for (const { id, name, modifiedAt, size } of (await adapter.listEntries({ credential, signal })).filter(
         isBackup
@@ -90,13 +110,13 @@ export class CloudSyncService {
         backups.push(backup);
         if (info?.kind !== 'auto') continue;
         const key = info.installIdPrefix + ':' + info.workId;
-        const group = groups.get(key) ?? [];
-        group.push({ name, at: info.at, modifiedAt, backup });
+        const group = groups.get(key) ?? { completeId: receipts?.[info.workId]?.completeId, items: [] };
+        group.items.push(backup);
         groups.set(key, group);
       }
-      for (const group of groups.values()) {
-        const keep = protectedBackup(group.sort(newestRemoteFirst));
-        if (keep) keep.backup.protected = true;
+      for (const { items, completeId } of groups.values()) {
+        const keep = protectedBackup(items.sort(newestRemoteFirst), completeId);
+        if (keep) keep.protected = true;
       }
       return { ok: true, backups };
     });

@@ -64,6 +64,7 @@ describe('Dropbox 适配器', () => {
           { '.tag': 'folder', name: '备份', path_display: '/备份' },
           {
             '.tag': 'file',
+            id: 'id:backup-1',
             name: '拾光之城 pc 20260913-210405.zip',
             path_display: '/拾光之城 pc 20260913-210405.zip',
             size: 2048,
@@ -82,7 +83,7 @@ describe('Dropbox 适配器', () => {
     expect(entries).toEqual([
       { id: '/备份', name: '备份', kind: 'folder' },
       {
-        id: '/拾光之城 pc 20260913-210405.zip',
+        id: 'id:backup-1',
         name: '拾光之城 pc 20260913-210405.zip',
         kind: 'file',
         size: 2048,
@@ -125,7 +126,14 @@ describe('Dropbox 适配器', () => {
     const name = '拾光之城 pc 20260913-210405.zip';
     const stub = createStubFetch([
       tokenReply,
-      { '.tag': 'file', name, path_display: `/${name}`, size: 3, server_modified: '2026-09-13T21:04:05Z' }
+      {
+        '.tag': 'file',
+        id: 'id:uploaded',
+        name,
+        path_display: `/${name}`,
+        size: 3,
+        server_modified: '2026-09-13T21:04:05Z'
+      }
     ]);
     const entry = await createDropboxAdapter({ fetch: stub.send }).upload({
       credential: { refreshToken: 'r' },
@@ -134,7 +142,7 @@ describe('Dropbox 适配器', () => {
       readBytes: async () => new Uint8Array([1, 2, 3])
     });
 
-    expect(entry).toEqual({ id: `/${name}`, name, kind: 'file', size: 3, modifiedAt: '2026-09-13T21:04:05Z' });
+    expect(entry).toEqual({ id: 'id:uploaded', name, kind: 'file', size: 3, modifiedAt: '2026-09-13T21:04:05Z' });
 
     const call = stub.calls[1];
 

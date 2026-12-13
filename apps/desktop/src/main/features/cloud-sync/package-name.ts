@@ -1,9 +1,14 @@
 import type { WorkPackageSummary } from '@chaptale/creation/contracts';
 
-import type { CloudBackupInfo } from '../../../bridge/cloud-sync';
+import type { CloudBackup, CloudBackupInfo } from '../../../bridge/cloud-sync';
 
 /** 调用方按同一部作品、同一安装、从新到旧传入自动包。最近十份内的保护对象只计一次。 */
-export function protectedBackup<T extends { name: string }>(backups: readonly T[]) {
+export function protectedBackup<T extends { name: string; id?: string }>(backups: readonly T[], completeId?: string) {
+  // 仅本机有上传回执。其他安装、无回执或作者已删除该包时，按现存包的时间选取。
+  if (completeId) {
+    const confirmed = backups.find(item => item.id === completeId);
+    if (confirmed) return confirmed;
+  }
   let unknown: T | undefined;
   for (const item of backups) {
     const integrity = parseBackupName(item.name)?.integrity;
@@ -13,13 +18,13 @@ export function protectedBackup<T extends { name: string }>(backups: readonly T[
   return unknown;
 }
 
-export function newestRemoteFirst(
-  a: { at: string; modifiedAt?: string; name: string },
-  b: { at: string; modifiedAt?: string; name: string }
-) {
+/** 只对已识别来源的自动包排序；网盘时间可能使用不同的时区偏移。 */
+export function newestRemoteFirst(a: CloudBackup, b: CloudBackup) {
+  const left = a.info!.at;
+  const right = b.info!.at;
   return (
-    b.at.localeCompare(a.at) ||
-    (b.modifiedAt ?? '').localeCompare(a.modifiedAt ?? '') ||
+    Date.parse(b.modifiedAt ?? right) - Date.parse(a.modifiedAt ?? left) ||
+    right.localeCompare(left) ||
     b.name.localeCompare(a.name, 'zh-CN', { numeric: true })
   );
 }

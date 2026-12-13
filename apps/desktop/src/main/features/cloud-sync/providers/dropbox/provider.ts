@@ -15,7 +15,8 @@ type DropboxCredential = { refreshToken: string };
 
 type DropboxEntry = {
   '.tag'?: string;
-  name?: string;
+  id: string;
+  name: string;
   path_display?: string;
   path_lower?: string;
   size?: number;
@@ -191,14 +192,14 @@ export function createDropboxAdapter(options: DropboxAdapterOptions = {}): Cloud
 }
 
 function toEntry(entry: DropboxEntry): CloudRemoteEntry {
-  const name = entry.name ?? '';
+  const { id, name } = entry;
 
   if (entry['.tag'] === 'folder') {
     return { id: entry.path_display ?? entry.path_lower ?? `/${name}`, name, kind: 'folder' };
   }
 
   return {
-    id: entry.path_display ?? entry.path_lower ?? `/${name}`,
+    id,
     name,
     kind: 'file',
     ...(typeof entry.size === 'number' ? { size: entry.size } : {}),

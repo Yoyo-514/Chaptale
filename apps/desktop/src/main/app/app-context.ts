@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import { DataDirectory } from '../core/data-directory';
 import { SettingsService } from '../core/settings/service';
+import { readBackupReceipts } from '../features/backup/scheduled';
 import { createCloudProviderAdapters } from '../features/cloud-sync/providers/registry';
 import { CloudSyncService } from '../features/cloud-sync/service';
 import { CloudSyncStore } from '../features/cloud-sync/store';
@@ -17,6 +18,7 @@ export type AppContext = {
 
 export function createAppContext(): AppContext {
   const settingsService = new SettingsService();
+  const dataDirectory = new DataDirectory(settingsService);
   // 云端账户落应用配置目录：凭据经 safeStorage 加密后存盘。
   const cloudSyncService = new CloudSyncService({
     adapters: createCloudProviderAdapters(),
@@ -24,7 +26,8 @@ export function createAppContext(): AppContext {
       new TokenVault(createSafeStorageCipher()),
       path.join(settingsService.rootDir, 'agent', 'cloud-sync.json')
     ),
+    readBackupReceipts: async account => readBackupReceipts(await dataDirectory.resolve(), account),
     openExternal: openExternalUrl
   });
-  return { settingsService, dataDirectory: new DataDirectory(settingsService), cloudSyncService };
+  return { settingsService, dataDirectory, cloudSyncService };
 }

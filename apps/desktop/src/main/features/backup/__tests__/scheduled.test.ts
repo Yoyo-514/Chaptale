@@ -15,7 +15,7 @@ import { backupName } from '../../cloud-sync/package-name';
 import { createDropboxAdapter } from '../../cloud-sync/providers/dropbox/provider';
 import { CloudSyncService } from '../../cloud-sync/service';
 import { CloudSyncStore } from '../../cloud-sync/store';
-import { ScheduledWorkBackups } from '../scheduled';
+import { readBackupReceipts, ScheduledWorkBackups } from '../scheduled';
 
 const device = { name: 'TEST-DESKTOP', installId: '1234cafe-f684-4c64-a037-4c27037a4b34' };
 let root: string;
@@ -29,7 +29,9 @@ let notices: ScheduledBackupFailure[];
 let store: CloudSyncStore;
 let cloud: CloudSyncService;
 let remote: Map<string, Set<string>>;
+let remoteMetadata: Map<string, { id?: string; server_modified?: string }>;
 let uploadUnavailable: boolean;
+let deleteUnavailable: boolean;
 let rejectedName: string | undefined;
 let attempts: string[];
 let holdUpload: ((signal: AbortSignal) => Promise<Response>) | undefined;
@@ -51,7 +53,9 @@ beforeEach(async () => {
   failures = [];
   notices = [];
   remote = new Map();
+  remoteMetadata = new Map();
   uploadUnavailable = false;
+  deleteUnavailable = false;
   rejectedName = undefined;
   attempts = [];
   holdUpload = undefined;
@@ -63,19 +67,24 @@ beforeEach(async () => {
       }
       const headers = new Headers(init?.headers);
       const packages = remote.get(headers.get('authorization')!.slice('Bearer '.length))!;
-      if (String(url).endsWith('/list_folder'))
-        return Response.json({ entries: [...packages].map(name => ({ '.tag': 'file', name })) });
+      const file = (name: string) => ({ '.tag': 'file', name, id: `id:${name}`, ...remoteMetadata.get(name) });
+      if (String(url).endsWith('/list_folder')) return Response.json({ entries: [...packages].map(file) });
       if (String(url).endsWith('/upload')) {
-        if (holdUpload) return holdUpload(init!.signal!);
-        if (uploadUnavailable) return new Response('暂时不可用', { status: 503 });
         const name = (JSON.parse(headers.get('dropbox-api-arg')!) as { path: string }).path.slice(1);
         attempts.push(name);
+        if (holdUpload) return holdUpload(init!.signal!);
+        if (uploadUnavailable) return new Response('暂时不可用', { status: 503 });
         if (name === rejectedName) return new Response('本次上传失败', { status: 503 });
-        packages.add(name);
-        return Response.json({ name });
+        const stored = packages.has(name) ? name.replace(/\.chaptale$/, ' (1).chaptale') : name;
+        packages.add(stored);
+        return Response.json(file(stored));
       }
       if (String(url).endsWith('/delete_v2')) {
-        packages.delete((JSON.parse(String(init?.body)) as { path: string }).path.slice(1));
+        if (deleteUnavailable) return new Response('暂时不能删除', { status: 503 });
+        const { path } = JSON.parse(String(init?.body)) as { path: string };
+        const target = [...packages].find(name => file(name).id === path);
+        if (!target) return new Response('文件不存在', { status: 409 });
+        packages.delete(target);
         return Response.json({});
       }
       throw new Error(`意外请求：${String(url)}`);
@@ -84,6 +93,7 @@ beforeEach(async () => {
   cloud = new CloudSyncService({
     adapters: [dropbox],
     store,
+    readBackupReceipts: account => readBackupReceipts(dataDir, account),
     openExternal: async () => {
       throw new Error('离线测试不打开浏览器');
     }
@@ -493,6 +503,135 @@ it.each(['完整包', '最新包'])(
     expect([...second]).toEqual([partial]);
   }
 );
+
+function beforeClockRollback(work: { id: string; title: string }) {
+  const summary = { manuscripts: 1, resources: 0, images: 0 };
+  const complete = { missing: 0, damaged: 0 };
+  return Array.from({ length: 10 }, (_, i) =>
+    backupName(work, new Date(2099, 0, 1, 12, i), 'auto', device, summary, complete)
+  );
+}
+
+it('电脑时间回拨后按网盘写入时刻轮换，恢复列表保护同一份最新完整包', async () => {
+  const { work } = workWithChapter();
+  const writer = await signIn('writer');
+  await scheduled.runOnce({ upload: false });
+  const latest = (await names())[0]!;
+  const previous = beforeClockRollback(work).reverse();
+  for (const [i, name] of previous.entries()) {
+    writer.add(name);
+    remoteMetadata.set(name, { server_modified: i === 0 ? '2026-03-01T12:00:00+08:00' : `2026-03-01T04:0${i}:00Z` });
+  }
+  remoteMetadata.set(latest, { server_modified: '2026-03-01T04:10:00Z' });
+
+  expect((await scheduled.runOnce({ upload: true })).failures).toEqual([]);
+  expect(writer).toEqual(new Set([...previous.slice(1), latest]));
+  const listing = await cloud.listBackups('dropbox');
+  expect(listing.ok && listing.backups.filter(item => item.protected).map(item => item.name)).toEqual([latest]);
+  await createScheduled().runOnce({ upload: true });
+  expect(attempts).toEqual([latest]);
+});
+
+it('回拨后重启不把时间较大的旧包当成最新包，继续改稿仍会备份', async () => {
+  const { work } = workWithChapter();
+  await signIn('writer');
+  await scheduled.runOnce({ upload: true });
+  const first = (await names())[0]!;
+  revise(work.id, '回拨后的版本');
+  await scheduled.runOnce({ upload: true });
+  const second = (await names()).find(name => name !== first)!;
+  // 模拟回拨前写出的老包：文件时间比新包晚，最近一次落盘的包仍是第二份。
+  const future = new Date(2099, 0, 1);
+  await utimes(join(backupDir, first), future, future);
+
+  const reopened = createScheduled();
+  expect(await reopened.runOnce({ upload: true })).toEqual({ saved: 0, failures: [] });
+  expect(attempts).toEqual([first, second]);
+  revise(work.id, '回拨后再修改');
+  expect(await reopened.runOnce({ upload: true })).toEqual({ saved: 1, failures: [] });
+  expect(new Set(attempts).size).toBe(3);
+});
+
+it.each(['连接中断', '未返回文件标识'])('网盘已写入但%s，不凭同名跳过，重传被改名后不再重复上传', async reason => {
+  workWithChapter();
+  const writer = await signIn('writer');
+  await scheduled.runOnce({ upload: false });
+  const local = (await names())[0]!;
+  holdUpload = async () => {
+    writer.add(local);
+    if (reason === '连接中断') throw new Error('上传后连接中断');
+    return Response.json({ name: local });
+  };
+  expect((await scheduled.runOnce({ upload: true })).failures).toEqual([
+    expect.objectContaining({ message: expect.stringContaining(reason) })
+  ]);
+  holdUpload = undefined;
+  expect((await createScheduled().runOnce({ upload: true })).failures).toEqual([]);
+  expect(writer).toEqual(new Set([local, local.replace(/\.chaptale$/, ' (1).chaptale')]));
+  await createScheduled().runOnce({ upload: true });
+  expect(attempts).toEqual([local, local]);
+});
+
+it('网盘未给写入时间时，重启补清理仍给已确认的新包留一个名额，不重复上传', async () => {
+  const { work } = workWithChapter();
+  const writer = await signIn('writer');
+  const previous = beforeClockRollback(work);
+  for (const name of previous) writer.add(name);
+  await scheduled.runOnce({ upload: false });
+  const latest = (await names())[0]!;
+  remoteMetadata.set(latest, { id: 'id:latest' });
+  deleteUnavailable = true;
+  const first = await scheduled.runOnce({ upload: true });
+  expect(first.failures).toEqual([expect.objectContaining({ message: expect.stringContaining('503') })]);
+  expect(writer.delete(latest)).toBe(true);
+  const renamed = latest.replace(/\.chaptale$/, ' (1).chaptale');
+  writer.add(renamed);
+  remoteMetadata.set(renamed, { id: 'id:latest' });
+  deleteUnavailable = false;
+  const reopened = createScheduled();
+  expect((await reopened.runOnce({ upload: true })).failures).toEqual([]);
+  expect(writer).toEqual(new Set([...previous.slice(1), renamed]));
+  const listing = await cloud.listBackups('dropbox');
+  expect(listing.ok && listing.backups.find(entry => entry.id === 'id:latest')?.name).toBe(renamed);
+  writer.delete(renamed);
+  await reopened.runOnce({ upload: true });
+  expect(attempts).toEqual([latest]);
+  expect(writer.size).toBe(9);
+});
+
+it('旧账户在回拨后补传两份包，网盘缺时间时十份内留最新包，另保留新完整包', async () => {
+  const { work, photo } = await withPhoto();
+  const writer = await signIn('writer');
+  await scheduled.runOnce({ upload: true });
+  const [original] = await names();
+  await cloud.signOut('dropbox');
+  revise(work.id, '回拨后有图的版本');
+  await scheduled.runOnce({ upload: false });
+  const complete = (await names()).find(name => name !== original)!;
+  const future = new Date(2099, 0, 1);
+  await utimes(join(backupDir, original!), future, future);
+  await rm(photo);
+  await scheduled.runOnce({ upload: false });
+  const latest = (await names()).find(name => name !== original && name !== complete)!;
+  const previous = beforeClockRollback(work);
+  for (const name of previous) writer.add(name);
+  await signIn('writer');
+  attempts = [];
+  expect((await scheduled.runOnce({ upload: true })).failures).toEqual([]);
+  expect(writer).toEqual(new Set([...previous.slice(1), latest, complete]));
+  await createScheduled().runOnce({ upload: true });
+  expect(attempts.sort()).toEqual([complete, latest].sort());
+  const listing = await cloud.listBackups('dropbox');
+  expect(listing.ok && listing.backups.filter(item => item.protected).map(item => item.name)).toEqual([complete]);
+
+  // 另一个账户没有这份回执，即使出现相同标识也要按它自己的包名时间判断。
+  await cloud.signOut('dropbox');
+  const other = await signIn('other');
+  other.add(complete);
+  other.add(previous[9]!);
+  const otherListing = await cloud.listBackups('dropbox');
+  expect(otherListing.ok && otherListing.backups.find(item => item.protected)?.name).toBe(previous[9]);
+});
 
 it('同分钟内的完整包按备份时间保护，不能按条目数或补传先后决定', async () => {
   const { work, photo } = await withPhoto();

@@ -15,6 +15,7 @@ import type { SettingsService } from '../../core/settings/service';
 import { readOptionalTextFile, writeJsonFile } from '../../infra/filesystem/files';
 import { parseBackupName, protectedBackup, type BackupDevice } from '../cloud-sync/package-name';
 import type { CloudSyncService } from '../cloud-sync/service';
+import type { CloudBackupAccount } from '../cloud-sync/store';
 import { syncBackupAccount, type BackupReceipts, type BackupTargets } from './cloud';
 import { assertBackupDirectory, AUTO_BACKUP_LIMIT, packageValue, saveLocalBackup, scanLocalBackups } from './local';
 
@@ -22,6 +23,7 @@ type LocalBackupRecord = {
   name: string;
   sourceModifiedAt: number;
   packageModifiedAt: number;
+  protectedName?: string;
   version?: string;
   notice?: ScheduledBackupNotice;
   issues?: string;
@@ -33,10 +35,9 @@ type BackupProgress = {
 
 function describeIncomplete(
   created: Awaited<ReturnType<typeof saveLocalBackup>>,
-  backups: readonly { name: string }[]
+  protectedItem: { name: string } | undefined
 ): ScheduledBackupNotice {
   const { missing, damaged } = created.inventory;
-  const protectedItem = protectedBackup(backups);
   const info = protectedItem && parseBackupName(protectedItem.name);
   const protection = info?.integrity
     ? `已保留 ${new Date(info.at).toLocaleString('zh-CN')} 的完整备份。`
@@ -79,7 +80,20 @@ async function readProgress(path: string): Promise<BackupProgress> {
   return raw === undefined ? {} : (JSON.parse(raw) as BackupProgress);
 }
 
-/** 作品定时备份只认本安装的自动包；每一轮先完成本机保存，再补传最新的一份。 */
+function progressPathIn(data: string): string {
+  return join(data, 'scheduled-backup.json');
+}
+
+function accountKey(account: CloudBackupAccount): string {
+  return `${account.provider}:${account.accountId}`;
+}
+
+export async function readBackupReceipts(data: string, account: CloudBackupAccount) {
+  const progress = await readProgress(progressPathIn(data));
+  return progress.uploaded?.[accountKey(account)];
+}
+
+/** 作品宿主先完成本机保存，再按账户补传最新包和最近完整包。 */
 export class ScheduledWorkBackups {
   private folderIssue: { directory: string; message: string } | null = null;
   private readonly failed = new Map<string, ScheduledBackupFailure>();
@@ -97,7 +111,7 @@ export class ScheduledWorkBackups {
 
   async getState(): Promise<ScheduledBackupState> {
     const settings = await this.options.settings.readScheduledBackup();
-    const progress = settings.directory ? await readProgress(await this.progressPath()) : {};
+    const progress = settings.directory ? await readProgress(progressPathIn(await this.options.dataDirectory())) : {};
     return {
       settings,
       lastBackupAt: progress.local?.directory === settings.directory ? progress.local.at : null,
@@ -203,7 +217,7 @@ export class ScheduledWorkBackups {
       this.options.onChange();
     }
 
-    const progressPath = this.progressPathIn(data);
+    const progressPath = progressPathIn(data);
     const progress = await readProgress(progressPath);
     const saveProgress = () => writeJsonFile(progressPath, progress);
     // 换目录或删过本机包后，同一分钟再备份也要避开已上传的名字。
@@ -238,13 +252,19 @@ export class ScheduledWorkBackups {
       const backups = scan.byWork.get(workId) ?? [];
       const recorded = localWorks[workId];
       if (manual) skipped += source.skipped;
+      // 回拨后旧包的修改时间可能更大。包名和落盘时间仍与回执一致时，以回执为准。
+      const position = backups.findIndex(
+        item => item.name === recorded?.name && item.modifiedAt === recorded.packageModifiedAt
+      );
+      if (position > 0) backups.unshift(...backups.splice(position, 1));
+      const baseline = position >= 0 ? recorded : undefined;
+      // 最新包不完整时，重启补传也要认出回拨后最后一次成功保存的完整包。
+      let protectedItem = backups.find(item => item.name === baseline?.protectedName) ?? protectedBackup(backups);
       // 以快照前采样的归档版本判断改动，避免未关联文件引发备份，也能识别保留旧时间的补回。
-      const sameBackup =
-        backups[0] && recorded?.name === backups[0].name && recorded.packageModifiedAt === backups[0].modifiedAt;
       const changed =
-        sameBackup && recorded.version !== undefined
-          ? recorded.version !== source.version
-          : !backups[0] || (sameBackup ? recorded.sourceModifiedAt : backups[0].modifiedAt) < modifiedAt;
+        baseline?.version !== undefined
+          ? baseline.version !== source.version
+          : !backups[0] || (baseline?.sourceModifiedAt ?? backups[0].modifiedAt) < modifiedAt;
       if (changedDirectory || changed) {
         try {
           const created = await saveLocalBackup(this.options.creation, workId, directory, device, scan.names);
@@ -259,12 +279,16 @@ export class ScheduledWorkBackups {
           const { missing, damaged } = created.inventory;
           if (missing.length || damaged.length) {
             next.issues = JSON.stringify([missing.map(file => file.key).sort(), [...damaged].sort()]);
-            next.notice = describeIncomplete(created, backups);
+            next.protectedName = protectedItem?.name;
+            next.notice = describeIncomplete(created, protectedItem);
             if (recorded?.issues !== next.issues) this.options.onNotice(next.notice);
-          } else if (recorded?.notice) {
-            const recovered = { title: `《${created.title}》已恢复完整备份`, message: '此前报告的文件问题已解决。' };
-            this.options.onNotice(recovered);
-            if (manual) notices.push(recovered);
+          } else {
+            protectedItem = created;
+            if (recorded?.notice) {
+              const recovered = { title: `《${created.title}》已恢复完整备份`, message: '此前报告的文件问题已解决。' };
+              this.options.onNotice(recovered);
+              if (manual) notices.push(recovered);
+            }
           }
           localWorks[workId] = next;
           progress.local = { directory, at: Date.now(), works: localWorks };
@@ -277,7 +301,6 @@ export class ScheduledWorkBackups {
       // 保留规则独立于本轮是否新增包：上次清理失败后，下轮无改动也继续补删超额旧包。
       const notice = localWorks[workId]?.notice;
       if (notice) notices.push(notice);
-      const protectedItem = protectedBackup(backups);
       for (const old of backups.slice(AUTO_BACKUP_LIMIT)) {
         if (old === protectedItem) continue;
         try {
@@ -308,7 +331,7 @@ export class ScheduledWorkBackups {
     const { cloud } = this.options;
     for (const account of await cloud.listBackupAccounts()) {
       if (signal.aborted) return report();
-      const key = `${account.provider}:${account.accountId}`;
+      const key = accountKey(account);
       const accounts = (progress.uploaded ??= {});
       const title = `${CLOUD_PROVIDER_LABELS[account.provider]} 定时备份失败`;
       try {
@@ -338,14 +361,6 @@ export class ScheduledWorkBackups {
       }
     }
     return report();
-  }
-
-  private async progressPath(): Promise<string> {
-    return this.progressPathIn(await this.options.dataDirectory());
-  }
-
-  private progressPathIn(data: string): string {
-    return join(data, 'scheduled-backup.json');
   }
 
   /** 同一项失败只通知一次；原因变了，状态栏提示跟着更新。 */

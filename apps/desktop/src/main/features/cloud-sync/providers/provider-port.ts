@@ -36,7 +36,7 @@ export type CloudAccountProfile = {
 
 /** 应用专属目录顶层的一个条目。作者可能自己往里放目录，所以带 `kind`，备份清单只取 file。 */
 export type CloudRemoteEntry = {
-  /** 服务商侧标识：Dropbox 用路径，OneDrive 用 id。 */
+  /** 文件使用服务商返回的稳定 ID，改名不改变身份。 */
   id: string;
   name: string;
   kind: 'file' | 'folder';
