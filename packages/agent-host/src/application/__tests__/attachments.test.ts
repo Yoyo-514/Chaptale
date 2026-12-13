@@ -433,6 +433,7 @@ it('未归属会话归入作品迁移附件目录，备份只读历史可通过�
 
   // 最小 CreationApplication 桩，仅提供 listWorks / listReviewResults / forgetSessions 供 assignSession 与备份目录发现。
   const fakeCreation = {
+    useWork: (_workId: string, run: () => Promise<unknown>) => run(),
     workFilesDir: () => join(workDir, 'files'),
     execute: async () => ({ ok: true, value: workDir }),
     executeAuthor: (cmd: { method: string }) => {

@@ -239,11 +239,19 @@ export class HostSessions {
 
   /** 同一历史文件只打开一次；正在打开时共用同一次操作。 */
   openFile(file: string): Promise<string> {
+    const { creation, works } = this.options;
+    const archive = works.all().find(work => this.archiveDir(work.id) === dirname(file));
+    const workId = archive ? archive.id : this.workIdOf(file);
+    if (creation && workId) return creation.useWork(workId, () => this.openHistory(file, workId, !!archive));
+    return this.openHistory(file, workId, false);
+  }
+
+  private openHistory(file: string, workId: string | null, archived: boolean): Promise<string> {
     const existing = [...this.open.values()].find(record => record.view.file === file);
     if (existing) return Promise.resolve(existing.view.id);
     const pending = this.opening.get(file);
     if (pending) return pending;
-    const operation = this.restore(file);
+    const operation = this.restore(file, workId, archived);
     this.opening.set(file, operation);
     const finished = () => {
       this.opening.delete(file);
@@ -257,7 +265,7 @@ export class HostSessions {
     this.open.delete(id);
     mcp?.dispose();
     if (live) {
-      await live.stop();
+      await live.stop(true);
       await this.options.pool.close(id);
       live.detach();
     }
@@ -380,18 +388,18 @@ export class HostSessions {
       throw new Error(`有会话正在运行，停止后才能${action}`);
   }
 
-  /** 作品内容换掉或移走后，关闭它此刻打开的会话：导入展开作品包期间，作者可能已关掉或新开了会话。 */
+  /** 替换已提交，关闭仍然打开的会话。 */
   async closeWork(workId: string): Promise<void> {
     for (const [id] of this.ofWork(workId)) await this.close(id);
   }
 
-  /** 宿主停止：结束全部运行并释放原生会话。视图在 release 之前仍可读取。 */
+  /** 先停生成。已接收的请求可能仍要用会话池，等调用方收齐回执后再释放。 */
   async stop(): Promise<void> {
-    await Promise.all(this.lives().map(live => live.stop()));
-    await this.options.pool.dispose();
+    await Promise.all(this.lives().map(live => live.stop(true)));
   }
 
-  release(): void {
+  async release(): Promise<void> {
+    await this.options.pool.dispose();
     for (const live of this.lives()) live.detach();
     this.open.clear();
   }
@@ -432,7 +440,7 @@ export class HostSessions {
   }
 
   /** 完整历史继续对话；损坏或缺少记录的历史只读打开，不修复、不套用当前默认值。 */
-  private async restore(file: string): Promise<string> {
+  private async restore(file: string, workId: string | null, archived: boolean): Promise<string> {
     const { works } = this.options;
     const opened: {
       history?: SessionHistory;
@@ -441,10 +449,6 @@ export class HostSessions {
       skills?: SessionSkillsState;
       mcp?: SessionMcpBridge;
     } = {};
-    // 备份历史按所在目录认作品：只有列表给出的路径能对上，其余路径交给会话池校验。
-    const archive = works.all().find(work => this.archiveDir(work.id) === dirname(file));
-    const archived = archive !== undefined;
-    const workId = archive ? archive.id : this.workIdOf(file);
     const cwd = async () => {
       opened.work = works.find(workId);
       opened.cwd = await works.directory(opened.work);
@@ -454,7 +458,7 @@ export class HostSessions {
     };
     let result: Awaited<ReturnType<HostSessionPool['openWith']>>;
     try {
-      if (archive) {
+      if (archived) {
         const manager = await openHostSessionManager({ file, cwd: async () => dirname(dirname(file)) });
         opened.history = sessionHistory(manager, true);
       } else

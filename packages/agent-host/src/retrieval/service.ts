@@ -67,8 +67,8 @@ export class HostRetrievalService {
     return saved;
   }
 
-  async test(input: EmbeddingSettingsSave): Promise<{ dimensions: number }> {
-    const [vector] = await embed(await this.options.configuration.resolve(input), [connectionTestText]);
+  async test(input: EmbeddingSettingsSave, signal?: AbortSignal): Promise<{ dimensions: number }> {
+    const [vector] = await embed(await this.options.configuration.resolve(input), [connectionTestText], signal);
     return { dimensions: vector!.length };
   }
 

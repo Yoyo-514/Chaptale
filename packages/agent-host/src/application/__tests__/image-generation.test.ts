@@ -498,6 +498,7 @@ it('会话内 generate_image 归档到资料树后写入原生 chaptale-image-ar
   const server = await startStubImageServer();
   const capturedArchiveCalls: Array<Record<string, unknown>> = [];
   const stubCreation = {
+    useWork: (_workId: string, run: () => Promise<unknown>) => run(),
     workFilesDir: (workId: string) => join(root, 'work-files', workId),
     executeAuthor: (command: { method: string }) => {
       if (command.method === 'listWorks') return { ok: true, value: [] };

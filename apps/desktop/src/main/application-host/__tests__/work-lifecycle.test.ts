@@ -247,9 +247,13 @@ it('覆盖导入与恢复导入前版本：属于作品的会话在运行则拒�
   expect(value(await creation.execute({ method: 'listWorkSnapshots', input: {} }))).toEqual([]);
 });
 
-it('覆盖导入期间关掉或新开该作品的会话：导入照常完成，换上后关闭该作品此刻打开的会话', async () => {
+it('覆盖期间只拒绝目标作品的新操作，关闭会话不受限，退出会等已确认的覆盖完成', async () => {
   await ownSession();
-  const path = join(await mkdtemp(join(tmpdir(), 'chaptale-package-')), '作品.chaptale');
+  const path = join(root, '作品.chaptale');
+  const target = host.snapshot().sessions.find(item => item.id === id)!;
+  const other = value(
+    creation.executeAuthor({ method: 'createWork', input: { commandId: randomUUID(), title: '渡口', kind: 'novel' } })
+  );
   value(await creation.execute({ method: 'exportWorkPackage', input: { workId, path } }));
   // 导入停在展开作品包之前，相当于大作品解压期间作者还在操作会话。
   const execute = creation.execute.bind(creation);
@@ -267,14 +271,36 @@ it('覆盖导入期间关掉或新开该作品的会话：导入照常完成，�
     input: await importInput(path, 'overwrite')
   });
   await staging.promise;
-  await host.execute({ method: 'close', input: { id } });
-  const opened = (await host.execute({
-    method: 'create',
-    input: { model: { provider: 'offline-tools', id: 'offline' }, workId }
-  })) as string;
-  release.resolve();
-  await imported;
-  expect(host.snapshot().sessions.map(item => item.id)).not.toContain(opened);
+  const model = { provider: 'offline-tools', id: 'offline' };
+  try {
+    await expect(host.execute({ method: 'create', input: { model, workId } })).rejects.toThrow('正在导入或恢复');
+    await expect(host.execute({ method: 'prompt', input: { id, text: '继续' } })).rejects.toThrow('正在导入或恢复');
+    await expect(
+      host.execute({ method: 'restoreWorkSnapshot', input: { workId, commandId: randomUUID() } })
+    ).rejects.toThrow('正在导入或恢复');
+    expect(
+      creation.executeAuthor({
+        method: 'renameEntry',
+        input: { workId, entryId: documentId, expectedRevisionId: revisionId, commandId: randomUUID(), title: '别改' }
+      })
+    ).toMatchObject({ ok: false, error: { message: expect.stringContaining('正在导入或恢复') } });
+    await host.execute({ method: 'close', input: { id } });
+    await expect(host.execute({ method: 'open', input: { file: target.file } })).rejects.toThrow('正在导入或恢复');
+    const opened = await host.execute({ method: 'create', input: { model, workId: other.id } });
+    expect(host.snapshot().sessions.map(item => item.id)).toContain(opened);
+    const order: string[] = [];
+    const committed = imported.then(() => order.push('覆盖'));
+    const closed = host.dispose().then(() => order.push('退出'));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(order).toEqual([]);
+    release.resolve();
+    await Promise.all([committed, closed]);
+    expect(order).toEqual(['覆盖', '退出']);
+    expect(value(await creation.execute({ method: 'listWorkSnapshots', input: {} }))).toMatchObject([{ workId }]);
+  } finally {
+    release.resolve();
+    await imported;
+  }
 });
 
 it('副本中的会话能只读回看并单独删除，原会话仍可继续', async () => {

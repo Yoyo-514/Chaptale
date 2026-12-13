@@ -81,54 +81,73 @@ describe('作品级 MCP 配置与作品生命周期', () => {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  it('作品的 mcp.json 只对这部作品生效，移入回收站时结束它的服务进程，恢复后重新连接', async () => {
-    const script = join(root, 'server.cjs');
-    await writeFile(script, MCP_SERVER_SCRIPT, 'utf8');
-    const json = (name: string) =>
-      JSON.stringify({ mcpServers: { [name]: { command: process.execPath, args: [script] } } });
-    const createWork = (title: string) =>
-      unwrap(
-        creation.executeAuthor({ method: 'createWork', input: { commandId: randomUUID(), title, kind: 'novel' } })
-      );
-    const workA = createWork('甲书');
-    const workB = createWork('乙书');
+  it.each(['回收站', '导入前快照'])(
+    '从%s恢复时重新建立作品级连接，不打断全局服务',
+    async source => {
+      const script = join(root, 'server.cjs');
+      await writeFile(script, MCP_SERVER_SCRIPT, 'utf8');
+      const json = (name: string) =>
+        JSON.stringify({ mcpServers: { [name]: { command: process.execPath, args: [script] } } });
+      const createWork = (title: string) =>
+        unwrap(
+          creation.executeAuthor({ method: 'createWork', input: { commandId: randomUUID(), title, kind: 'novel' } })
+        );
+      const workA = createWork('甲书');
+      const workB = createWork('乙书');
 
-    const state = async (workId: string | null) =>
-      (await host.execute({ method: 'getMcpState', input: { workId } })) as ManagedMcpSnapshot;
-    /** 等到这一层看到的服务全部连接，返回服务名到进程号的对照。 */
-    const connected = async (workId: string | null, names: string[]) => {
-      await expect
-        .poll(
-          async () =>
-            (await state(workId)).servers
-              .map(server => `${server.name}:${server.definedIn}:${server.state}`)
-              .toSorted(),
-          { timeout: 15_000 }
-        )
-        .toEqual(names.map(name => `${name}:connected`).toSorted());
-      return new Map((await state(workId)).servers.map(server => [server.name, Number(server.tools[0]!.description)]));
-    };
+      const state = async (workId: string | null) =>
+        (await host.execute({ method: 'getMcpState', input: { workId } })) as ManagedMcpSnapshot;
+      /** 等到这一层看到的服务全部连接，返回服务名到进程号的对照。 */
+      const connected = async (workId: string | null, names: string[]) => {
+        await expect
+          .poll(
+            async () =>
+              (await state(workId)).servers
+                .map(server => `${server.name}:${server.definedIn}:${server.state}`)
+                .toSorted(),
+            { timeout: 15_000 }
+          )
+          .toEqual(names.map(name => `${name}:connected`).toSorted());
+        return new Map(
+          (await state(workId)).servers.map(server => [server.name, Number(server.tools[0]!.description)])
+        );
+      };
 
-    await host.execute({ method: 'saveMcpConfig', input: { scope: 'global', workId: null, json: json('wiki') } });
-    await host.execute({ method: 'saveMcpConfig', input: { scope: 'work', workId: workA.id, json: json('notes') } });
-    await expect(
-      host.execute({ method: 'saveMcpConfig', input: { scope: 'work', workId: null, json: json('notes') } })
-    ).rejects.toThrow('目标作品不存在');
+      await host.execute({ method: 'saveMcpConfig', input: { scope: 'global', workId: null, json: json('wiki') } });
+      await host.execute({ method: 'saveMcpConfig', input: { scope: 'work', workId: workA.id, json: json('notes') } });
+      await expect(
+        host.execute({ method: 'saveMcpConfig', input: { scope: 'work', workId: null, json: json('notes') } })
+      ).rejects.toThrow('目标作品不存在');
 
-    const before = await connected(workA.id, ['wiki:global', 'notes:work']);
-    await connected(workB.id, ['wiki:global']);
-    await connected(null, ['wiki:global']);
-    expect(alive(before.get('notes')!)).toBe(true);
+      const before = await connected(workA.id, ['wiki:global', 'notes:work']);
+      await connected(workB.id, ['wiki:global']);
+      await connected(null, ['wiki:global']);
+      expect(alive(before.get('notes')!)).toBe(true);
 
-    // 移入回收站：作品自己的服务进程结束，全局服务继续运行
-    await host.execute({ method: 'trashWork', input: { commandId: randomUUID(), workId: workA.id } });
-    await expect.poll(() => alive(before.get('notes')!), { timeout: 15_000 }).toBe(false);
-    expect(alive(before.get('wiki')!)).toBe(true);
-
-    // 恢复后配置仍在，查看状态时重新启动服务
-    unwrap(creation.executeAuthor({ method: 'restoreWork', input: { commandId: randomUUID(), workId: workA.id } }));
-    const after = await connected(workA.id, ['wiki:global', 'notes:work']);
-    expect(after.get('notes')).not.toBe(before.get('notes'));
-    expect(after.get('wiki')).toBe(before.get('wiki'));
-  }, 30_000);
+      if (source === '导入前快照') {
+        const workId = workA.id;
+        const path = join(root, '甲书.chaptale');
+        unwrap(await creation.execute({ method: 'exportWorkPackage', input: { workId, path } }));
+        const preview = unwrap(await creation.execute({ method: 'inspectWorkPackage', input: { path } }));
+        await host.execute({
+          method: 'importWorkPackage',
+          input: { commandId: randomUUID(), path, mode: 'overwrite', source: preview.source }
+        });
+        await expect.poll(() => alive(before.get('notes')!)).toBe(false);
+        await host.execute({ method: 'saveMcpConfig', input: { scope: 'work', workId, json: json('other') } });
+        const replaced = await connected(workId, ['wiki:global', 'other:work']);
+        await host.execute({ method: 'restoreWorkSnapshot', input: { commandId: randomUUID(), workId } });
+        await expect.poll(() => alive(replaced.get('other')!)).toBe(false);
+      } else {
+        await host.execute({ method: 'trashWork', input: { commandId: randomUUID(), workId: workA.id } });
+        await expect.poll(() => alive(before.get('notes')!), { timeout: 15_000 }).toBe(false);
+        unwrap(creation.executeAuthor({ method: 'restoreWork', input: { commandId: randomUUID(), workId: workA.id } }));
+      }
+      expect(alive(before.get('wiki')!)).toBe(true);
+      const after = await connected(workA.id, ['wiki:global', 'notes:work']);
+      expect(after.get('notes')).not.toBe(before.get('notes'));
+      expect(after.get('wiki')).toBe(before.get('wiki'));
+    },
+    30_000
+  );
 });

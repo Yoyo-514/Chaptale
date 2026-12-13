@@ -48,18 +48,33 @@ export async function serveApplication(
     throw error;
   });
   const pendingCreation = new Set<Promise<void>>();
+  let closing = false;
   agent.subscribe(event => send({ type: 'agent', packet: { type: 'event', event } }));
   author.subscribe(event => send({ type: 'creation', packet: { type: 'event', event } }));
   return new Promise<void>((resolve, reject) => {
     transport.receive(data => {
+      if (closing) {
+        if (data.type !== 'shutdown')
+          send({
+            type: data.type,
+            packet: { type: 'reply', reply: { id: data.request.id, ok: false, error: '应用宿主正在关闭' } }
+          });
+        return;
+      }
       switch (data.type) {
-        case 'shutdown':
-          // 文件交换包含异步 IO；先等已接收的作品请求结束，再释放 Agent 与作品库。
-          void Promise.allSettled(pendingCreation)
-            .then(() => agent.dispose())
-            .finally(() => author.close())
+        case 'shutdown': {
+          closing = true;
+          // 两路入口同时收尾，Agent 先中断生成与授权，不因作品文件交换而继续运行。
+          const writing = Promise.allSettled(pendingCreation);
+          void agent
+            .dispose()
+            .finally(async () => {
+              await writing;
+              author.close();
+            })
             .then(resolve, reject);
           break;
+        }
         case 'creation': {
           const pending = author.execute(data.request.command).then(value => {
             send({ type: 'creation', packet: { type: 'reply', reply: { id: data.request.id, ok: true, value } } });

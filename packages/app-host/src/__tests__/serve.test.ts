@@ -1,6 +1,8 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -103,6 +105,52 @@ test('shutdown 先等已接收的作品请求回复，再关闭并释放作品�
   await expect(settled).resolves.toBe('closed');
   expect(reply(packets, 'creation', 'c1')).toMatchObject({ ok: true, value: { ok: true } });
   await rm(root, { recursive: true });
+});
+
+test('退出拒绝两路新请求，等已接收的 Agent 设置写入并回复，不等待检索服务响应', async () => {
+  const { packets, request, shutdown } = await start();
+  let connected!: () => void;
+  const started = new Promise<void>(resolve => {
+    connected = resolve;
+  });
+  const server = createServer(() => connected());
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    request({
+      type: 'agent',
+      request: {
+        id: 'testing',
+        command: { method: 'testEmbedding', input: { baseUrl, model: 'local', dimensions: null } }
+      }
+    });
+    await started;
+    request({ type: 'agent', request: { id: 'saved', command: { method: 'defaultMode', input: { mode: 'direct' } } } });
+    const closing = shutdown();
+    request({
+      type: 'agent',
+      request: { id: 'late-agent', command: { method: 'defaultMode', input: { mode: 'review' } } }
+    });
+    request({
+      type: 'creation',
+      request: {
+        id: 'late-work',
+        command: { method: 'createWork', input: { commandId: randomUUID(), title: '不应创建', kind: 'novel' } }
+      }
+    });
+    await closing;
+    expect(reply(packets, 'agent', 'saved')).toMatchObject({ ok: true });
+    expect(JSON.parse(await readFile(join(root, 'config', 'settings.json'), 'utf8'))).toMatchObject({
+      defaultMode: 'direct'
+    });
+    expect(reply(packets, 'agent', 'testing')).toMatchObject({ ok: false });
+    expect(reply(packets, 'agent', 'late-agent')).toMatchObject({ ok: false });
+    expect(reply(packets, 'creation', 'late-work')).toMatchObject({ ok: false });
+    expect(packets.some(packet => packet.type === 'creation' && packet.packet.type === 'event')).toBe(false);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('Agent 装配失败时送出 failed，并关闭已打开的作品库', async () => {

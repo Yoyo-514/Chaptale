@@ -62,7 +62,12 @@ export class HostApplication {
   private readonly listeners = new Set<(event: HostEvent) => void>();
   private readonly preparing = new Set<string>();
   private cursor = 0;
-  private stopping = false;
+  private readonly shutdown = new AbortController();
+  private readonly pending = new Set<Promise<unknown>>();
+
+  private get stopping() {
+    return this.shutdown.signal.aborted;
+  }
 
   private readonly options: HostApplicationOptions;
   private readonly settings: AppSettingsStore;
@@ -207,6 +212,30 @@ export class HostApplication {
 
   async execute(command: HostCommand): Promise<unknown> {
     if (this.stopping) throw new Error('Agent 宿主已停止');
+    const { creation } = this.options;
+    const workId = this.requestWork(command);
+    const request =
+      workId && creation ? creation.useWork(workId, () => this.dispatch(command)) : this.dispatch(command);
+    this.pending.add(request);
+    try {
+      return await request;
+    } finally {
+      this.pending.delete(request);
+    }
+  }
+
+  /** 按作品 ID 或会话句柄绑定目标；历史文件由会话入口解析。关闭会话随时可以执行。 */
+  private requestWork(command: HostCommand): string | null {
+    if (command.method === 'close' || command.method === 'cancel' || command.method === 'restoreWorkSnapshot')
+      return null;
+    const { input } = command;
+    if (!input) return null;
+    if ('workId' in input) return input.workId;
+    if ('id' in input && input.id) return this.sessions.find(input.id)?.view.workId ?? null;
+    return null;
+  }
+
+  private async dispatch(command: HostCommand): Promise<unknown> {
     switch (command.method) {
       case 'state':
         return this.snapshot();
@@ -270,9 +299,15 @@ export class HostApplication {
       case 'purgeWork':
         return this.purgeWork(command.input);
       case 'importWorkPackage':
-        return this.importWorkPackage(command.input);
+        return command.input.mode === 'overwrite'
+          ? this.replaceWork(command.input.source.workId, '覆盖作品', () => this.importWorkPackage(command.input))
+          : this.importWorkPackage(command.input);
       case 'restoreWorkSnapshot':
-        return this.restoreWorkSnapshot(command.input);
+        return this.replaceWork(command.input.workId, '恢复作品', async () => {
+          const restored = await this.options.creation!.execute(command);
+          if (!restored.ok) throw new Error(restored.error.message);
+          return restored.value;
+        });
       case 'approve':
         return this.authorizer.approve(command.input);
       case 'revokeToolPermission':
@@ -353,13 +388,13 @@ export class HostApplication {
         );
         return this.emit({ kind: 'models', models: this.models() });
       case 'discoverModels':
-        return this.options.modelConfiguration.discover(command.input);
+        return this.options.modelConfiguration.discover(command.input, this.shutdown.signal);
       case 'embeddingSettings':
         return this.retrieval.settings();
       case 'saveEmbeddingSettings':
         return this.retrieval.saveSettings(command.input);
       case 'testEmbedding':
-        return this.retrieval.test(command.input);
+        return this.retrieval.test(command.input, this.shutdown.signal);
       case 'vectorIndex':
         return this.retrieval.status(command.input.workId);
       case 'buildVectorIndex':
@@ -371,7 +406,7 @@ export class HostApplication {
       case 'saveImageGenerationSettings':
         return this.images.saveSettings(command.input);
       case 'testImageProfile':
-        return this.images.testProfile(command.input);
+        return this.images.testProfile(command.input, this.shutdown.signal);
       case 'generateImageManual':
         return this.images.generateManual(command.input, (sessionId, attachmentId) =>
           this.sessions.locateAttachment(sessionId, attachmentId)
@@ -430,13 +465,24 @@ export class HostApplication {
     this.emit({ kind: 'settings', settings: this.settings.view() });
   }
 
+  private replaceWork(workId: string, action: string, replace: () => Promise<WorkImportResult>) {
+    this.sessions.assertWorkIdle(workId, action);
+    return this.options.creation!.replaceWork(workId, async () => {
+      // Windows 上 stdio 服务的工作目录会阻止作品目录改名。先断开服务，提交后才关闭会话。
+      await Promise.all([this.retrieval.stop(workId), this.mcp.closeWork(workId)]);
+      let result: WorkImportResult | undefined;
+      try {
+        result = await replace();
+      } finally {
+        if (!result || !('work' in result)) this.mcp.rebindWork(workId);
+      }
+      if ('work' in result) await this.sessions.closeWork(workId);
+      return result;
+    });
+  }
+
   private async importWorkPackage(input: ImportWorkPackageInput): Promise<WorkImportResult> {
     const creation = this.options.creation!;
-    // 会话和检索只处理作者确认的覆盖目标，不能随路径下的文件换成另一部作品。
-    if (input.mode === 'overwrite') {
-      this.sessions.assertWorkIdle(input.source.workId, '覆盖作品');
-      await this.retrieval.stop(input.source.workId);
-    }
     const imported = await creation.execute({ method: 'importWorkPackage', input });
     if (!imported.ok) {
       if (imported.error.code !== 'work-package-changed') throw new Error(imported.error.message);
@@ -444,20 +490,7 @@ export class HostApplication {
       if (!info.ok) throw new Error(info.error.message);
       return { reconfirm: info.value, files: [] };
     }
-    if (input.mode === 'overwrite') {
-      await this.sessions.closeWork(input.source.workId);
-      await this.mcp.closeWork(input.source.workId);
-    }
     return imported.value;
-  }
-
-  private async restoreWorkSnapshot(input: { commandId: string; workId: string }) {
-    this.sessions.assertWorkIdle(input.workId, '恢复作品');
-    await this.retrieval.stop(input.workId);
-    const restored = await this.options.creation!.execute({ method: 'restoreWorkSnapshot', input });
-    if (!restored.ok) throw new Error(restored.error.message);
-    await this.sessions.closeWork(input.workId);
-    return restored.value;
   }
 
   private async trashWork(input: { commandId: string; workId: string }) {
@@ -496,13 +529,13 @@ export class HostApplication {
   }
 
   async dispose(): Promise<void> {
-    this.stopping = true;
+    this.shutdown.abort();
     this.authorizer.cancelAll();
     this.images.abortAll();
-    await this.sessions.stop();
-    await this.retrieval.close();
+    // 命令只负责启动生成。立即停止已启动的任务，等已接收的命令完成本地读写再释放会话池。
+    await Promise.all([Promise.allSettled(this.pending), this.sessions.stop(), this.retrieval.close()]);
+    await this.sessions.release();
     await this.mcp.close();
-    this.sessions.release();
     this.listeners.clear();
   }
 }

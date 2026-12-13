@@ -211,6 +211,14 @@ it('同范围两条授权同时选择记住，第二条已被放行时不重复�
   expect(app.snapshot().settings.toolPermissions).toHaveLength(1);
 });
 
+it('宿主退出不等待作者授权，已挂起的调用都不执行', async () => {
+  const { calls, reads } = await concurrentReads();
+  await app.dispose();
+  expect(await calls).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }]);
+  expect(reads).toEqual([]);
+  expect(app.snapshot().approvals).toEqual([]);
+});
+
 it('已经结束的授权请求不能被批准', async () => {
   await expect(app.execute({ method: 'approve', input: { id: 'finished', allow: true } })).rejects.toThrow(
     '授权请求已结束'

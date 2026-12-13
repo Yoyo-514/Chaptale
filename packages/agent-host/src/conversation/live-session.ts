@@ -171,6 +171,7 @@ export class LiveSession {
         references,
         attachments: materialized.attachments
       });
+      if (this.closing) throw new Error('会话正在关闭');
       results = this.reviewResults?.prepare();
     } catch (error) {
       await materialized.rollback();
@@ -181,7 +182,7 @@ export class LiveSession {
         await this.session.sendCustomMessage(results, { triggerTurn: false });
         this.reviewResults!.acknowledge();
       }
-      await this.session.prompt(encoded, { expandPromptTemplates: false });
+      if (!this.cancelled) await this.session.prompt(encoded, { expandPromptTemplates: false });
     });
   }
 
@@ -379,8 +380,11 @@ export class LiveSession {
     })();
   }
 
-  /** 取消当前运行并等待它结束；会话仍可继续使用。 */
-  async stop(): Promise<void> {
+  private closing = false;
+
+  /** 取消当前运行并等待它结束；关闭时也不再启动仍在准备附件的请求。 */
+  async stop(closing = false): Promise<void> {
+    if (closing) this.closing = true;
     this.cancelled = true;
     this.emit({ kind: 'session', session: this.view });
     await this.session.abort();

@@ -91,6 +91,7 @@ export interface SessionMcpBridge {
 
 interface BridgeRecord {
   workId: string | null;
+  register(): void;
   /** 按当前配置与共享连接代次重新登记服务；pi 只对内容有变化的服务断开重连。 */
   sync(): Promise<void>;
 }
@@ -407,7 +408,7 @@ export class HostMcpService {
       return server && { server, toolName: toolName.startsWith(prefix) ? toolName.slice(prefix.length) : toolName };
     };
 
-    const record: BridgeRecord = { workId, sync };
+    const record: BridgeRecord = { workId, sync, register };
     this.bridges.add(record);
     return {
       extensions: [
@@ -457,6 +458,11 @@ export class HostMcpService {
     await Promise.all([...this.nodes.keys()].filter(key => key.startsWith(prefix)).map(key => this.dropNode(key)));
     if (options?.purgeCredentials) await this.oauth.removeWorkCredentials(workId);
     this.onChange();
+  }
+
+  /** 替换失败或需要重新确认时，原会话按原配置重新接入已断开的作品服务。 */
+  rebindWork(workId: string): void {
+    for (const bridge of this.bridges) if (bridge.workId === workId) bridge.register();
   }
 
   async close(): Promise<void> {

@@ -136,7 +136,7 @@ export class HostModelConfiguration {
     });
   }
 
-  async discover(input: ModelDiscovery): Promise<DiscoveredModel[]> {
+  async discover(input: ModelDiscovery, signal?: AbortSignal): Promise<DiscoveredModel[]> {
     const { id, baseUrl, api, headers, apiKey } = input;
     if (api === 'anthropic-messages') throw new Error('该接口类型没有通用的模型列表接口');
     // 读取配置与解析 pi 凭据不能跨过另一次保存，网络请求不占用队列。
@@ -156,7 +156,7 @@ export class HostModelConfiguration {
       return request;
     });
     const url = httpUrl(`${baseUrl.replace(/\/+$/, '')}/models`);
-    const response = await fetch(url, { headers: requestHeaders });
+    const response = await fetch(url, { headers: requestHeaders, signal });
     if (!response.ok) throw new Error(`模型列表请求失败：HTTP ${response.status}`);
     const body = (await response.json()) as { data?: unknown; models?: unknown };
     const items = Array.isArray(body.data) ? body.data : Array.isArray(body.models) ? body.models : [];

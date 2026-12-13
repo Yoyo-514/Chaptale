@@ -52,6 +52,37 @@ export class CreationApplication {
   /** 会话索引只供宿主搜索会话历史，不经请求入口。 */
   readonly sessionIndex: SessionIndexRepository;
   private readonly search: SearchServices;
+  /** 作品替换期间拒绝新请求，不把针对旧内容的操作排到替换之后。 */
+  private readonly replacing = new Set<string>();
+  private readonly active = new Map<string, number>();
+
+  assertWorkAvailable(workId: string | null): void {
+    if (workId && this.replacing.has(workId)) throw new Error('这部作品正在导入或恢复，请完成后重试');
+  }
+
+  /** 文件交换和宿主会话准备跨越异步 IO，尚未结束时不能替换原目录。 */
+  async useWork<T>(workId: string, run: () => Promise<T>): Promise<T> {
+    this.assertWorkAvailable(workId);
+    this.active.set(workId, (this.active.get(workId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const remaining = this.active.get(workId)! - 1;
+      if (remaining) this.active.set(workId, remaining);
+      else this.active.delete(workId);
+    }
+  }
+
+  async replaceWork<T>(workId: string, replace: () => Promise<T>): Promise<T> {
+    this.assertWorkAvailable(workId);
+    if (this.active.has(workId)) throw new Error('这部作品仍有操作未完成，请稍后重试');
+    this.replacing.add(workId);
+    try {
+      return await replace();
+    } finally {
+      this.replacing.delete(workId);
+    }
+  }
 
   /** 供宿主列出备份历史时定位作品目录；纯查询，不创建目录。 */
   workFilesDir(workId: string): string {
@@ -131,42 +162,48 @@ export class CreationApplication {
     if (!fileCommandValidator.Check(command)) return this.executeAuthor(command);
     try {
       const file = command as FileCommand;
-      switch (file.method) {
-        case 'prepareImport':
-          return { ok: true, value: await prepareImport(file.input.paths) };
-        case 'importFiles':
-          return { ok: true, value: await importFiles(this.service, file.input) };
-        case 'exportFiles':
-          return { ok: true, value: await exportFiles(this.service, file.input) };
-        case 'addFiles':
-          return { ok: true, value: await addFiles(this.service, file.input) };
-        case 'inspectWorkFiles':
-          return { ok: true, value: this.workPackages.inspectFiles(file.input.workId) };
-        case 'inspectWorkPackage':
-          return { ok: true, value: await this.workPackages.inspect(file.input.path) };
-        case 'exportWorkPackage':
-          return {
-            ok: true,
-            value: await this.workPackages.export(file.input.workId, file.input.path, file.input.include)
-          };
-        case 'listWorkBackupSources':
-          return { ok: true, value: this.workPackages.listBackupSources() };
-        case 'importWorkPackage':
-          return { ok: true, value: await this.workPackages.import(file.input) };
-        case 'listWorkSnapshots':
-          return { ok: true, value: this.workPackages.listSnapshots() };
-        case 'restoreWorkSnapshot':
-          return { ok: true, value: this.workPackages.restore(file.input) };
-        case 'locateFile':
-          return {
-            ok: true,
-            value: await locateFile(this.service, file.input.workId, file.input.entryId, file.input.trashed)
-          };
-        case 'prepareWorkFiles':
-          return { ok: true, value: await prepareWorkFiles(this.service, file.input.workId) };
-      }
+      if ('workId' in file.input && file.method !== 'restoreWorkSnapshot')
+        return await this.useWork(file.input.workId, () => this.executeFile(file));
+      return await this.executeFile(file);
     } catch (error) {
       return creationFailure(error);
+    }
+  }
+
+  private async executeFile(file: FileCommand): Promise<CreationResult<CreationValue>> {
+    switch (file.method) {
+      case 'prepareImport':
+        return { ok: true, value: await prepareImport(file.input.paths) };
+      case 'importFiles':
+        return { ok: true, value: await importFiles(this.service, file.input) };
+      case 'exportFiles':
+        return { ok: true, value: await exportFiles(this.service, file.input) };
+      case 'addFiles':
+        return { ok: true, value: await addFiles(this.service, file.input) };
+      case 'inspectWorkFiles':
+        return { ok: true, value: this.workPackages.inspectFiles(file.input.workId) };
+      case 'inspectWorkPackage':
+        return { ok: true, value: await this.workPackages.inspect(file.input.path) };
+      case 'exportWorkPackage':
+        return {
+          ok: true,
+          value: await this.workPackages.export(file.input.workId, file.input.path, file.input.include)
+        };
+      case 'listWorkBackupSources':
+        return { ok: true, value: this.workPackages.listBackupSources() };
+      case 'importWorkPackage':
+        return { ok: true, value: await this.workPackages.import(file.input) };
+      case 'listWorkSnapshots':
+        return { ok: true, value: this.workPackages.listSnapshots() };
+      case 'restoreWorkSnapshot':
+        return { ok: true, value: this.workPackages.restore(file.input) };
+      case 'locateFile':
+        return {
+          ok: true,
+          value: await locateFile(this.service, file.input.workId, file.input.entryId, file.input.trashed)
+        };
+      case 'prepareWorkFiles':
+        return { ok: true, value: await prepareWorkFiles(this.service, file.input.workId) };
     }
   }
 
@@ -178,7 +215,9 @@ export class CreationApplication {
   executeAgent(context: CreationAgentContext, command: unknown): CreationResult<AgentValue> {
     if (!agentValidator.Check(command)) return invalidRequest();
     try {
-      return { ok: true, value: this.agent.execute(context, command as CreationAgentCommand) };
+      const request = command as CreationAgentCommand;
+      if ('workId' in request.input) this.assertWorkAvailable(request.input.workId);
+      return { ok: true, value: this.agent.execute(context, request) };
     } catch (error) {
       return creationFailure(error);
     }
@@ -199,6 +238,7 @@ export class CreationApplication {
   }
 
   private executeBusiness(command: CreationAuthorCommand): AuthorValue {
+    if ('workId' in command.input) this.assertWorkAvailable(command.input.workId);
     switch (command.method) {
       case 'listWorks':
         return this.service.listWorks();
