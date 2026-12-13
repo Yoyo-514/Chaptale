@@ -33,6 +33,12 @@ async function answerDialogs(file: string) {
   }, file);
 }
 
+async function resolveImport(choice: '另存为副本' | '覆盖原作品') {
+  const dialog = page.getByRole('alertdialog', { name: '发现相同的作品 ID', exact: true });
+  await expect(dialog).toContainText('包内《长夜行》与本机《长夜行》的作品 ID 相同');
+  await dialog.getByRole('button', { name: choice, exact: true }).click();
+}
+
 test('作品库导出作品包后导入为副本与覆盖原作品，正文随包恢复', async () => {
   await workbench.createWork('长夜行');
   await workbench.createDocument('第一章', '夜里下着雨。');
@@ -47,8 +53,7 @@ test('作品库导出作品包后导入为副本与覆盖原作品，正文随�
   await expect(notice()).toContainText(`已导出《长夜行》${file}`);
 
   await library.getByRole('button', { name: '导入作品包', exact: true }).click();
-  const dialog = page.getByRole('alertdialog', { name: '作品库中已有《长夜行》' });
-  await dialog.getByRole('button', { name: '另存为副本', exact: true }).click();
+  await resolveImport('另存为副本');
   await expect(notice()).toContainText('已导入《长夜行（副本）》');
   await library.getByRole('button', { name: '长夜行（副本）', exact: true }).click();
   await page.getByRole('treeitem', { name: '第一章' }).click();
@@ -56,7 +61,7 @@ test('作品库导出作品包后导入为副本与覆盖原作品，正文随�
 
   await openLibrary();
   await library.getByRole('button', { name: '导入作品包', exact: true }).click();
-  await dialog.getByRole('button', { name: '覆盖原作品', exact: true }).click();
+  await resolveImport('覆盖原作品');
   await expect(notice()).toContainText('已导入《长夜行》');
   await expect(library.getByRole('button', { name: /^长夜行/ })).toHaveCount(2);
   await library.getByRole('button', { name: '长夜行', exact: true }).click();
@@ -78,10 +83,7 @@ test('菜单栏在作品内导出当前作品，导入时转到作品库选择�
   await fileMenu.click();
   await page.getByRole('menuitem', { name: '导入作品包…', exact: true }).click();
   const library = page.getByRole('main', { name: '作品库' });
-  await page
-    .getByRole('alertdialog', { name: '作品库中已有《长夜行》' })
-    .getByRole('button', { name: '覆盖原作品', exact: true })
-    .click();
+  await resolveImport('覆盖原作品');
   await expect(notice()).toContainText('已导入《长夜行》');
   await library.getByRole('button', { name: '长夜行', exact: true }).click();
   await page.getByRole('treeitem', { name: '第一章' }).click();
@@ -107,10 +109,7 @@ test('覆盖导入后可从作品库恢复导入前的版本', async () => {
 
   await fileMenu.click();
   await page.getByRole('menuitem', { name: '导入作品包…', exact: true }).click();
-  await page
-    .getByRole('alertdialog', { name: '作品库中已有《长夜行》' })
-    .getByRole('button', { name: '覆盖原作品', exact: true })
-    .click();
+  await resolveImport('覆盖原作品');
   const library = page.getByRole('main', { name: '作品库' });
   await expect(notice()).toContainText('已导入《长夜行》');
 
@@ -142,12 +141,15 @@ test('作品库结构版本过新时只有这部作品打不开，重启后回�
 
   const library = page.getByRole('main', { name: '作品库' });
   const reason = '作品库由更新版本的 Chaptale 创建（结构第 9 版），请升级应用后打开';
-  await expect(library.getByRole('alert')).toHaveText(`无法打开上次的作品：${reason}`);
+  const message = `无法打开《长夜行》：${reason}`;
+  await expect(library.getByRole('alert')).toHaveText(message);
   await expect(library.getByRole('button', { name: '重新连接' })).toHaveCount(0);
   await workbench.createWork('新作品');
   await expect(page.getByRole('heading', { name: '作品库', exact: true })).toHaveCount(0);
   await page.getByRole('menubar').getByRole('menuitem', { name: '文件', exact: true }).click();
   await page.getByRole('menuitem', { name: '作品库', exact: true }).click();
-  await library.getByRole('button', { name: '长夜行', exact: true }).click();
-  await expect(library.getByRole('alert')).toHaveText(reason);
+  const unavailable = library.getByRole('button', { name: /^长夜行/ });
+  await expect(unavailable).toContainText(reason);
+  await unavailable.click();
+  await expect(library.getByRole('alert')).toHaveText(message);
 });
