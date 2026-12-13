@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { renameSync } from 'node:fs';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 
 import { builtinEditorInstructions } from '../instructions/builtin.ts';
@@ -233,15 +234,12 @@ export class AppSettingsStore {
     });
   }
 
-  /** 已存在完全相同的放行规则时不重复写入。 */
-  addToolPermission(draft: ToolPermissionDraft): Promise<boolean> {
+  /** 已有相同规则或请求在提交前取消时不新增。 */
+  addToolPermission(draft: ToolPermissionDraft, isPending?: () => boolean): Promise<boolean> {
     const normalized = normalizeToolPermission({ id: randomUUID(), ...draft });
-    return this.update(current => {
-      if (current.toolPermissions.some(item => samePermission(item, normalized))) return { result: false };
-      return {
-        next: { ...current, toolPermissions: [...current.toolPermissions, normalized] },
-        result: true
-      };
+    return this.enqueue(async current => {
+      if (current.toolPermissions.some(item => samePermission(item, normalized))) return false;
+      return this.commit({ ...current, toolPermissions: [...current.toolPermissions, normalized] }, isPending);
     });
   }
 
@@ -275,13 +273,15 @@ export class AppSettingsStore {
 
   /** 串行执行“基于最新值计算 → 原子落盘 → 更新内存”，避免并发修改互相覆盖。 */
   private update<T>(mutate: (current: AppSettings) => { next?: AppSettings; result: T }): Promise<T> {
-    const operation = this.queue.then(async () => {
-      const { next, result } = mutate(this.value);
-      if (next === undefined) return result;
-      await this.writeFileAtomic(next);
-      this.value = next;
+    return this.enqueue(async current => {
+      const { next, result } = mutate(current);
+      if (next !== undefined) await this.commit(next);
       return result;
     });
+  }
+
+  private enqueue<T>(run: (current: AppSettings) => Promise<T>): Promise<T> {
+    const operation = this.queue.then(() => run(this.value));
     this.queue = operation.then(
       () => undefined,
       () => undefined
@@ -290,11 +290,22 @@ export class AppSettingsStore {
   }
 
   /** 先写独立临时文件再替换，中断时保留上一次完整设置。 */
-  private async writeFileAtomic(next: AppSettings): Promise<void> {
+  private async commit(next: AppSettings, isPending?: () => boolean): Promise<boolean> {
     const temporary = `${this.file}.${process.pid}.${randomUUID()}.tmp`;
     try {
       await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-      await rename(temporary, this.file);
+      if (isPending) {
+        if (!isPending()) {
+          await rm(temporary);
+          return false;
+        }
+        // 仅授权提交用同步替换，最后一次检查到正式文件生效之间不让取消事件插入。
+        renameSync(temporary, this.file);
+      } else {
+        await rename(temporary, this.file);
+      }
+      this.value = next;
+      return true;
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => undefined);
       throw error;

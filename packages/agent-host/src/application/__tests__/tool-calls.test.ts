@@ -4,8 +4,8 @@ import {
   defineTool,
   SessionManager
 } from '@earendil-works/pi-coding-agent';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { Type } from 'typebox';
 import { expect, it } from 'vitest';
 
@@ -103,6 +103,112 @@ it('原生嵌套调用逐步更新界面，完成后沿用原生子调用记录�
   expect(view(await open({ file })).messages.find(message => message.role === 'toolResult')!.nestedTools).toEqual(
     completed.nestedTools
   );
+});
+
+async function concurrentReads() {
+  const dir = join(root, 'outside');
+  await mkdir(dir);
+  for (const name of ['first', 'second']) await writeFile(join(dir, name), name);
+  const reads: string[] = [];
+  await restart({
+    tools: cwd => [
+      defineTool(
+        createReadToolDefinition(cwd, {
+          operations: {
+            access,
+            readFile: path => {
+              reads.push(basename(path));
+              return readFile(path);
+            }
+          }
+        })
+      )
+    ]
+  });
+  const sessionId = await create(undefined, capture);
+  const tool = app.liveSession(sessionId)!.agent.state.tools.find(item => item.name === 'read')!;
+  const controller = new AbortController();
+  const first = tool.execute('first', { path: join(dir, 'first') }, controller.signal);
+  await expect.poll(() => app.snapshot().approvals.length).toBe(1);
+  const second = tool.execute('second', { path: join(dir, 'second') });
+  const calls = Promise.allSettled([first, second]);
+  await expect.poll(() => app.snapshot().approvals.length).toBe(2);
+  const [a, b] = app.snapshot().approvals;
+  const remember = (id: string) => app.execute({ method: 'approve', input: { id, allow: true, scope: 'session' } });
+  return { calls, controller, reads, a: a!, b: b!, remember };
+}
+
+it('记住授权已开始但还没正式提交时取消，原调用不执行，同目录请求继续等待且重启后无规则', async () => {
+  const { calls, controller, reads, a, b, remember } = await concurrentReads();
+  const changes: string[] = [];
+  const off = app.subscribe(event => changes.push(event.kind));
+  const saving = remember(a.id);
+  // 让已排队的设置更新启动，但不等文件写完。
+  await Promise.resolve();
+  controller.abort();
+  await expect(saving).resolves.toBeUndefined();
+  off();
+  expect(app.snapshot().settings.toolPermissions).toEqual([]);
+  expect(app.snapshot().approvals).toEqual([b]);
+  expect(changes).toEqual(['approval-closed']);
+  await app.execute({ method: 'approve', input: { id: b.id, allow: false } });
+  expect(await calls).toMatchObject([
+    { status: 'rejected', reason: { message: expect.stringContaining('调用已取消') } },
+    { status: 'rejected', reason: { message: '工具调用未获授权' } }
+  ]);
+  expect(reads).toEqual([]);
+  await restart();
+  expect(app.snapshot().settings.toolPermissions).toEqual([]);
+});
+
+it('规则已提交再取消原调用，不误报迟到批准，其他匹配调用执行且重启保留规则', async () => {
+  const { calls, controller, reads, a, remember } = await concurrentReads();
+  const off = app.subscribe(event => {
+    if (event.kind === 'settings') controller.abort();
+  });
+  await expect(remember(a.id)).resolves.toBeUndefined();
+  off();
+  expect(await calls).toMatchObject([
+    { status: 'rejected', reason: { message: expect.stringContaining('调用已取消') } },
+    { status: 'fulfilled' }
+  ]);
+  expect(reads).toEqual(['second']);
+  expect(app.snapshot().approvals).toEqual([]);
+  const rules = app.snapshot().settings.toolPermissions;
+  expect(rules).toHaveLength(1);
+  await restart();
+  expect(app.snapshot().settings.toolPermissions).toEqual(rules);
+});
+
+it('规则写入失败时保留原授权卡，恢复后重试只执行一次', async () => {
+  const { calls, reads, a, b, remember } = await concurrentReads();
+  const dir = dirname(options.settingsFile);
+  const moved = join(root, 'unavailable');
+  await rename(dir, moved);
+  await expect(remember(a.id)).rejects.toThrow('授权规则未保存');
+  expect(app.snapshot().settings.toolPermissions).toEqual([]);
+  expect(app.snapshot().approvals).toEqual([a, b]);
+  expect(reads).toEqual([]);
+  await rename(moved, dir);
+  await remember(a.id);
+  expect(await calls).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
+  expect([...reads].sort()).toEqual(['first', 'second']);
+  expect(app.snapshot().settings.toolPermissions).toHaveLength(1);
+});
+
+it('同范围两条授权同时选择记住，第二条已被放行时不重复保存或报告过期', async () => {
+  const { calls, reads, a, b, remember } = await concurrentReads();
+  const changes: number[] = [];
+  const off = app.subscribe(event => {
+    if (event.kind === 'settings') changes.push(event.settings.toolPermissions.length);
+  });
+  await Promise.all([remember(a.id), remember(b.id)]);
+  expect(await calls).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
+  off();
+  expect(changes).toEqual([1]);
+  expect([...reads].sort()).toEqual(['first', 'second']);
+  await restart();
+  expect(app.snapshot().settings.toolPermissions).toHaveLength(1);
 });
 
 it('已经结束的授权请求不能被批准', async () => {

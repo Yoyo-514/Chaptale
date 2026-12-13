@@ -353,9 +353,11 @@ export const useAgentStore = defineStore('mobile-agent', () => {
     }
   }
 
+  const approvalError = ref<{ id: string; message: string }>();
   async function approve(allow: boolean, scope?: ApprovalScope): Promise<void> {
     const approval = activeApproval.value;
     if (!approval) return;
+    approvalError.value = undefined;
     try {
       await getHost().agent.request('approve', {
         id: approval.id,
@@ -363,7 +365,7 @@ export const useAgentStore = defineStore('mobile-agent', () => {
         ...(allow && scope ? { scope } : {})
       });
     } catch (error) {
-      notice.value = error instanceof Error ? error.message : String(error);
+      approvalError.value = { id: approval.id, message: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -426,6 +428,7 @@ export const useAgentStore = defineStore('mobile-agent', () => {
     models,
     activeSession,
     activeApproval,
+    approvalError,
     filteredHistory,
     reviewItems,
     decidingReview,

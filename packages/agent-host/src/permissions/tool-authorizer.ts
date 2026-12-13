@@ -16,8 +16,8 @@ import type { ToolPermissionDraft } from './rules.ts';
 /** 作者记住的放行规则；由本机设置保存。 */
 export interface ToolPermissionStore {
   permissionsFor(sessionId: string, workId: string | null): ToolPermission[];
-  /** 已有相同规则时返回 false。 */
-  addToolPermission(draft: ToolPermissionDraft): Promise<boolean>;
+  /** 只有在正式提交时请求仍有效，才新增规则。 */
+  addToolPermission(draft: ToolPermissionDraft, isPending: () => boolean): Promise<boolean>;
 }
 
 export interface ToolAuthorizerOptions {
@@ -120,7 +120,7 @@ export class ToolAuthorizer {
         }
         ruleScope = { kind: 'work', workId: pending.workId };
       }
-      const added = await this.options.rules.addToolPermission(
+      const draft: ToolPermissionDraft =
         remember.capability === 'fs_read'
           ? { scope: ruleScope, capability: 'fs_read', path: remember.path, pathKind: remember.pathKind }
           : {
@@ -128,12 +128,22 @@ export class ToolAuthorizer {
               // SAFETY: MCP 的记住选项只由 authorizeMcp 生成，同时带有调用目标。
               ...mcpServerIdentity(pending.mcp!.server),
               ...(input.mcpTarget !== 'server' && { toolName: pending.mcp!.toolName })
-            }
-      );
+            };
+      const isPending = () => this.approvals.has(input.id);
+      let added: boolean;
+      try {
+        added = await this.options.rules.addToolPermission(draft, isPending);
+      } catch (cause) {
+        if (!isPending()) return;
+        throw new Error(
+          `授权规则未保存，工具尚未执行。请重试或仅允许此次。${cause instanceof Error ? cause.message : String(cause)}`,
+          { cause }
+        );
+      }
       if (added) this.options.onRulesChanged();
-      const finished = this.approvals.finish(input.id, { allow: true });
+      else if (!isPending()) return;
+      // 规则提交后，取消只结束原调用。其余仍在等待的请求按当前规则放行。
       this.approvals.allowMatching(entry => this.permitted({ ...entry, sessionId: entry.value.sessionId }));
-      if (!finished) throw new Error('授权请求已结束，请查看当前状态');
       return;
     }
     if (!this.approvals.finish(input.id, { allow: true })) throw new Error('授权请求已结束，请查看当前状态');

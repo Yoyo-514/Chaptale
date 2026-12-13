@@ -67,6 +67,10 @@ export class ToolApprovals {
     });
   }
 
+  has(id: string): boolean {
+    return this.pending.has(id);
+  }
+
   peek(id: string): PendingApprovalEntry | undefined {
     const entry = this.pending.get(id);
     if (!entry) return undefined;

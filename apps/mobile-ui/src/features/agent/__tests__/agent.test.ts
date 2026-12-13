@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { nextTick } from 'vue';
@@ -9,7 +9,7 @@ import { useWorksStore } from '@/features/works';
 import { disposeBackForTest, disposeKeyboardForTest, setHostForTest } from '@/platform';
 import { createBaseHostState, createFakeHost, createSampleWork } from '@/test-utils/mock-host.ts';
 
-import { applyHostEvent, ChatView, useAgentStore } from '../index.ts';
+import { applyHostEvent, ApprovalSheet, ChatView, useAgentStore } from '../index.ts';
 
 function createSession(overrides: Partial<SessionView> = {}): SessionView {
   return {
@@ -37,6 +37,53 @@ describe('agent 模块核心行为', () => {
     setHostForTest(null);
     disposeKeyboardForTest();
     disposeBackForTest();
+  });
+
+  it('记住规则失败时在当前授权面板提示，在原卡重试后不污染下一条请求', async () => {
+    const requests: unknown[] = [];
+    const host = createFakeHost({
+      onAgent(method, input) {
+        if (method === 'state')
+          return createBaseHostState({
+            approvals: ['a', 'b'].map(id => ({
+              id,
+              sessionId: 'session',
+              toolName: 'read',
+              input: { path: `/outside/${id}` },
+              cwd: '/work',
+              remember: { capability: 'fs_read', path: '/outside', pathKind: 'directory', allowWork: false }
+            }))
+          });
+        if (method === 'history') return [];
+        if (method === 'approve') {
+          requests.push(input);
+          if (requests.length === 1) throw new Error('授权规则未保存，请重试');
+          host.emitAgent({ kind: 'approval-closed', id: 'a', cursor: 2 });
+          return;
+        }
+        throw new Error(`unexpected ${method}`);
+      }
+    });
+    setHostForTest(host.clients);
+    const agent = useAgentStore();
+    await agent.init();
+    const page = mount(ApprovalSheet, { attachTo: document.body });
+    const remember = () =>
+      [...document.querySelectorAll('button')].find(item => item.textContent?.includes('本会话同类操作自动允许'))!;
+    try {
+      remember().click();
+      await flushPromises();
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain('授权规则未保存');
+      remember().click();
+      await flushPromises();
+      const expected = { id: 'a', allow: true, scope: 'session' };
+      expect(requests).toEqual([expected, expected]);
+      expect(document.body.textContent).toContain('/outside/b');
+      expect(document.body.textContent).not.toContain('授权规则未保存');
+    } finally {
+      page.unmount();
+      agent.dispose();
+    }
   });
 
   it('applyHostEvent 按游标去重、追加增量并在 toolResult 到来时清理 nestedTools', () => {

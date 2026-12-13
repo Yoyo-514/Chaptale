@@ -29,6 +29,9 @@ const canRememberSession = computed(() => Boolean(approval.value?.remember));
     <div v-if="approval" class="approval-content">
       <div class="approval-tool">{{ approval.toolName }}</div>
       <pre v-if="inputSummary" class="approval-input">{{ inputSummary }}</pre>
+      <p v-if="agent.approvalError?.id === approval.id" class="m-notice" role="alert">
+        {{ agent.approvalError.message }}
+      </p>
       <div class="approval-actions">
         <button type="button" class="m-danger-btn" @click="agent.approve(false)">拒绝</button>
         <button type="button" class="m-primary-btn" @click="agent.approve(true, 'once')">允许一次</button>
