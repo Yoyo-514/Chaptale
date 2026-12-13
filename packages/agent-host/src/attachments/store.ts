@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstatSync, mkdirSync, renameSync } from 'node:fs';
+import { copyFile, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
 
 import {
@@ -312,34 +313,45 @@ export async function locateSessionAttachment(
   };
 }
 
-/** 未归属会话归入作品时，将随行附件目录一并迁移到目标作品会话目录下。 */
-export async function moveSessionAttachments(
-  sourceSessionFile: string,
-  targetSessionFile: string,
-  sessionId: string
-): Promise<void> {
-  if (!isSafeSegment(sessionId)) return;
-  const sourceDir = sessionAttachmentsDir(sourceSessionFile, sessionId);
-  const exists = await stat(sourceDir).then(
-    info => info.isDirectory(),
-    () => false
-  );
-  if (!exists) return;
-  const targetDir = sessionAttachmentsDir(targetSessionFile, sessionId);
-  await mkdir(dirname(targetDir), { recursive: true });
-  await rename(sourceDir, targetDir);
+/** 只有目录确实不存在才表示没有附件。访问失败、路径被文件占用时不能只移动历史。 */
+export function existingSessionAttachmentsDir(sessionFile: string, sessionId: string): string | null {
+  const dir = sessionAttachmentsDir(sessionFile, sessionId);
+  const info = lstatSync(dir, { throwIfNoEntry: false });
+  if (!info) return null;
+  if (!info.isDirectory()) throw new Error(`会话附件路径不是目录：${dir}`);
+  return dir;
 }
 
-/** 删除会话时返回已存在的附件目录路径，交由平台一并移入系统回收站。 */
-export async function existingSessionAttachmentsDir(
-  sessionFile: string,
-  sessionId: string | null
-): Promise<string | null> {
-  if (!sessionId || !isSafeSegment(sessionId)) return null;
-  const dir = sessionAttachmentsDir(sessionFile, sessionId);
-  const exists = await stat(dir).then(
-    info => info.isDirectory(),
-    () => false
-  );
-  return exists ? dir : null;
+/** 只改名，不读写文件内容。两次改名之间不让出线程，避免备份扫描到一半。 */
+export function moveSessionFiles(source: string, target: string, sessionId: string): () => void {
+  const attachments = existingSessionAttachmentsDir(source, sessionId);
+  const destination = sessionAttachmentsDir(target, sessionId);
+  if (lstatSync(target, { throwIfNoEntry: false })) throw new Error(`目标已有会话历史：${target}`);
+  mkdirSync(attachments ? dirname(destination) : dirname(target), { recursive: true });
+  renameSync(source, target);
+  try {
+    if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error(`目标已有附件：${destination}`);
+    if (attachments) renameSync(attachments, destination);
+  } catch (error) {
+    try {
+      renameSync(target, source);
+    } catch (rollback) {
+      throw new Error(
+        `附件移动失败：${String(error)}。历史未能移回：${String(rollback)}。请关闭应用，把 ${target} 移回 ${source}。${attachments ? `请保留原附件目录 ${attachments}。` : ''}`,
+        { cause: rollback }
+      );
+    }
+    throw new Error(`附件移动失败，原会话已保留。请处理后重试：${String(error)}`, { cause: error });
+  }
+  // 本机状态提交失败时，按相反方向成对移回，不覆盖原位置的新文件。
+  return () => {
+    try {
+      moveSessionFiles(target, source, sessionId);
+    } catch (error) {
+      throw new Error(
+        `会话未能移回。请关闭应用，检查 ${target} 和 ${source}，将历史和随行附件一并移回原目录。${String(error)}`,
+        { cause: error }
+      );
+    }
+  };
 }

@@ -11,7 +11,7 @@ import type {
   ModelChoice,
   ModelRef
 } from '@chaptale/agent-host/protocol';
-import type { ReviewItem } from '@chaptale/creation/contracts';
+import type { CleanupFailure, ReviewItem } from '@chaptale/creation/contracts';
 
 import { useWorksStore } from '@/features/works';
 import { getHost, usePrefsStore } from '@/platform';
@@ -49,6 +49,9 @@ export const useAgentStore = defineStore('mobile-agent', () => {
 
   const snapshot = ref<HostState>(emptyHostState());
   const history = ref<HistoryItem[]>([]);
+  const sessionCleanup = ref<CleanupFailure[]>([]);
+  const cleaningSessions = ref(false);
+  const historyError = ref('');
   const activeId = ref<string | null>(null);
   const chatWorkId = ref<string | null>(null);
   const selectedModelKey = ref('');
@@ -250,10 +253,39 @@ export const useAgentStore = defineStore('mobile-agent', () => {
     }
   }
 
-  async function deleteHistory(item: HistoryItem): Promise<boolean> {
-    notice.value = '';
+  async function loadSessionCleanup() {
+    historyError.value = '';
     try {
-      await getHost().agent.request('deleteSessions', { sessionIds: [item.id] });
+      const paths = await getHost().agent.request('listSessionCleanup', undefined);
+      sessionCleanup.value = paths.map(path => ({ path, message: '' }));
+    } catch (error) {
+      historyError.value = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  async function retrySessionCleanup() {
+    historyError.value = '';
+    cleaningSessions.value = true;
+    try {
+      const result = await getHost().agent.request('retrySessionCleanup', undefined);
+      sessionCleanup.value = result.cleanupFailures ?? [];
+    } catch (error) {
+      historyError.value = error instanceof Error ? error.message : String(error);
+    } finally {
+      cleaningSessions.value = false;
+    }
+  }
+
+  async function deleteHistory(item: HistoryItem): Promise<boolean> {
+    historyError.value = '';
+    try {
+      const result = await getHost().agent.request('deleteSessions', { sessionIds: [item.id] });
+      const failure = result.failures[0];
+      if (failure) {
+        historyError.value = `未删除“${item.title}”：${failure.message}`;
+        return false;
+      }
+      if (result.cleanupFailures) sessionCleanup.value.push(...result.cleanupFailures);
       if (activeSession.value?.file === item.file || activeSession.value?.sessionId === item.id) {
         activeId.value = null;
         reviewItems.value = [];
@@ -262,7 +294,7 @@ export const useAgentStore = defineStore('mobile-agent', () => {
       await refreshHistory();
       return true;
     } catch (error) {
-      notice.value = error instanceof Error ? error.message : String(error);
+      historyError.value = error instanceof Error ? error.message : String(error);
       return false;
     }
   }
@@ -444,6 +476,11 @@ export const useAgentStore = defineStore('mobile-agent', () => {
     startNewSession,
     openHistory,
     deleteHistory,
+    historyError,
+    sessionCleanup,
+    cleaningSessions,
+    loadSessionCleanup,
+    retrySessionCleanup,
     chooseModel,
     cycleMode,
     send,

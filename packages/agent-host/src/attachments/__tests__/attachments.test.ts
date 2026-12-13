@@ -16,7 +16,7 @@ import {
   isInsideSessionAttachments,
   locateSessionAttachment,
   materializeAttachments,
-  moveSessionAttachments,
+  moveSessionFiles,
   sanitizeAttachmentFileName,
   sessionAttachmentsDir
 } from '../store.ts';
@@ -126,7 +126,9 @@ describe('会话附件落盘与路径边界', () => {
       { source: 'bytes', data: new Uint8Array([97, 98, 99]), name: 'ref.md', mimeType: 'text/markdown' }
     ]);
     const targetFile = join(root, 'sessions', 'work-1', '2026-01-01_sess-001.jsonl');
-    await moveSessionAttachments(sessionFile, targetFile, sessionId);
+    moveSessionFiles(sessionFile, targetFile, sessionId);
+    await expect(readFile(sessionFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(targetFile, 'utf8')).toBe('');
 
     expect(await existingSessionAttachmentsDir(sessionFile, sessionId)).toBeNull();
     const movedDir = await existingSessionAttachmentsDir(targetFile, sessionId);

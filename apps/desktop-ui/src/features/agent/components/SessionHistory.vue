@@ -37,7 +37,8 @@ const selected = ref(new Set<string>());
 let anchor: string | undefined;
 const menuTarget = ref<SessionEntry>();
 /** 确认框关闭不清空待删列表：确认按钮会先关闭对话框，再触发删除。 */
-const removing = ref<SessionEntry[]>([]);
+const removing = ref<{ id: string; key: string; title: string }[]>([]);
+const skippedRunning = ref(false);
 const removingPending = ref(0);
 const confirmOpen = ref(false);
 const workTitles = computed(() => new Map(creation.works.map(work => [work.id, work.title])));
@@ -115,6 +116,7 @@ function sessionId(entry: SessionEntry) {
 }
 onMounted(() => {
   void agent.loadHistory();
+  void agent.loadSessionCleanup();
 });
 function running(entry: SessionEntry) {
   return Boolean(entry.live?.running || entry.live?.compacting);
@@ -170,20 +172,29 @@ function targetsOf(entry: SessionEntry) {
 }
 async function askRemove(entries: SessionEntry[]) {
   if (!entries.length) return;
-  if (entries.some(running)) {
-    agent.error = '有会话正在运行，停止后才能删除';
+  // 确认期间生成可能结束，删除范围仍以弹窗打开时列出的会话为准。
+  const targets = entries.flatMap(entry => {
+    const id = sessionId(entry);
+    return id && !running(entry) ? [{ id, key: entry.key, title: entry.title }] : [];
+  });
+  if (!targets.length) {
+    agent.error = '会话正在运行，停止后才能删除';
     return;
   }
-  agent.error = '';
-  const ids = entries.map(sessionId).filter(id => id !== null);
-  const lists = await Promise.all(ids.map(id => requestCreation('listReviewItems', { sessionId: id })));
-  removingPending.value = lists.flat().reduce((sum, item) => sum + item.count, 0);
-  removing.value = entries;
-  confirmOpen.value = true;
+  await agent.perform(async () => {
+    const lists = await Promise.all(targets.map(({ id }) => requestCreation('listReviewItems', { sessionId: id })));
+    removingPending.value = lists.flat().reduce((sum, item) => sum + item.count, 0);
+    removing.value = targets;
+    skippedRunning.value = targets.length !== entries.length;
+    confirmOpen.value = true;
+  });
 }
 async function remove() {
-  const ids = removing.value.map(sessionId).filter(id => id !== null);
-  if (await agent.deleteSessions(ids)) selected.value = new Set();
+  const targets = removing.value;
+  if (await agent.deleteSessions(targets.map(target => target.id))) {
+    const failed = new Set(agent.deleteFailures.map(failure => failure.sessionId));
+    selected.value = new Set(targets.filter(target => failed.has(target.id)).map(target => target.key));
+  }
 }
 /** 只有右键点中会话行时才有菜单；空白处不弹出。 */
 const menuItems = computed<AppContextMenuItem[]>(() => {
@@ -239,6 +250,22 @@ async function assign(entry: SessionEntry) {
         aria-label="会话历史"
         @keydown="onKeydown"
       >
+        <div v-if="agent.deleteFailures.length" role="alert" class="session-delete-notice">
+          <p v-for="failure in agent.deleteFailures" :key="failure.sessionId">
+            未删除“{{ failure.title }}”：{{ failure.message }}
+          </p>
+        </div>
+        <div v-if="agent.sessionCleanup.length" class="session-delete-notice">
+          <div role="alert">
+            会话已删除，以下目录还没移入回收站：
+            <p v-for="item in agent.sessionCleanup" :key="item.path">
+              {{ item.path }}<template v-if="item.message">（{{ item.message }}）</template>
+            </p>
+          </div>
+          <AppButton size="xs" variant="ghost" :disabled="agent.cleaningSessions" @click="agent.retrySessionCleanup">
+            {{ agent.cleaningSessions ? '正在清理…' : '重试清理' }}
+          </AppButton>
+        </div>
         <div v-for="{ entry, match } in rows" :key="entry.key">
           <div
             class="session-history-head"
@@ -352,9 +379,8 @@ async function assign(entry: SessionEntry) {
       @confirm="remove"
     >
       <template #description>
-        会话记录会移入系统回收站。<template v-if="removingPending"
-          >这些会话还有 {{ removingPending }} 处待审修改，将一并拒绝。</template
-        >
+        会话记录会移入系统回收站。<template v-if="skippedRunning">正在运行的会话会保留。</template
+        ><template v-if="removingPending">这些会话还有 {{ removingPending }} 处待审修改，将一并拒绝。</template>
       </template>
     </AppAlertDialog>
   </div>
@@ -371,6 +397,16 @@ async function assign(entry: SessionEntry) {
   padding: 2px 16px;
   color: var(--muted-foreground);
   font-size: var(--ui-caption-size);
+}
+.session-delete-notice {
+  margin: 4px 8px 8px;
+  overflow-wrap: anywhere;
+  font-size: var(--ui-caption-size);
+  user-select: text;
+}
+.session-delete-notice p {
+  margin: 4px 0;
+  color: var(--destructive);
 }
 .session-history-head {
   display: flex;

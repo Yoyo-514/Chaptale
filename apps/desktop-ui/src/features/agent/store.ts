@@ -6,6 +6,7 @@ import type {
   EditMode,
   EditorContext,
   HistoryItem,
+  HostCommands,
   HostEvent,
   HostState,
   InstructionPreset,
@@ -15,7 +16,7 @@ import type {
   ModelRef,
   QueuedDelivery
 } from '@chaptale/agent-host/protocol';
-import type { SessionState } from '@chaptale/creation/contracts';
+import type { CleanupFailure, SessionState } from '@chaptale/creation/contracts';
 
 import { requestCreation, useCreationStore } from '@/features/creation';
 import { useWorkbenchStore } from '@/features/workbench';
@@ -112,6 +113,9 @@ export const useAgentStore = defineStore('agent', () => {
   });
   const composeMode = ref<EditMode>();
   const history = ref<HistoryItem[]>([]);
+  const deleteFailures = ref<HostCommands['deleteSessions']['output']['failures']>([]);
+  const sessionCleanup = ref<CleanupFailure[]>([]);
+  const cleaningSessions = ref(false);
   const editorContextSource = shallowRef<EditorContextSource>();
   function setEditorContextSource(source: EditorContextSource | undefined) {
     editorContextSource.value = source;
@@ -674,14 +678,32 @@ export const useAgentStore = defineStore('agent', () => {
     return perform(() => getDesktopApi().agentHost.request('switchBranch', { id, leafId, discardPending }));
   }
 
-  /** 宿主拒绝待审修改并关闭会话，历史文件移入回收站后刷新列表。 */
-  async function deleteSessions(sessionIds: string[]) {
-    const deleted = await perform(async () => {
-      await getDesktopApi().agentHost.request('deleteSessions', { sessionIds });
+  /** 删除失败的会话仍可重试。已删除的会话即使没能进回收站，也不再出现在历史中。 */
+  function deleteSessions(sessionIds: string[]) {
+    return perform(async () => {
+      const client = getDesktopApi().agentHost;
+      const result = await client.request('deleteSessions', { sessionIds });
+      deleteFailures.value = result.failures;
+      if (result.cleanupFailures) sessionCleanup.value.push(...result.cleanupFailures);
+      history.value = await client.request('history', undefined);
       catalog.value = await requestCreation('readSessionState', {});
     });
-    if (deleted) await loadHistory();
-    return deleted;
+  }
+
+  function loadSessionCleanup() {
+    return perform(async () => {
+      const paths = await getDesktopApi().agentHost.request('listSessionCleanup', undefined);
+      sessionCleanup.value = paths.map(path => ({ path, message: '' }));
+    });
+  }
+
+  async function retrySessionCleanup() {
+    cleaningSessions.value = true;
+    await perform(async () => {
+      const result = await getDesktopApi().agentHost.request('retrySessionCleanup', undefined);
+      sessionCleanup.value = result.cleanupFailures ?? [];
+    });
+    cleaningSessions.value = false;
   }
 
   async function loadHistory() {
@@ -849,6 +871,11 @@ export const useAgentStore = defineStore('agent', () => {
     currentReviewId,
     prepareReview,
     deleteSessions,
+    deleteFailures,
+    sessionCleanup,
+    cleaningSessions,
+    loadSessionCleanup,
+    retrySessionCleanup,
     activeOutgoing,
     retryOutgoing,
     discardOutgoing,

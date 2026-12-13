@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 
 import type { HistoryItem } from '@chaptale/agent-host/protocol';
 
@@ -7,7 +7,7 @@ import { ConfirmSheet, SideDrawer } from '@/shared';
 
 import { useAgentStore } from './store.ts';
 
-defineProps<{
+const props = defineProps<{
   open: boolean;
 }>();
 
@@ -18,6 +18,13 @@ const emit = defineEmits<{
 }>();
 
 const agent = useAgentStore();
+watch(
+  () => props.open,
+  open => {
+    if (open) void agent.loadSessionCleanup();
+  },
+  { immediate: true }
+);
 
 const deleteConfirmOpen = ref(false);
 const pendingDelete = ref<HistoryItem | null>(null);
@@ -91,6 +98,18 @@ function handleOpenSettings() {
       </button>
     </template>
 
+    <div v-if="agent.historyError" role="alert" class="history-notice">{{ agent.historyError }}</div>
+    <div v-if="agent.sessionCleanup.length" class="history-notice">
+      <div role="alert">
+        对话已删除，以下目录还没清理：
+        <div v-for="item in agent.sessionCleanup" :key="item.path">
+          {{ item.path }}<template v-if="item.message">（{{ item.message }}）</template>
+        </div>
+      </div>
+      <button type="button" class="new-chat-btn" :disabled="agent.cleaningSessions" @click="agent.retrySessionCleanup">
+        {{ agent.cleaningSessions ? '正在清理…' : '重试清理' }}
+      </button>
+    </div>
     <div v-if="agent.filteredHistory.length === 0" class="drawer-empty">当前范围还没有历史对话</div>
     <div v-else class="history-list">
       <div
@@ -192,6 +211,13 @@ function handleOpenSettings() {
   &:active {
     background: var(--surface-hover);
   }
+}
+
+.history-notice {
+  padding: 8px 16px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .drawer-empty {

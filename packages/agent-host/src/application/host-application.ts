@@ -142,6 +142,7 @@ export class HostApplication {
     });
     this.sessions = new HostSessions({
       sessionDir: options.sessionDir,
+      preparing: this.preparing,
       cwd: options.cwd,
       tools: options.tools,
       creation: options.creation,
@@ -294,6 +295,10 @@ export class HostApplication {
         return this.sessions.close(command.input.id);
       case 'deleteSessions':
         return this.sessions.delete(command.input.sessionIds);
+      case 'listSessionCleanup':
+        return this.sessions.pendingCleanup();
+      case 'retrySessionCleanup':
+        return { files: await this.sessions.pendingCleanup() };
       case 'trashWork':
         return this.trashWork(command.input);
       case 'purgeWork':

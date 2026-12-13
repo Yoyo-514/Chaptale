@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdtemp, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { expect, it } from 'vitest';
 
-import { type HistoryItem } from '@chaptale/agent-host/protocol';
+import type { HistoryItem, HostCommands } from '@chaptale/agent-host/protocol';
 import type { WorkReplacement } from '@chaptale/creation/contracts';
 
 import {
@@ -34,7 +34,14 @@ async function importInput(path: string, mode: 'copy' | 'overwrite') {
   return { commandId: randomUUID(), path, mode, source };
 }
 
-it('删除会话时拒绝其全部待审修改、清除查看位置、关闭会话，并返回待移入回收站的历史文件', async () => {
+async function deleteSessions(...sessionIds: string[]) {
+  return (await host.execute({
+    method: 'deleteSessions',
+    input: { sessionIds }
+  })) as HostCommands['deleteSessions']['output'];
+}
+
+it('删除会话时拒绝其全部待审修改、清除查看位置、关闭会话，并返回待移入回收站的历史目录', async () => {
   const runtime = await restartWithTools([]);
   await observeRequests(runtime);
   const edited = await call('work_edit', {
@@ -51,7 +58,7 @@ it('删除会话时拒绝其全部待审修改、清除查看位置、关闭会�
   const file = host.liveSession(id)!.sessionFile!;
   expect(pending()).toHaveLength(1);
 
-  // 运行中的会话整体拒绝删除，待审修改保持原状。
+  // 运行中或附件不可移动时，不提交审阅决定。
   const live = host.liveSession(id)!;
   const send = live.agent.streamFunction;
   const entered = Promise.withResolvers<void>();
@@ -63,23 +70,112 @@ it('删除会话时拒绝其全部待审修改、清除查看位置、关闭会�
   };
   await host.execute({ method: 'prompt', input: { id, text: '先别删' } });
   await entered.promise;
-  await expect(host.execute({ method: 'deleteSessions', input: { sessionIds: [sessionId] } })).rejects.toThrow(
-    '有会话正在运行'
-  );
-  expect(pending()).toHaveLength(1);
-  release.resolve();
+  try {
+    expect(await deleteSessions(sessionId)).toMatchObject({
+      files: [],
+      failures: [{ sessionId, message: expect.stringContaining('会话正在运行') }]
+    });
+    expect(pending()).toHaveLength(1);
+  } finally {
+    release.resolve();
+  }
   await expect.poll(() => host.snapshot().sessions.find(item => item.id === id)!.running).toBe(false);
 
   value(creation.executeAuthor({ method: 'selectSession', input: { sessionId, workId } }));
 
-  const result = await host.execute({ method: 'deleteSessions', input: { sessionIds: [sessionId] } });
-
-  expect(result).toEqual({ files: [file] });
+  const parent = join(dirname(file), 'attachments');
+  await mkdir(parent, { recursive: true });
+  const blocked = join(parent, sessionId);
+  await writeFile(blocked, '异常附件路径');
+  expect(await deleteSessions(sessionId)).toMatchObject({
+    files: [],
+    failures: [{ sessionId, message: expect.stringContaining('附件') }]
+  });
+  expect(pending()).toHaveLength(1);
+  expect(host.liveSession(id)).toBe(live);
+  await rename(blocked, join(root, '留存'));
+  const history = await readFile(file);
+  const result = await deleteSessions(sessionId);
+  expect(result.failures).toEqual([]);
+  expect(result.files).toHaveLength(1);
+  expect(await readFile(join(result.files[0]!, basename(file)))).toEqual(history);
+  expect(existsSync(file)).toBe(false);
   const state = value(creation.executeAuthor({ method: 'readSessionState', input: {} }));
   expect(state.selections).toContainEqual({ workId, sessionId: null });
   expect(pending()).toEqual([]);
   expect(host.snapshot().sessions.some(item => item.id === id)).toBe(false);
   expect(read().content).toBe('将军守城。\n城外下雪。\n斥候回营。');
+});
+
+it('批量删除中附件路径异常只保留这一条，清理前备份也不再收录已删除的历史或附件', async () => {
+  const create = async (text: string) => {
+    const handle = (await host.execute({
+      method: 'create',
+      input: { model: { provider: 'offline-tools', id: 'offline' }, workId }
+    })) as string;
+    const session = host.liveSession(handle)!;
+    session.sessionManager.appendMessage({ role: 'user', content: text, timestamp: Date.now() });
+    const file = session.sessionFile!;
+    return {
+      handle,
+      sessionId: session.sessionId,
+      file,
+      attachments: join(dirname(file), 'attachments', session.sessionId)
+    };
+  };
+  const first = await create('第一条');
+  const failed = await create('中间保留');
+  const last = await create('最后一条');
+  const attachment = join(first.attachments, 'ref', '提纲.txt');
+  await mkdir(dirname(attachment), { recursive: true });
+  await writeFile(attachment, '第一条的附件');
+  await writeFile(failed.attachments, '不能当成没有附件');
+  const original = await readFile(failed.file);
+  value(creation.executeAuthor({ method: 'selectSession', input: { workId, sessionId: failed.sessionId } }));
+  const deleted = await deleteSessions(first.sessionId, failed.sessionId, last.sessionId);
+  expect(deleted).toMatchObject({
+    failures: [{ sessionId: failed.sessionId, message: expect.stringContaining('附件') }]
+  });
+  expect(deleted.files).toHaveLength(2);
+  expect(await readFile(join(deleted.files[0]!, relative(dirname(first.file), attachment)), 'utf8')).toBe(
+    '第一条的附件'
+  );
+  expect(await readFile(join(deleted.files[1]!, basename(last.file)), 'utf8')).toContain('最后一条');
+  expect(await readFile(failed.file)).toEqual(original);
+  expect(host.liveSession(failed.handle)).toBeDefined();
+  expect(value(creation.executeAuthor({ method: 'readSessionState', input: {} })).selections).toContainEqual({
+    workId,
+    sessionId: failed.sessionId
+  });
+  expect(await host.execute({ method: 'history', input: undefined })).toMatchObject([{ id: failed.sessionId }]);
+  await rename(failed.attachments, join(root, '保留文件'));
+  const exported = value(
+    await creation.execute({ method: 'exportWorkPackage', input: { workId, path: join(root, '清理前.chaptale') } })
+  );
+  expect(exported).toMatchObject({ sessions: 1, skipped: 0, inventory: { missing: [], unlinked: [], damaged: [] } });
+  const retry = await deleteSessions(failed.sessionId);
+  expect(retry).toMatchObject({ failures: [], files: [expect.any(String)] });
+  expect(await host.execute({ method: 'history', input: undefined })).toEqual([]);
+});
+
+it('平台清理失败后重启不自动删除，只允许手动重试已提交且仍存在的目录', async () => {
+  const session = host.liveSession(id)!;
+  session.sessionManager.appendMessage({ role: 'user', content: '暂留的原件', timestamp: Date.now() });
+  const { files } = await deleteSessions(session.sessionId);
+  expect(files).toHaveLength(1);
+  const remaining = files[0]!;
+  const unfinished = join(dirname(remaining), `${randomUUID()}.pending`);
+  await mkdir(unfinished);
+  await writeFile(join(unfinished, '原件.jsonl'), '尚未提交');
+  await restartWithTools([]);
+  const pendingDirs = () => host.execute({ method: 'listSessionCleanup', input: undefined });
+  expect(await pendingDirs()).toEqual([remaining]);
+  expect(await readFile(join(remaining, basename(session.sessionFile!)), 'utf8')).toContain('暂留的原件');
+  expect(await host.execute({ method: 'retrySessionCleanup', input: undefined })).toEqual({ files: [remaining] });
+  await rename(remaining, join(root, '模拟回收站'));
+  expect(await pendingDirs()).toEqual([]);
+  expect(await host.execute({ method: 'retrySessionCleanup', input: undefined })).toEqual({ files: [] });
+  expect(await readFile(join(unfinished, '原件.jsonl'), 'utf8')).toBe('尚未提交');
 });
 
 it('删除作品时属于它的会话在运行则拒绝；停止后移入作品库回收站、关闭会话，历史仍在作品的会话目录', async () => {
@@ -334,8 +430,13 @@ it('副本中的会话能只读回看并单独删除，原会话仍可继续', a
   expect(again).toHaveLength(1);
   expect(await readFile(again[0]!.file)).toEqual(await readFile(original.sessionFile!));
 
-  const removed = await host.execute({ method: 'deleteSessions', input: { sessionIds: [archived.id] } });
-  expect(removed).toEqual({ files: [archived.file] });
+  const removed = await deleteSessions(archived.id);
+  expect(removed.failures).toEqual([]);
+  expect(removed.files).toHaveLength(1);
+  expect(existsSync(archived.file)).toBe(false);
+  expect(await readFile(join(removed.files[0]!, basename(archived.file)))).toEqual(
+    await readFile(original.sessionFile!)
+  );
   expect(host.liveSession(id)).toBe(original);
 });
 

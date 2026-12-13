@@ -6,8 +6,8 @@ import {
   defineTool,
   SessionManager
 } from '@earendil-works/pi-coding-agent';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 
 import type { CreationApplication } from '@chaptale/creation/application';
@@ -414,16 +414,26 @@ it('排队与撤回、编辑分叉（复用 existing 附件与失败前校验）
   expect(editedUser.attachments?.map(a => a.name)).toEqual(['draft.txt', 'new.png']);
   expect(editedUser.attachments![0]!.id).toBe(origAttachmentId);
 
-  // deleteSessions 返回待删列表同时包含 JSONL 与附件目录。
+  // 回收站接收一整个目录，JSONL 与附件仍可按原生会话 ID 配对。
   const sessionId = view(id).sessionId!;
   const sessionFile = view(id).file;
   const expectedAttachDir = await existingSessionAttachmentsDir(sessionFile, sessionId);
   expect(expectedAttachDir).toBeTruthy();
 
+  const bytes = await readFile(sessionFile);
+  const oldAttachment = join(expectedAttachDir!, origAttachmentId, 'draft.txt');
+  const contents = await readFile(oldAttachment);
   const deleted = (await app.execute({ method: 'deleteSessions', input: { sessionIds: [sessionId] } })) as {
     files: string[];
   };
-  expect(deleted.files).toEqual(expect.arrayContaining([sessionFile, expectedAttachDir!]));
+  expect(deleted.files).toHaveLength(1);
+  const moved = join(deleted.files[0]!, basename(sessionFile));
+  expect(await readFile(moved)).toEqual(bytes);
+  expect(await readFile(join(sessionAttachmentsDir(moved, sessionId), origAttachmentId, 'draft.txt'))).toEqual(
+    contents
+  );
+  await expect(stat(sessionFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(stat(expectedAttachDir!)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('未归属会话归入作品迁移附件目录，备份只读历史可通过原生会话 ID 定位附件', async () => {
@@ -446,7 +456,11 @@ it('未归属会话归入作品迁移附件目录，备份只读历史可通过�
       if (cmd.method === 'readWritingGuidelines') {
         return { ok: true, value: '' };
       }
-      if (cmd.method === 'listReviewResults' || cmd.method === 'listPendingChanges') {
+      if (
+        cmd.method === 'listReviewResults' ||
+        cmd.method === 'listPendingChanges' ||
+        cmd.method === 'listReviewItems'
+      ) {
         return { ok: true, value: [] };
       }
       return { ok: true, value: undefined };
@@ -470,10 +484,26 @@ it('未归属会话归入作品迁移附件目录，备份只读历史可通过�
   const sessionId = view(id).sessionId!;
   const attachId = view(id).messages.find(m => m.role === 'user')!.attachments![0]!.id;
 
-  const assignedId = (await app.execute({
-    method: 'assignSession',
-    input: { sessionId, workId: 'work-1' }
-  })) as string;
+  const original = view(id).file;
+  const historyBytes = await readFile(original);
+  const target = join(options.sessionDir, 'work-1', basename(original));
+  const conflict = sessionAttachmentsDir(target, sessionId);
+  await mkdir(conflict, { recursive: true });
+  await writeFile(join(conflict, '已有文件'), '原件');
+  const assign = () => app.execute({ method: 'assignSession', input: { sessionId, workId: 'work-1' } });
+  await expect(assign()).rejects.toThrow();
+  expect(await readFile(original)).toEqual(historyBytes);
+  await expect(stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await app.execute({ method: 'history', input: undefined })).toMatchObject([
+    { id: sessionId, workId: null, file: original }
+  ]);
+  const beforeRetry = (await app.execute({ method: 'locateAttachment', input: { id, attachmentId: attachId } })) as {
+    path: string;
+  };
+  expect(await readFile(beforeRetry.path, 'utf8')).toBe('随行文件');
+  expect(await readFile(join(conflict, '已有文件'), 'utf8')).toBe('原件');
+  await rename(conflict, join(root, '保留原件'));
+  const assignedId = (await assign()) as string;
   const locatedAfterMove = (await app.execute({
     method: 'locateAttachment',
     input: { id: assignedId, attachmentId: attachId }
@@ -502,4 +532,14 @@ it('未归属会话归入作品迁移附件目录，备份只读历史可通过�
   })) as { path: string; name: string };
   expect(backupLocated.name).toBe('archive.txt');
   expect(await readFile(backupLocated.path, 'utf8')).toBe('归档附件');
+  const deleted = (await app.execute({
+    method: 'deleteSessions',
+    input: { sessionIds: [view(backupOpenId).sessionId!] }
+  })) as { files: string[] };
+  expect(deleted.files).toHaveLength(1);
+  expect(
+    await readFile(join(deleted.files[0]!, 'attachments', backupRealId, backupAttach.id, 'archive.txt'), 'utf8')
+  ).toBe('归档附件');
+  await expect(stat(backupLocated.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(locatedAfterMove.path, 'utf8')).toBe('随行文件');
 });

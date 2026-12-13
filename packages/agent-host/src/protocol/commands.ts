@@ -124,11 +124,19 @@ export interface HostCommands {
   compact: { input: { id: string }; output: void };
   dismissError: { input: { id: string }; output: void };
   close: { input: { id: string }; output: void };
-  /**
-   * 删除会话：任一会话在运行则整体拒绝；先拒绝这些会话的全部待审修改并清除查看位置，再关闭已打开的会话。
-   * 返回待删除的历史文件，由平台移入回收站；尚未写盘的新会话只关闭。
-   */
-  deleteSessions: { input: { sessionIds: string[] }; output: { files: string[] } };
+  /** 一条历史与其附件打包成一个待清理目录。未能删除的会话留在历史中，与平台清理失败分开报告。 */
+  deleteSessions: {
+    input: { sessionIds: string[] };
+    output: {
+      files: string[];
+      failures: { sessionId: string; title: string; message: string }[];
+      cleanupFailures?: CleanupFailure[];
+    };
+  };
+  /** 只列出已删除但仍待平台清理的目录，不执行清理。 */
+  listSessionCleanup: { input: undefined; output: string[] };
+  /** 作者手动重试，由宿主重新枚举，不接收界面指定的路径。 */
+  retrySessionCleanup: { input: undefined; output: { files: string[]; cleanupFailures?: CleanupFailure[] } };
   /** 把作品移入作品库回收站：属于它的会话在运行则拒绝，已打开的会话先关闭；会话归属保留。 */
   trashWork: { input: { commandId: string; workId: string }; output: Work };
   /** 永久删除回收站中的作品；files 含作品目录与其会话目录，由平台移入回收站。 */

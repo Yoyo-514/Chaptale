@@ -9,6 +9,7 @@ import { useWorksStore } from '@/features/works';
 import { disposeBackForTest, disposeKeyboardForTest, setHostForTest } from '@/platform';
 import { createBaseHostState, createFakeHost, createSampleWork } from '@/test-utils/mock-host.ts';
 
+import HistoryDrawer from '../HistoryDrawer.vue';
 import { applyHostEvent, ApprovalSheet, ChatView, useAgentStore } from '../index.ts';
 
 function createSession(overrides: Partial<SessionView> = {}): SessionView {
@@ -183,6 +184,51 @@ describe('agent 模块核心行为', () => {
     works.dispose();
   });
 
+  it('删除未提交就保留对话，已提交但文件未清理时只重试清理', async () => {
+    const item = { id: 's', file: '/s.jsonl', title: '对话', workId: null, modified: '2026-12-08T10:00:00Z' };
+    const path = '/private/deleted-sessions/a.deleted';
+    let attempts = 0;
+    const host = createFakeHost({
+      onAgent(method) {
+        if (method === 'listSessionCleanup') return [];
+        if (method === 'history') return attempts === 2 ? [] : [item];
+        if (method === 'deleteSessions') {
+          attempts++;
+          if (attempts === 1)
+            return { files: [], failures: [{ sessionId: item.id, title: item.title, message: '附件被占用' }] };
+          return { files: [path], failures: [], cleanupFailures: [{ path, message: '磁盘只读' }] };
+        }
+        if (method === 'retrySessionCleanup') return { files: [path] };
+        throw new Error(`unexpected ${method}`);
+      }
+    });
+    setHostForTest(host.clients);
+    const agent = useAgentStore();
+    await agent.refreshHistory();
+    const drawer = mount(HistoryDrawer, {
+      props: { open: true },
+      global: { stubs: { SideDrawer: { template: '<div><slot /></div>' }, ConfirmSheet: true } }
+    });
+    await flushPromises();
+    expect(await agent.deleteHistory(item)).toBe(false);
+    expect(agent.history).toEqual([item]);
+    expect(drawer.text()).toContain('附件被占用');
+    expect(await agent.deleteHistory(item)).toBe(true);
+    expect(agent.history).toEqual([]);
+    expect(drawer.text()).toContain(path);
+    expect(drawer.text()).toContain('磁盘只读');
+    await drawer
+      .findAll('button')
+      .find(button => button.text() === '重试清理')!
+      .trigger('click');
+    await flushPromises();
+    expect(host.agentCalls.filter(call => call.method === 'retrySessionCleanup')).toHaveLength(1);
+    expect(attempts).toBe(2);
+    expect(drawer.text()).not.toContain(path);
+    drawer.unmount();
+    agent.dispose();
+  });
+
   it('在对话中切换到独立会话不会清空当前写作作品，删除历史会调用 deleteSessions', async () => {
     const work = createSampleWork();
     let historyItems = [
@@ -201,7 +247,7 @@ describe('agent 模块核心行为', () => {
         if (method === 'deleteSessions') {
           const ids = (input as { sessionIds: string[] }).sessionIds;
           historyItems = historyItems.filter(item => !ids.includes(item.id));
-          return { files: ['/s/1.jsonl'] };
+          return { files: ['/s/deleted-sessions/s1.deleted'], failures: [] };
         }
         throw new Error(`unexpected ${method}`);
       }

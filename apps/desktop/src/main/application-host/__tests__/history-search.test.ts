@@ -1,4 +1,4 @@
-import { appendFile, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 
 import type {
@@ -179,7 +179,8 @@ it('会话归入作品、删除，或历史文件被换掉、有坏行时，索�
   const { files } = (await host.execute({ method: 'deleteSessions', input: { sessionIds: [assigned.id] } })) as {
     files: string[];
   };
-  await rm(files[0]!);
+  expect(files).toHaveLength(1);
+  // 平台还未清理时，已删除的历史也不能再被检索。
   expect(await total('退婚')).toBe(0);
 });
 

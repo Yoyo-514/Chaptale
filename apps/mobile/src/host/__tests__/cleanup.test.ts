@@ -19,8 +19,11 @@ describe('withMobileFileCleanup', () => {
   it('删除会话成功后移除宿主返回的历史文件再转发回执', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'chaptale-mobile-cleanup-'));
     dirs.push(dir);
-    const sessionFile = join(dir, 'session.jsonl');
-    await writeFile(sessionFile, '{"type":"session"}\n', 'utf8');
+    const deleted = join(dir, 's1.deleted');
+    await mkdir(join(deleted, 'attachments', 's1'), { recursive: true });
+    await writeFile(join(deleted, 'session.jsonl'), '{"type":"session"}\n', 'utf8');
+    await writeFile(join(deleted, 'attachments', 's1', '笔记.txt'), '一并清理');
+    const value = { files: [deleted], failures: [] };
 
     const sent: ApplicationPacket[] = [];
     let onRequest: ((request: ApplicationRequest) => void) | undefined;
@@ -38,18 +41,19 @@ describe('withMobileFileCleanup', () => {
     });
     wrapped.send({
       type: 'agent',
-      packet: { type: 'reply', reply: { id: 'req-1', ok: true, value: { files: [sessionFile] } } }
+      packet: { type: 'reply', reply: { id: 'req-1', ok: true, value } }
     });
 
     await expect.poll(() => sent.length).toBe(1);
-    await expect(access(sessionFile)).rejects.toThrow();
+    await expect(access(deleted)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(sent[0]).toEqual({
       type: 'agent',
-      packet: { type: 'reply', reply: { id: 'req-1', ok: true, value: { files: [sessionFile] } } }
+      packet: { type: 'reply', reply: { id: 'req-1', ok: true, value } }
     });
   });
 
-  it('删除文件失败时向界面返回错误回执而不是假装成功', async () => {
+  it('会话已删除时清理失败保留回执，手动重试只处理宿主返回的残留', async () => {
+    const removed: string[] = [];
     const sent: ApplicationPacket[] = [];
     let onRequest: ((request: ApplicationRequest) => void) | undefined;
     const wrapped = withMobileFileCleanup(
@@ -59,8 +63,9 @@ describe('withMobileFileCleanup', () => {
           onRequest = listener;
         }
       },
-      async () => {
-        throw new Error('磁盘只读');
+      async path => {
+        removed.push(path);
+        if (removed.length === 1) throw new Error('磁盘只读');
       }
     );
     wrapped.receive(() => {});
@@ -69,16 +74,36 @@ describe('withMobileFileCleanup', () => {
       type: 'agent',
       request: { id: 'req-2', command: { method: 'deleteSessions', input: { sessionIds: ['s2'] } } }
     });
+    const value = { files: ['/tmp/a', '/tmp/b'], failures: [] };
     wrapped.send({
       type: 'agent',
-      packet: { type: 'reply', reply: { id: 'req-2', ok: true, value: { files: ['/tmp/a.jsonl'] } } }
+      packet: { type: 'reply', reply: { id: 'req-2', ok: true, value } }
     });
 
     await expect.poll(() => sent.length).toBe(1);
     expect(sent[0]).toEqual({
       type: 'agent',
-      packet: { type: 'reply', reply: { id: 'req-2', ok: false, error: '磁盘只读' } }
+      packet: {
+        type: 'reply',
+        reply: {
+          id: 'req-2',
+          ok: true,
+          value: { ...value, cleanupFailures: [{ path: '/tmp/a', message: '磁盘只读' }] }
+        }
+      }
     });
+    expect(removed).toEqual(['/tmp/a', '/tmp/b']);
+    onRequest!({
+      type: 'agent',
+      request: { id: 'retry', command: { method: 'retrySessionCleanup', input: undefined } }
+    });
+    wrapped.send({
+      type: 'agent',
+      packet: { type: 'reply', reply: { id: 'retry', ok: true, value: { files: ['/tmp/a'] } } }
+    });
+    await expect.poll(() => sent.length).toBe(2);
+    expect(removed).toEqual(['/tmp/a', '/tmp/b', '/tmp/a']);
+    expect(sent[1]).toMatchObject({ packet: { reply: { ok: true, value: { files: ['/tmp/a'] } } } });
   });
 
   it('作品包覆盖导入成功后递归清理旧目录并保留原回执', async () => {

@@ -46,11 +46,14 @@ export class DesktopApplicationProcess {
   readonly agent: AgentClient = {
     request: async (method, input) => {
       const output = await (await this.connect()).agent.request(method, input);
-      // 宿主进程不能使用 shell；删除会话时由主进程把宿主解析出的历史文件移入回收站。
-      if (method === 'deleteSessions')
-        for (const file of (output as { files: string[] }).files) await this.trashItem(file);
-      // 覆盖导入、恢复与永久清空已在宿主提交，逐项移入回收站，不因清理失败抹掉业务回执。
-      if (method === 'importWorkPackage' || method === 'restoreWorkSnapshot' || method === 'purgeWork') {
+      // 业务已经提交，逐个目录移入回收站。清理失败不抹掉已删除或替换的结果。
+      if (
+        method === 'deleteSessions' ||
+        method === 'retrySessionCleanup' ||
+        method === 'importWorkPackage' ||
+        method === 'restoreWorkSnapshot' ||
+        method === 'purgeWork'
+      ) {
         const cleanupFailures = await this.trashFiles((output as { files: string[] }).files);
         if (cleanupFailures.length) return { ...(output as object), cleanupFailures } as typeof output;
       }

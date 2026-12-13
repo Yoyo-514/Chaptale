@@ -15,7 +15,7 @@ export {
   locateSessionAttachment,
   materializeAttachments,
   type MaterializedAttachments,
-  moveSessionAttachments,
+  moveSessionFiles,
   sanitizeAttachmentFileName,
   saveGeneratedAttachment,
   sessionAttachmentsDir

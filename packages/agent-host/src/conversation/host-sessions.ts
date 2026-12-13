@@ -1,15 +1,15 @@
 import { type ExtensionFactory, SessionManager, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { randomUUID } from 'node:crypto';
-import { mkdir, open as openFileHandle, readdir, rename } from 'node:fs/promises';
+import { lstatSync, renameSync, rmdirSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 
 import type { CreationApplication } from '@chaptale/creation/application';
 
 import {
-  existingSessionAttachmentsDir,
   isInsideSessionAttachments,
   locateSessionAttachment,
-  moveSessionAttachments,
+  moveSessionFiles,
   sessionAttachmentContextExtension
 } from '../attachments/index.ts';
 import {
@@ -68,25 +68,10 @@ interface OpenSession {
   mcp?: SessionMcpBridge;
 }
 
-/** 读取 JSONL 首行头记录中的原生会话 ID；读不到或损坏时返回 null。 */
-async function readHeaderSessionId(file: string): Promise<string | null> {
-  try {
-    const handle = await openFileHandle(file, 'r');
-    try {
-      const buffer = Buffer.alloc(4096);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      const chunk = buffer.subarray(0, bytesRead).toString('utf8');
-      const newline = chunk.indexOf('\n');
-      const firstLine = (newline === -1 ? chunk : chunk.slice(0, newline)).trim();
-      if (!firstLine) return null;
-      const parsed = JSON.parse(firstLine) as { type?: unknown; id?: unknown };
-      return parsed.type === 'session' && typeof parsed.id === 'string' && parsed.id ? parsed.id : null;
-    } finally {
-      await handle.close();
-    }
-  } catch {
-    return null;
-  }
+interface StoredHistory {
+  item: HistoryItem;
+  /** 备份历史的显示 ID 带 backup: 前缀，附件目录用 SDK 读到的原生 ID。 */
+  storageSessionId: string;
 }
 
 /** 在已投影的会话消息中查找指定会话生成图记录（覆盖顶层与嵌套工具结果）。 */
@@ -106,6 +91,8 @@ function findSessionGeneratedImage(view: SessionView, attachmentId: string): Ses
 export interface HostSessionsOptions {
   /** 会话历史根目录：归属作品的会话在 `<作品 ID>/` 子目录，未归属的在 `unassigned/`。 */
   sessionDir: string;
+  /** 附件落盘早于 running，准备期间也不能搬走会话。 */
+  preparing: ReadonlySet<string>;
   /** 未归属会话的空工作目录，只用来列出工具名。 */
   cwd: string;
   tools: (cwd: string) => ToolDefinition[];
@@ -295,14 +282,21 @@ export class HostSessions {
 
   /** 按子目录汇总全部历史；排列顺序由界面决定。 */
   async history(): Promise<HistoryItem[]> {
+    return (await this.storedHistory()).map(record => record.item);
+  }
+
+  private async storedHistory(): Promise<StoredHistory[]> {
     const lists = await Promise.all(
       (await this.historyDirs()).map(async location =>
         (await SessionManager.listAll(location.dir)).map(item => ({
-          id: location.archive ? archiveId(location.workId, item.path) : item.id,
-          file: item.path,
-          workId: location.workId,
-          title: item.name || item.firstMessage || '未命名会话',
-          modified: item.modified.toISOString()
+          storageSessionId: item.id,
+          item: {
+            id: location.archive ? archiveId(location.workId, item.path) : item.id,
+            file: item.path,
+            workId: location.workId,
+            title: item.name || item.firstMessage || '未命名会话',
+            modified: item.modified.toISOString()
+          }
         }))
       )
     );
@@ -335,51 +329,112 @@ export class HostSessions {
     return { leafId, messages };
   }
 
-  /** 未归属会话的历史文件移入作品目录；已打开的先关闭，移动后重新打开。 */
+  /** 归入失败时保留原会话；文件成对移好后才关闭并按新工作目录重开。 */
   async assign(sessionId: string, workId: string): Promise<string | null> {
     if (!this.options.works.find(workId)) throw new Error('目标作品不存在');
     const item = (await this.history()).find(candidate => candidate.id === sessionId);
     if (!item) throw new Error('会话还没有内容，发送消息后再归入作品');
     if (item.workId !== null) throw new Error('会话已归属作品');
-    const open = [...this.open].filter(([, { view }]) => view.sessionId === sessionId);
-    if (open.some(([, { view }]) => view.running || view.compacting))
-      throw new Error('会话正在运行，停止后才能归入作品');
-    for (const [id] of open) await this.close(id);
+    const open = this.idleSession(sessionId, item.file, '归入作品');
     const target = join(this.options.sessionDir, workId, basename(item.file));
-    await mkdir(dirname(target), { recursive: true });
-    await rename(item.file, target);
-    await moveSessionAttachments(item.file, target, sessionId);
-    // SAFETY: 能找到作品说明作品应用已装配。
-    const forgotten = this.options.creation!.executeAuthor({
-      method: 'forgetSessions',
-      input: { sessionIds: [sessionId] }
-    });
-    if (!forgotten.ok) throw new Error(forgotten.error.message);
-    return open.length > 0 ? this.openFile(target) : null;
+    const rollback = moveSessionFiles(item.file, target, sessionId);
+    try {
+      this.forget(sessionId);
+    } catch (error) {
+      rollback();
+      throw error;
+    }
+    if (open) await this.close(open.view.id);
+    return open ? this.openFile(target) : null;
   }
 
-  /** 删除会话前的收尾：拒绝它们的待审修改、清除查看位置与会话级授权、关闭已打开的；返回待删除的历史文件。 */
-  async delete(sessionIds: string[]): Promise<{ files: string[] }> {
-    const ids = new Set(sessionIds);
-    const open = [...this.open].filter(([, { view }]) => view.sessionId !== null && ids.has(view.sessionId));
-    if (open.some(([, { view }]) => view.running || view.compacting)) throw new Error('有会话正在运行，停止后才能删除');
-    const matched = (await this.history()).filter(item => ids.has(item.id));
-    const files: string[] = [];
-    for (const item of matched) {
-      files.push(item.file);
-      const realSessionId = item.id.startsWith('backup:') ? await readHeaderSessionId(item.file) : item.id;
-      const attachmentsDir = await existingSessionAttachmentsDir(item.file, realSessionId);
-      if (attachmentsDir) files.push(attachmentsDir);
-    }
+  private idleSession(sessionId: string, file: string | undefined, action: string) {
+    if (file && this.opening.has(file)) throw new Error(`会话正在打开，请稍后再${action}`);
+    const open = [...this.open.values()].find(record => record.view.sessionId === sessionId);
+    if (open && (open.view.running || open.view.compacting || this.options.preparing.has(open.view.id)))
+      throw new Error(`会话正在运行，停止后才能${action}`);
+    return open;
+  }
+
+  private forget(sessionId: string): void {
     const { creation } = this.options;
-    if (creation) {
-      for (const id of ids) rejectPendingChanges(creation, id);
-      const forgotten = creation.executeAuthor({ method: 'forgetSessions', input: { sessionIds: [...ids] } });
-      if (!forgotten.ok) throw new Error(forgotten.error.message);
+    if (!creation) return;
+    const result = creation.executeAuthor({ method: 'forgetSessions', input: { sessionIds: [sessionId] } });
+    if (!result.ok) throw new Error(result.error.message);
+  }
+
+  private get trashDir() {
+    return join(dirname(this.options.sessionDir), 'deleted-sessions');
+  }
+
+  /** 只认已提交的目录，不能把尚未完成移动或回滚的原件交给平台。 */
+  async pendingCleanup(): Promise<string[]> {
+    const entries = await readdir(this.trashDir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    return entries
+      .filter(entry => entry.isDirectory() && entry.name.endsWith('.deleted'))
+      .map(entry => join(this.trashDir, entry.name));
+  }
+
+  /** 每条会话单独提交。先移出历史与备份扫描的范围，再清理本机状态。 */
+  private async deleteOne(sessionId: string, stored?: StoredHistory): Promise<string | undefined> {
+    const open = this.idleSession(sessionId, stored?.item.file, '删除');
+    const commit = async () => {
+      if (open) await this.close(open.view.id);
+      if (await this.options.settings.clearSessionPermissions([sessionId])) this.options.onSettingsChanged();
+      if (this.options.creation) rejectPendingChanges(this.options.creation, sessionId);
+      this.forget(sessionId);
+    };
+    if (!stored) {
+      if (!open || lstatSync(open.view.file, { throwIfNoEntry: false }))
+        throw new Error('找不到这条会话历史，请刷新后重试');
+      await commit();
+      return;
     }
-    for (const [id] of open) await this.close(id);
-    if (await this.options.settings.clearSessionPermissions(ids)) this.options.onSettingsChanged();
-    return { files };
+    const key = join(this.trashDir, randomUUID());
+    const staging = `${key}.pending`;
+    const directory = `${key}.deleted`;
+    const target = join(staging, basename(stored.item.file));
+    let rollback: (() => void) | undefined;
+    try {
+      rollback = moveSessionFiles(stored.item.file, target, stored.storageSessionId);
+      await commit();
+      renameSync(staging, directory);
+      return directory;
+    } catch (error) {
+      rollback?.();
+      // 只清掉本次创建的空目录。移动失败且历史仍在暂存区时保留现场和恢复提示。
+      if (lstatSync(staging, { throwIfNoEntry: false }) && !lstatSync(target, { throwIfNoEntry: false })) {
+        const attachments = join(staging, 'attachments');
+        if (lstatSync(attachments, { throwIfNoEntry: false })) rmdirSync(attachments);
+        rmdirSync(staging);
+      }
+      throw error;
+    }
+  }
+
+  async delete(sessionIds: string[]): Promise<HostCommands['deleteSessions']['output']> {
+    const records = new Map((await this.storedHistory()).map(record => [record.item.id, record]));
+    const result: HostCommands['deleteSessions']['output'] = { files: [], failures: [] };
+    const { creation } = this.options;
+    for (const sessionId of new Set(sessionIds)) {
+      const record = records.get(sessionId);
+      const workId = record?.item.workId;
+      const remove = () => this.deleteOne(sessionId, record);
+      try {
+        const dir = await (workId && creation ? creation.useWork(workId, remove) : remove());
+        if (dir) result.files.push(dir);
+      } catch (error) {
+        result.failures.push({
+          sessionId,
+          title: record?.item.title ?? '未命名会话',
+          message: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }
+    return result;
   }
 
   /** 作品的已打开会话都空闲才能继续；任一在运行时用 action 说明被拒绝的操作。 */

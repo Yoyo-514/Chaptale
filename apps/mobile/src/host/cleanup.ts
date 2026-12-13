@@ -3,14 +3,18 @@ import { rm } from 'node:fs/promises';
 import type { ApplicationTransport } from '@chaptale/app-host';
 import type { ApplicationPacket } from '@chaptale/app-host/protocol';
 
-type CleanupMode = 'strict' | 'best-effort';
-
 interface CleanupFailure {
   path: string;
   message: string;
 }
 
-const BEST_EFFORT_METHODS = new Set(['importWorkPackage', 'restoreWorkSnapshot', 'purgeWork']);
+const CLEANUP_METHODS = new Set([
+  'deleteSessions',
+  'retrySessionCleanup',
+  'importWorkPackage',
+  'restoreWorkSnapshot',
+  'purgeWork'
+]);
 
 /**
  * 手机端没有系统回收站；宿主的会话删除、作品覆盖导入、恢复与清空在提交完成后返回待清理路径，
@@ -20,7 +24,7 @@ export function withMobileFileCleanup(
   transport: ApplicationTransport,
   removeFile: (file: string) => Promise<void> = file => rm(file, { recursive: true, force: true })
 ): ApplicationTransport {
-  const trackedRequests = new Map<string, CleanupMode>();
+  const trackedRequests = new Set<string>();
 
   async function removeBestEffort(files: readonly string[]): Promise<CleanupFailure[]> {
     const failures: CleanupFailure[] = [];
@@ -37,11 +41,8 @@ export function withMobileFileCleanup(
   return {
     receive(listener) {
       transport.receive(request => {
-        if (request.type === 'agent') {
-          const method = request.request.command.method;
-          if (method === 'deleteSessions') trackedRequests.set(request.request.id, 'strict');
-          else if (BEST_EFFORT_METHODS.has(method)) trackedRequests.set(request.request.id, 'best-effort');
-        }
+        if (request.type === 'agent' && CLEANUP_METHODS.has(request.request.command.method))
+          trackedRequests.add(request.request.id);
         listener(request);
       });
     },
@@ -50,13 +51,7 @@ export function withMobileFileCleanup(
         transport.send(packet);
         return;
       }
-      const mode = trackedRequests.get(packet.packet.reply.id);
-      if (!mode) {
-        transport.send(packet);
-        return;
-      }
-      trackedRequests.delete(packet.packet.reply.id);
-      if (!packet.packet.reply.ok) {
+      if (!trackedRequests.delete(packet.packet.reply.id) || !packet.packet.reply.ok) {
         transport.send(packet);
         return;
       }
@@ -64,28 +59,7 @@ export function withMobileFileCleanup(
       const { id, value } = packet.packet.reply;
       const files = (value as { files: string[] }).files;
 
-      if (mode === 'strict') {
-        void Promise.all(files.map(file => removeFile(file))).then(
-          () => transport.send(packet),
-          (error: unknown) => {
-            const failure: ApplicationPacket = {
-              type: 'agent',
-              packet: {
-                type: 'reply',
-                reply: {
-                  id,
-                  ok: false,
-                  error: error instanceof Error ? error.message : '删除历史会话文件失败'
-                }
-              }
-            };
-            transport.send(failure);
-          }
-        );
-        return;
-      }
-
-      // 覆盖导入、恢复与永久清空已在宿主提交，不因旧目录清理失败抹掉业务回执。
+      // 业务已提交，不因清理失败抹掉成功回执。
       void removeBestEffort(files).then(cleanupFailures => {
         if (cleanupFailures.length === 0) {
           transport.send(packet);

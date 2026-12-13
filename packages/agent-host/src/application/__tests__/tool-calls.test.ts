@@ -4,7 +4,7 @@ import {
   defineTool,
   SessionManager
 } from '@earendil-works/pi-coding-agent';
-import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { Type } from 'typebox';
 import { expect, it } from 'vitest';
@@ -296,6 +296,26 @@ it('独立会话支持“本会话允许”并发放行、重开保留、手动�
   await afterRevoke;
   expect(app.snapshot().settings.toolPermissions).toHaveLength(1);
 
-  await app.execute({ method: 'deleteSessions', input: { sessionIds: [sessionId] } });
+  // 清理授权落盘失败时，历史必须移回原处，不留给手动清理误删。
+  const original = await readFile(sessionFile);
+  const settingsDir = dirname(options.settingsFile);
+  const moved = join(root, '暂时不可写');
+  await rename(settingsDir, moved);
+  try {
+    expect(await app.execute({ method: 'deleteSessions', input: { sessionIds: [sessionId] } })).toMatchObject({
+      files: [],
+      failures: [{ sessionId }]
+    });
+    expect(await readFile(sessionFile)).toEqual(original);
+    expect(app.snapshot().settings.toolPermissions).toHaveLength(1);
+    expect(await app.execute({ method: 'listSessionCleanup', input: undefined })).toEqual([]);
+    expect(await readdir(join(root, 'deleted-sessions'))).toEqual([]);
+  } finally {
+    await rename(moved, settingsDir);
+  }
+  expect(await app.execute({ method: 'deleteSessions', input: { sessionIds: [sessionId] } })).toMatchObject({
+    files: [expect.any(String)],
+    failures: []
+  });
   expect(app.snapshot().settings.toolPermissions).toEqual([]);
 });

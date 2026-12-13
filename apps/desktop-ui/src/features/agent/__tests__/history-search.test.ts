@@ -109,6 +109,107 @@ it('hitInSelection 区分纯正文、纯选区与跨正文选区命中，定位�
   expect(wrapper.get('.agent-editor-context-detail').text()).toContain('夜色里的码头');
 });
 
+it('批量删除后只留下未删除的会话，单独提示回收站失败路径，手动重试不重复删除', async () => {
+  const kept = {
+    id: 'keep',
+    file: '/s/keep.jsonl',
+    workId: null,
+    title: '保留会话',
+    modified: '2026-12-01T10:00:00.000Z'
+  };
+  const done = { ...kept, id: 'done', file: '/s/done.jsonl', title: '已删会话' };
+  const path = '/deleted-sessions/old.deleted';
+  const busy = { ...kept, id: 'busy', file: '/s/busy.jsonl', title: '还在生成' };
+  let items = [kept, done, busy];
+  const request = vi.fn(async (method: string, _input?: unknown) => {
+    if (method === 'history') return items;
+    if (method === 'listSessionCleanup') return ['/deleted-sessions/last.deleted'];
+    if (method === 'deleteSessions') {
+      items = [kept, busy];
+      return {
+        files: [path],
+        failures: [{ sessionId: kept.id, title: kept.title, message: '附件目录被占用' }],
+        cleanupFailures: [{ path, message: '回收站不可用' }]
+      };
+    }
+    if (method === 'retrySessionCleanup') return { files: [path, '/deleted-sessions/last.deleted'] };
+    throw new Error(`unexpected ${method}`);
+  });
+  Object.defineProperty(window, 'chaptaleDesktop', {
+    configurable: true,
+    value: {
+      creation: {
+        request: async (method: string) => ({ ok: true, value: method === 'listReviewItems' ? [] : { selections: [] } })
+      },
+      agentHost: { request }
+    }
+  });
+  const agent = useAgentStore();
+  agent.state = {
+    cursor: 1,
+    tools: [],
+    models: [],
+    approvals: [],
+    sessions: [{ ...sessionOf([]), sessionId: busy.id, file: busy.file, workId: null, running: true }],
+    settings: {
+      defaultInstructions: [],
+      editorInstructions: [],
+      lastEditorModel: null,
+      namedInstructions: [],
+      defaultMode: 'review',
+      lastModel: null,
+      toolPermissions: []
+    }
+  };
+  wrapper = mount(SessionHistory, {
+    global: {
+      plugins: [pinia],
+      stubs: {
+        AppScrollArea: { template: '<div><slot /></div>' },
+        AppContextMenu: { template: '<div><slot /></div>' },
+        AppTooltip: { props: ['text'], template: '<slot />' },
+        AppAlertDialog: {
+          props: ['open'],
+          emits: ['confirm'],
+          template: `<button v-if="open" @click="$emit('confirm')">确认删除<slot name="description" /></button>`
+        }
+      }
+    }
+  });
+  await flushPromises();
+  expect(wrapper.text()).toContain('/deleted-sessions/last.deleted');
+  expect(request.mock.calls.flat()).not.toContain('retrySessionCleanup');
+  for (const row of wrapper.findAll('.session-history-link')) await row.trigger('click', { ctrlKey: true });
+  await wrapper
+    .findAll('[role="toolbar"] button')
+    .find(button => button.text() === '删除')!
+    .trigger('click');
+  await flushPromises();
+  expect(wrapper.text()).toContain('正在运行的会话会保留');
+  // 在确认框打开后结束生成，删除范围仍然只包含原先可删除的两条。
+  agent.state.sessions[0]!.running = false;
+  await wrapper
+    .findAll('button')
+    .find(button => button.text().startsWith('确认删除'))!
+    .trigger('click');
+  await flushPromises();
+  expect(request).toHaveBeenCalledWith('deleteSessions', { sessionIds: [kept.id, done.id] });
+  expect(agent.history).toEqual([kept, busy]);
+  expect(wrapper.text()).toContain('已选 1 个');
+  expect(wrapper.text()).toContain('附件目录被占用');
+  expect(wrapper.text()).toContain('回收站不可用');
+  expect(wrapper.text()).toContain(path);
+  await wrapper
+    .findAll('button')
+    .find(button => button.text() === '重试清理')!
+    .trigger('click');
+  await flushPromises();
+  expect(request.mock.calls.flat().filter(name => name === 'deleteSessions')).toHaveLength(1);
+  expect(request.mock.calls.flat()).toContain('retrySessionCleanup');
+  expect(wrapper.text()).not.toContain(path);
+  expect(wrapper.text()).toContain('附件目录被占用');
+});
+
 it('换词防抖期间、迟到旧响应及新请求失败时，都不显示或保留旧查询的命中消息', async () => {
   vi.useFakeTimers();
   const pendingByQuery = new Map<string, Deferred<HistorySearchSession[]>>();
@@ -135,6 +236,7 @@ it('换词防抖期间、迟到旧响应及新请求失败时，都不显示或�
       agentHost: {
         request: vi.fn((method: string, input: { query?: string }) => {
           if (method === 'history') return Promise.resolve(historyItems);
+          if (method === 'listSessionCleanup') return Promise.resolve([]);
           if (method === 'searchHistory') {
             const deferred = createDeferred<HistorySearchSession[]>();
             pendingByQuery.set(input.query!, deferred);
