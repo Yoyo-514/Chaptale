@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import type { CreationResult, WorkPackageExport, WorkPackageInfo } from '@chaptale/creation/contracts';
+import type { CreationResult, WorkPackageExport } from '@chaptale/creation/contracts';
 
 import type {
   CloudBackupProgress,
@@ -29,7 +29,6 @@ export class CloudBackups {
     private readonly cloud: CloudSyncService,
     /** 把作品导出成本机路径上的作品包。 */
     private readonly exportWork: (workId: string, path: string) => Promise<CreationResult<WorkPackageExport>>,
-    private readonly inspectPackage: (path: string) => Promise<CreationResult<WorkPackageInfo>>,
     private readonly device: () => Promise<BackupDevice>,
     private readonly removeDir: (dir: string) => Promise<void> = dir => rm(dir, { recursive: true, force: true })
   ) {}
@@ -47,17 +46,18 @@ export class CloudBackups {
       const path = join(dir, 'work.chaptale');
       const exported = await this.exportWork(workId, path);
       if (!exported.ok) return { ok: false, code: 'failed', message: exported.error.message };
-      const info = await this.inspectPackage(path);
-      if (!info.ok) return { ok: false, code: 'failed', message: info.error.message };
-      const { work, summary } = info.value;
-      const name = backupName(work, new Date(), 'manual', await this.device(), summary);
+      const { work, summary, inventory, skipped } = exported.value;
+      const name = backupName(work, new Date(), 'manual', await this.device(), summary, {
+        missing: inventory.missing.length,
+        damaged: inventory.damaged.length
+      });
       const uploads: Extract<CloudBackupWorkResult, { ok: true }>['uploads'] = [];
       for (const [index, account] of selected.entries()) {
         onUpload({ provider: account.provider, current: index + 1, total: selected.length });
         const uploaded = await this.cloud.uploadBackup(account, name, path);
         uploads.push({ provider: account.provider, result: uploaded.ok ? { ok: true } : uploaded });
       }
-      return { ok: true, uploads };
+      return { ok: true, uploads, inventory, skipped };
     } finally {
       await this.removeDir(dir);
     }

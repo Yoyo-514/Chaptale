@@ -153,8 +153,18 @@ export const useCloudSyncStore = defineStore('cloudSync', {
       const details = result.uploads.map(
         ({ provider, result: upload }) => `${CLOUD_PROVIDER_LABELS[provider]}：${upload.ok ? '已上传' : upload.message}`
       );
+      const { missing, damaged } = result.inventory;
+      const incomplete = missing.length || damaged.length;
+      for (const file of missing) details.push('缺少：' + file.name);
+      for (const name of damaged) details.push('会话历史损坏：' + name);
+      if (result.skipped) details.push(`跳过 ${result.skipped} 个未关联文件`);
       const outcome = complete ? '已备份到云端' : successful ? '只备份到部分云端账户' : '备份失败';
-      notifications.finishProgress(id, complete ? 'success' : 'error', `${subject}${outcome}`, details.join('\n'));
+      notifications.finishProgress(
+        id,
+        !complete ? 'error' : incomplete ? 'info' : 'success',
+        `${subject}${outcome}${successful && incomplete ? '，作品包不完整' : ''}`,
+        details.join('\n')
+      );
     },
     /** 没登录时也打开，列表里给出登录入口。 */
     async openRestore() {

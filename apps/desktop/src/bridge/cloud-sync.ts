@@ -1,6 +1,6 @@
 import type { Static } from 'typebox';
 
-import type { WorkPackageSummary } from '@chaptale/creation/contracts';
+import type { WorkPackageSummary, WorkFileInventory } from '@chaptale/creation/contracts';
 
 import type {
   CloudBackupWorkArgsSchema,
@@ -78,7 +78,7 @@ export type CloudAuthErrorCode = 'not-configured' | 'canceled' | 'timeout' | 'de
 export type CloudBackupInfo = {
   workId: string;
   title: string;
-  /** 备份时刻（ISO 8601），精确到分钟。 */
+  /** 备份时刻（ISO 8601），旧包只记录到分钟。 */
   at: string;
   kind: 'manual' | 'auto';
   device: string;
@@ -94,6 +94,7 @@ export type CloudBackup = {
   modifiedAt?: string;
   size?: number;
   info?: CloudBackupInfo;
+  protected?: true;
 };
 
 export type CloudBackupWorkArgs = Static<typeof CloudBackupWorkArgsSchema>;
@@ -105,7 +106,12 @@ export type CloudBackupTarget = CloudBackupWorkArgs['target'];
 export type CloudBackupProgress = { provider: CloudProvider; current: number; total: number };
 export type CloudUploadBackupResult = { ok: true } | CloudFailure;
 export type CloudBackupWorkResult =
-  | { ok: true; uploads: { provider: CloudProvider; result: CloudUploadBackupResult }[] }
+  | {
+      ok: true;
+      inventory: WorkFileInventory;
+      skipped: number;
+      uploads: { provider: CloudProvider; result: CloudUploadBackupResult }[];
+    }
   | CloudFailure;
 export type CloudListBackupsResult = { ok: true; backups: CloudBackup[] } | CloudFailure;
 export type CloudDeleteBackupResult = { ok: true } | CloudFailure;

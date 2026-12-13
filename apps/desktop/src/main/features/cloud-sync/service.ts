@@ -2,6 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 
 import type {
   CloudAuthResult,
+  CloudBackup,
   CloudDeleteBackupResult,
   CloudFailure,
   CloudListBackupsResult,
@@ -9,7 +10,7 @@ import type {
   CloudSyncState
 } from '../../../bridge/cloud-sync';
 import { CloudAccounts } from './accounts';
-import { parseBackupName } from './package-name';
+import { parseBackupName, protectedBackup, newestRemoteFirst } from './package-name';
 import type { CloudCredential, CloudProviderAdapter, CloudRemoteEntry } from './providers/provider-port';
 import type { CloudBackupAccount, CloudSyncStore } from './store';
 
@@ -78,15 +79,27 @@ export class CloudSyncService {
   }
 
   listBackups(target: CloudTarget, signal?: AbortSignal): Promise<CloudListBackupsResult> {
-    return this.withAccount(target, async (adapter, credential) => ({
-      ok: true,
-      backups: (await adapter.listEntries({ credential, signal }))
-        .filter(isBackup)
-        .map(({ id, name, modifiedAt, size }) => {
-          const info = parseBackupName(name);
-          return { id, name, modifiedAt, size, ...(info && { info }) };
-        })
-    }));
+    return this.withAccount(target, async (adapter, credential) => {
+      const groups = new Map<string, { name: string; at: string; modifiedAt?: string; backup: CloudBackup }[]>();
+      const backups: CloudBackup[] = [];
+      for (const { id, name, modifiedAt, size } of (await adapter.listEntries({ credential, signal })).filter(
+        isBackup
+      )) {
+        const info = parseBackupName(name);
+        const backup: CloudBackup = { id, name, modifiedAt, size, ...(info && { info }) };
+        backups.push(backup);
+        if (info?.kind !== 'auto') continue;
+        const key = info.installIdPrefix + ':' + info.workId;
+        const group = groups.get(key) ?? [];
+        group.push({ name, at: info.at, modifiedAt, backup });
+        groups.set(key, group);
+      }
+      for (const group of groups.values()) {
+        const keep = protectedBackup(group.sort(newestRemoteFirst));
+        if (keep) keep.backup.protected = true;
+      }
+      return { ok: true, backups };
+    });
   }
 
   downloadBackup(provider: CloudProvider, fileId: string): Promise<{ ok: true; bytes: Uint8Array } | CloudFailure> {

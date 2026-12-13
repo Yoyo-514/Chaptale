@@ -382,6 +382,7 @@ describe('settings 模块核心行为', () => {
     await wrapper.get('button').trigger('click');
     await flushUi();
     expect(request).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('作品包完整');
     const box = document.body.querySelector<HTMLInputElement>('input[aria-label="草图.png"]')!;
     expect(box.checked).toBe(false);
     box.click();

@@ -13,17 +13,10 @@ import type {
 } from '../../../bridge/scheduled-backup';
 import type { SettingsService } from '../../core/settings/service';
 import { readOptionalTextFile, writeJsonFile } from '../../infra/filesystem/files';
-import { parseBackupName, type BackupDevice } from '../cloud-sync/package-name';
+import { parseBackupName, protectedBackup, type BackupDevice } from '../cloud-sync/package-name';
 import type { CloudSyncService } from '../cloud-sync/service';
-import { syncBackupAccount, type BackupReceipts } from './cloud';
-import {
-  assertBackupDirectory,
-  AUTO_BACKUP_LIMIT,
-  packageValue,
-  saveLocalBackup,
-  scanLocalBackups,
-  protectedBackup
-} from './local';
+import { syncBackupAccount, type BackupReceipts, type BackupTargets } from './cloud';
+import { assertBackupDirectory, AUTO_BACKUP_LIMIT, packageValue, saveLocalBackup, scanLocalBackups } from './local';
 
 type LocalBackupRecord = {
   name: string;
@@ -215,12 +208,15 @@ export class ScheduledWorkBackups {
     const saveProgress = () => writeJsonFile(progressPath, progress);
     // 换目录或删过本机包后，同一分钟再备份也要避开已上传的名字。
     for (const receipts of Object.values(progress.uploaded ?? {})) {
-      for (const { name } of Object.values(receipts)) scan.names.add(name.toLowerCase());
+      for (const { name, completeThrough } of Object.values(receipts)) {
+        if (name) scan.names.add(name.toLowerCase());
+        if (completeThrough) scan.names.add(completeThrough.toLowerCase());
+      }
     }
     const changedDirectory = Boolean(progress.local && progress.local.directory !== directory);
     const localWorks: Record<string, LocalBackupRecord> = changedDirectory ? {} : { ...progress.local?.works };
     const sources = packageValue(await this.options.creation.request('listWorkBackupSources', {}));
-    const newest = new Map<string, string>();
+    const newest: BackupTargets = new Map();
     let localFailure: string | undefined;
     let progressChanged = false;
     const workFailures = new Map<string, string>();
@@ -290,7 +286,11 @@ export class ScheduledWorkBackups {
           localFailure ??= failureMessage(error);
         }
       }
-      if (backups[0]) newest.set(workId, backups[0].name);
+      if (backups[0]) {
+        const complete =
+          protectedItem && parseBackupName(protectedItem.name)?.integrity ? protectedItem.name : undefined;
+        newest.set(workId, { name: backups[0].name, complete });
+      }
     }
     if (progressChanged) {
       if (progress.local) progress.local.works = localWorks;
@@ -309,16 +309,24 @@ export class ScheduledWorkBackups {
     for (const account of await cloud.listBackupAccounts()) {
       if (signal.aborted) return report();
       const key = `${account.provider}:${account.accountId}`;
-      const receipts = ((progress.uploaded ??= {})[key] ??= {});
+      const accounts = (progress.uploaded ??= {});
       const title = `${CLOUD_PROVIDER_LABELS[account.provider]} 定时备份失败`;
       try {
+        if (!accounts[key]) {
+          // 首次看到这个账户时不追溯旧包；记下起点，即使本次上传中断也不会下轮倒灌。
+          const initial: BackupReceipts = {};
+          for (const [id, { name, complete }] of newest)
+            if (complete && complete !== name) initial[id] = { completeThrough: complete };
+          accounts[key] = initial;
+          await saveProgress();
+        }
         const result = await syncBackupAccount({
           cloud,
           account,
           directory,
           device,
           latest: newest,
-          receipts,
+          receipts: accounts[key],
           saveProgress,
           signal
         });

@@ -2,6 +2,28 @@ import type { WorkPackageSummary } from '@chaptale/creation/contracts';
 
 import type { CloudBackupInfo } from '../../../bridge/cloud-sync';
 
+/** 调用方按同一部作品、同一安装、从新到旧传入自动包。最近十份内的保护对象只计一次。 */
+export function protectedBackup<T extends { name: string }>(backups: readonly T[]) {
+  let unknown: T | undefined;
+  for (const item of backups) {
+    const integrity = parseBackupName(item.name)?.integrity;
+    if (!integrity) unknown ??= item;
+    else if (!integrity.missing && !integrity.damaged) return item;
+  }
+  return unknown;
+}
+
+export function newestRemoteFirst(
+  a: { at: string; modifiedAt?: string; name: string },
+  b: { at: string; modifiedAt?: string; name: string }
+) {
+  return (
+    b.at.localeCompare(a.at) ||
+    (b.modifiedAt ?? '').localeCompare(a.modifiedAt ?? '') ||
+    b.name.localeCompare(a.name, 'zh-CN', { numeric: true })
+  );
+}
+
 /** 备份出自哪台电脑的哪份安装；电脑名只用于显示，安装 ID 区分同名电脑。 */
 export type BackupDevice = { name: string; installId: string };
 
@@ -22,9 +44,11 @@ export function backupName(
   integrity?: CloudBackupInfo['integrity']
 ): string {
   const time = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}_${two(at.getHours())}${two(at.getMinutes())}`;
+  // 网盘写入顺序可能与生成顺序相反，补传时也要能区分同一分钟内的两份包。
+  const subminute = two(at.getSeconds()) + String(at.getMilliseconds()).padStart(3, '0');
   return [
     work.title.replace(unsafe, '_'),
-    time,
+    subminute === '00000' ? time : time + subminute,
     kind,
     device.name.replace(unsafe, '_'),
     device.installId.slice(0, 8),
@@ -34,7 +58,7 @@ export function backupName(
 }
 
 const pattern =
-  /^(.*)_(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})_(manual|auto)_(.+)_([0-9a-f]{8})_([0-9a-f-]{36})_m(\d+)-r(\d+)-i(\d+)(?:-f(\d+)-h(\d+))?(?: \(\d+\)| \d+)?\.chaptale$/;
+  /^(.*)_(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})(?:(\d{2})(\d{3}))?_(manual|auto)_(.+)_([0-9a-f]{8})_([0-9a-f-]{36})_m(\d+)-r(\d+)-i(\d+)(?:-f(\d+)-h(\d+))?(?: \(\d+\)| \d+)?\.chaptale$/;
 
 /** 读回备份名；重名编号不影响识别。 */
 export function parseBackupName(name: string): (CloudBackupInfo & { installIdPrefix: string }) | null {
@@ -48,6 +72,8 @@ export function parseBackupName(name: string): (CloudBackupInfo & { installIdPre
     day,
     hour,
     minute,
+    second = '0',
+    millisecond = '0',
     kind,
     device,
     installIdPrefix,
@@ -62,7 +88,15 @@ export function parseBackupName(name: string): (CloudBackupInfo & { installIdPre
     workId: workId!,
     installIdPrefix: installIdPrefix!,
     title: title!,
-    at: new Date(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute)).toISOString(),
+    at: new Date(
+      Number(year),
+      Number(month) - 1,
+      Number(day),
+      Number(hour),
+      Number(minute),
+      Number(second),
+      Number(millisecond)
+    ).toISOString(),
     kind: kind as CloudBackupInfo['kind'],
     device: device!,
     summary: { manuscripts: Number(manuscripts), resources: Number(resources), images: Number(images) },

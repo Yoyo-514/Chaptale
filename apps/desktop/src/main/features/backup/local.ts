@@ -7,17 +7,6 @@ import { backupName, parseBackupName, type BackupDevice } from '../cloud-sync/pa
 
 export const AUTO_BACKUP_LIMIT = 10;
 
-/** 调用方按同一部作品、同一安装、从新到旧传入自动包。最近十份内的保护对象只计一次。 */
-export function protectedBackup<T extends { name: string }>(backups: readonly T[]) {
-  let unknown: T | undefined;
-  for (const item of backups) {
-    const integrity = parseBackupName(item.name)?.integrity;
-    if (!integrity) unknown ??= item;
-    else if (!integrity.missing && !integrity.damaged) return item;
-  }
-  return unknown;
-}
-
 /** 备份与作品分开存放，数据文件夹被删除或损坏时备份仍在。 */
 export async function assertBackupDirectory(directory: string, dataDirectory: string): Promise<void> {
   const [target, data] = await Promise.all([realpath(directory), realpath(dataDirectory)]);

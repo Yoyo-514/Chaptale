@@ -56,6 +56,20 @@ afterEach(() => {
 const button = (name: string) => document.body.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
 const text = () => document.body.textContent!.replace(/\s+/g, ' ');
 
+it('列表区分完整、缺失、损坏及未知旧包，并标出受保护的自动备份', async () => {
+  expect(text()).toContain('完整性未知');
+  const item = backup(newer, {}, 'auto');
+  const cloud = useCloudSyncStore();
+  cloud.backups = [{ ...item, protected: true, info: { ...item.info!, integrity: { missing: 0, damaged: 0 } } }];
+  await flushPromises();
+  expect(text()).toContain('完整 · 受保护');
+  cloud.backups = [{ ...item, info: { ...item.info!, integrity: { missing: 2, damaged: 1 } } }];
+  await flushPromises();
+  expect(text()).toContain('缺少 2 个文件');
+  expect(text()).toContain('1 份会话历史损坏');
+  expect(text()).not.toContain('受保护');
+});
+
 it('条目写明时间、来源和条目数，不出现文件名；点恢复后下载、关闭列表并交出本机路径', async () => {
   expect(text()).toContain(formatWhen(newer));
   expect(text()).toContain('手动 · DESKTOP-7F3K · Dropbox');

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -84,7 +84,6 @@ beforeEach(async () => {
   backups = new CloudBackups(
     service,
     (workId, file) => source.execute({ method: 'exportWorkPackage', input: { workId, path: file } }),
-    file => source.execute({ method: 'inspectWorkPackage', input: { path: file } }),
     async () => device
   );
 });
@@ -184,6 +183,7 @@ it('上传期间作品变化时，Dropbox 和 OneDrive 仍收到同一份作品�
       workId: work.id,
       title: '雨夜',
       kind: 'manual',
+      integrity: { missing: 0, damaged: 0 },
       device: 'DESKTOP-7F3K',
       summary: { manuscripts: 0, resources: 0, images: 0 }
     }
@@ -231,6 +231,45 @@ it('名字不是应用写的作品包照常列出，只是没有来源；不是�
   expect(remote.has('旧包.chaptale.summary.json')).toBe(true);
 });
 
+it('手动云端上传跳过未关联文件，回报未带入的内容及实际包完整性', async () => {
+  const work = createWork();
+  await store.saveAccount({
+    provider: 'dropbox',
+    accountId: 'writer',
+    displayName: '作者',
+    credential: { refreshToken: 'offline' }
+  });
+  const photo = path.join(dir, '地图.png');
+  await writeFile(photo, '地图');
+  const added = await source.execute({
+    method: 'addFiles',
+    input: { workId: work.id, commandId: randomUUID(), parentId: null, paths: [photo] }
+  });
+  if (!added.ok) throw new Error(added.error.message);
+  const files = path.join(dir, '原库', 'works', work.id, 'files');
+  await rm(path.join(files, added.value.entries[0]!.id, '地图.png'));
+  await writeFile(path.join(files, '未关联.png'), '草图');
+  const result = await backups.backupWork({ workId: work.id, target: 'dropbox' }, () => {});
+  expect(result).toMatchObject({
+    ok: true,
+    skipped: 1,
+    inventory: { missing: [{ name: '地图.png' }], unlinked: [], damaged: [] }
+  });
+  const listing = await service.listBackups('dropbox');
+  expect(listing.ok && listing.backups[0]!.info).toMatchObject({
+    kind: 'manual',
+    integrity: { missing: 1, damaged: 0 }
+  });
+  const download = await backups.downloadBackup({
+    provider: 'dropbox',
+    fileId: listing.ok ? listing.backups[0]!.id : ''
+  });
+  if (!download.ok) throw new Error(download.message);
+  const preview = await target.execute({ method: 'inspectWorkPackage', input: { path: download.path } });
+  expect(preview).toMatchObject({ ok: true, value: { inventory: { missing: [{ name: '地图.png' }], unlinked: [] } } });
+  await backups.discardDownload(download.path);
+});
+
 it('选择 Dropbox 时只上传到 Dropbox，OneDrive 也已连接', async () => {
   const work = createWork();
   for (const provider of ['dropbox', 'onedrive'] as const) {
@@ -245,6 +284,8 @@ it('选择 Dropbox 时只上传到 Dropbox，OneDrive 也已连接', async () =>
   const result = await backups.backupWork({ workId: work.id, target: 'dropbox' }, () => {});
   expect(result).toEqual({
     ok: true,
+    inventory: { missing: [], unlinked: [], damaged: [] },
+    skipped: 0,
     uploads: [{ provider: 'dropbox', result: { ok: true } }]
   });
 });
@@ -292,7 +333,6 @@ it('手动备份导出期间切换同一服务商账号时，不上传到新账�
       await pausedExport;
       return source.execute({ method: 'exportWorkPackage', input: { workId, path: file } });
     },
-    file => source.execute({ method: 'inspectWorkPackage', input: { path: file } }),
     async () => device
   );
 
@@ -310,6 +350,8 @@ it('手动备份导出期间切换同一服务商账号时，不上传到新账�
   const result = await running;
   expect(result).toEqual({
     ok: true,
+    inventory: { missing: [], unlinked: [], damaged: [] },
+    skipped: 0,
     uploads: [
       {
         provider: 'dropbox',
@@ -387,7 +429,6 @@ it('单个账号本机凭据解密失败不影响其他账号手动备份（首�
     const localBackups = new CloudBackups(
       localService,
       (workId, file) => source.execute({ method: 'exportWorkPackage', input: { workId, path: file } }),
-      file => source.execute({ method: 'inspectWorkPackage', input: { path: file } }),
       async () => device
     );
 
@@ -456,7 +497,6 @@ it('云恢复临时包在页面销毁时自动回收，关窗后才完成的下�
   const delayedBackups = new CloudBackups(
     delayedService,
     (workId, file) => source.execute({ method: 'exportWorkPackage', input: { workId, path: file } }),
-    file => source.execute({ method: 'inspectWorkPackage', input: { path: file } }),
     async () => device
   );
   const secondOwner = createOwner();
@@ -470,7 +510,6 @@ it('云恢复临时包在页面销毁时自动回收，关窗后才完成的下�
   const retryBackups = new CloudBackups(
     service,
     (workId, file) => source.execute({ method: 'exportWorkPackage', input: { workId, path: file } }),
-    file => source.execute({ method: 'inspectWorkPackage', input: { path: file } }),
     async () => device,
     async targetDir => {
       if (failOnce) {

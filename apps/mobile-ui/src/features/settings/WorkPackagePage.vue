@@ -4,6 +4,7 @@ import { computed, onUnmounted, ref } from 'vue';
 import type { ImportWorkPackageInput, Work, WorkPackageInfo } from '@chaptale/creation/contracts';
 import {
   hasFileChoices,
+  incompletePackage,
   reviewWorkFiles,
   initialFileSelection,
   selectedWorkFiles,
@@ -364,7 +365,8 @@ onUnmounted(() => {
         <div class="package-summary">
           <div class="summary-title">{{ pendingImport.info.work.title }}</div>
           <div class="summary-meta">
-            {{ workKindLabel(pendingImport.info.work.kind) }} · {{ formatSummary(pendingImport.info) }}
+            {{ workKindLabel(pendingImport.info.work.kind) }} · {{ formatSummary(pendingImport.info) }} ·
+            {{ incompletePackage(pendingImport.info.inventory) ? '作品包不完整' : '作品包完整' }}
           </div>
         </div>
 

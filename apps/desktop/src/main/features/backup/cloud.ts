@@ -1,11 +1,12 @@
 import { join } from 'node:path';
 
-import type { BackupDevice } from '../cloud-sync/package-name';
+import { protectedBackup, newestRemoteFirst, type BackupDevice } from '../cloud-sync/package-name';
 import type { CloudSyncService } from '../cloud-sync/service';
 import type { CloudBackupAccount } from '../cloud-sync/store';
 import { AUTO_BACKUP_LIMIT, ownAutoBackup } from './local';
 
-type Receipt = { name: string; needsPruning?: true };
+type Receipt = { name?: string; completeThrough?: string; needsPruning?: true };
+export type BackupTargets = Map<string, { name: string; complete?: string }>;
 export type BackupReceipts = Record<string, Receipt>;
 
 type RemoteBackup = { id: string; name: string; at: string; modifiedAt?: string };
@@ -25,15 +26,25 @@ export async function syncBackupAccount({
   account: CloudBackupAccount;
   directory: string;
   device: BackupDevice;
-  latest: ReadonlyMap<string, string>;
+  latest: BackupTargets;
   receipts: BackupReceipts;
   saveProgress: () => Promise<void>;
   signal: AbortSignal;
 }): Promise<{ failure: string | null } | null> {
-  const pending = [...latest].filter(([workId, name]) => {
-    const receipt = receipts[workId];
-    return receipt?.name !== name || receipt.needsPruning;
-  });
+  const pending = [];
+  for (const [workId, target] of latest) {
+    const receipt = receipts[workId] ?? {};
+    const names: string[] = [];
+    if (
+      target.complete &&
+      target.complete !== target.name &&
+      target.complete !== receipt.completeThrough &&
+      target.complete !== receipt.name
+    )
+      names.push(target.complete);
+    if (target.name !== receipt.name) names.push(target.name);
+    if (names.length || receipt.needsPruning) pending.push({ workId, target, names, receipt });
+  }
   if (signal.aborted || !pending.length) return null;
 
   const listing = await cloud.listBackups(account, signal);
@@ -50,12 +61,11 @@ export async function syncBackupAccount({
   }
 
   let failure: string | null = null;
-  for (const [workId, name] of pending) {
-    if (signal.aborted) return null;
+  for (const { workId, target, names, receipt } of pending) {
     const backups = remote.get(workId) ?? [];
-    let receipt = receipts[workId];
-    if (receipt?.name !== name) {
-      // 退出或断线可能发生在云端写完之后、收到回执之前。找到原来的包时直接补记回执。
+    for (const name of names) {
+      if (signal.aborted) return null;
+      // 已上传但未拿到回执时，只补记进度。两份分别确认，一份失败仍上传另一份。
       if (!backups.some(entry => entry.name === name)) {
         const uploaded = await cloud.uploadBackup(account, name, join(directory, name), signal);
         if (!uploaded.ok) {
@@ -66,15 +76,18 @@ export async function syncBackupAccount({
         const info = ownAutoBackup(uploaded.entry.name, device);
         if (info) backups.push({ ...uploaded.entry, at: info.at });
       }
-      receipt = { name, ...(backups.length > AUTO_BACKUP_LIMIT && { needsPruning: true }) };
+      if (name === target.complete) receipt.completeThrough = name;
+      if (name === target.name) receipt.name = name;
+      if (backups.length > AUTO_BACKUP_LIMIT) receipt.needsPruning = true;
       receipts[workId] = receipt;
       await saveProgress();
     }
     if (!receipt.needsPruning) continue;
-    // 文件名只精确到分钟，同一分钟的两份再按云端写入时间排。
-    backups.sort((a, b) => b.at.localeCompare(a.at) || (b.modifiedAt ?? '').localeCompare(a.modifiedAt ?? ''));
+    // 仅根据本账户已收到的包决定保护对象，不能用本机成功替代云端回执。
+    const keep = protectedBackup(backups.sort(newestRemoteFirst));
     let pruned = true;
     for (const old of backups.slice(AUTO_BACKUP_LIMIT)) {
+      if (old === keep) continue;
       if (signal.aborted) return null;
       const removed = await cloud.deleteBackup(account, old.id, signal);
       if (!removed.ok) {

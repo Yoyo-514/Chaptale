@@ -26,15 +26,23 @@ function row(item: CloudBackupItem): Row {
   const size = item.size === undefined ? [] : [formatSize(item.size)];
   if (!item.info) {
     const when = item.modifiedAt ? [formatWhen(item.modifiedAt)] : [];
-    return { item, title: item.name, lines: [[provider, ...when, ...size].join(' · ')] };
+    return { item, title: item.name, lines: [[provider, ...when, ...size, '完整性未知'].join(' · ')] };
   }
-  const { at, kind, device, summary } = item.info;
+  const { at, kind, device, summary, integrity } = item.info;
+  const status: string[] = [];
+  if (!integrity) status.push('完整性未知');
+  else {
+    if (integrity.missing) status.push(`缺少 ${integrity.missing} 个文件`);
+    if (integrity.damaged) status.push(`${integrity.damaged} 份会话历史损坏`);
+    if (!status.length) status.push('完整');
+  }
+  if (item.protected) status.push('受保护');
   const images = summary.images ? `（含 ${summary.images} 张图片）` : '';
   return {
     item,
     title: formatWhen(at),
     lines: [
-      [kind === 'auto' ? '自动' : '手动', device, provider].join(' · '),
+      [kind === 'auto' ? '自动' : '手动', device, provider, ...status].join(' · '),
       [`${summary.manuscripts} 篇文稿`, `${summary.resources} 项资料${images}`, ...size].join(' · ')
     ]
   };

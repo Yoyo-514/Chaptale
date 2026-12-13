@@ -103,6 +103,7 @@ it.each(['取消', '另存为副本'])('已有同一作品时，点「%s」结�
   expect(dialog.textContent).toContain('《旧城》');
   expect(dialog.textContent).toContain('《雨夜》');
   expect(dialog.textContent).toContain('作品 ID 相同');
+  expect(dialog.textContent).toContain('作品包完整');
   expect(discardDownload).not.toHaveBeenCalled();
   [...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === choice)!.click();
   await flushPromises();
@@ -230,6 +231,7 @@ it('同一窗口核对包内缺失和本机原件，只有覆盖才能沿用，�
   expect(install).not.toHaveBeenCalled();
   const dialog = document.body.querySelector('[role="alertdialog"]')!;
   expect(dialog.textContent).toContain('快照');
+  expect(dialog.textContent).toContain('作品包不完整');
   expect(dialog.querySelector('[aria-label="沿用本机 人物.jpg"]')?.getAttribute('aria-checked')).toBe('true');
   dialog.querySelector<HTMLButtonElement>('[aria-label="大纲.txt"]')!.click();
   await flushPromises();

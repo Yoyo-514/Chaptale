@@ -120,9 +120,30 @@ describe('云端账户与作品包备份', () => {
     expect(api.signOut).toHaveBeenCalledWith({ provider: 'dropbox' });
     expect(store.accounts).toEqual([]);
   });
+  it('上传成功但文件不齐时提示具体文件，跳过的未关联文件只出现在详情', async () => {
+    const backupWork = vi.fn().mockResolvedValue({
+      ok: true,
+      uploads: [{ provider: 'dropbox', result: { ok: true } }],
+      skipped: 2,
+      inventory: { missing: [{ name: '地图.png' }], damaged: [], unlinked: [] }
+    });
+    installApi({ getState: vi.fn().mockResolvedValue(cloudState([account])), backupWork });
+    const store = useCloudSyncStore();
+    await store.load();
+    await store.backupWork({ id: 'w1', title: '雨夜' }, 'dropbox');
+    expect(useNotificationStore().items[0]).toMatchObject({
+      kind: 'info',
+      title: expect.stringContaining('不完整'),
+      description: expect.stringContaining('地图.png')
+    });
+    expect(useNotificationStore().items[0]!.description).toContain('跳过 2 个未关联文件');
+  });
+
   it('两家已连接时提供一家或全部的选择。只选 OneDrive 时把目标原样交给宿主', async () => {
     const backupWork = vi.fn<CloudSyncApi['backupWork']>().mockResolvedValue({
       ok: true,
+      inventory: { missing: [], unlinked: [], damaged: [] },
+      skipped: 0,
       uploads: [{ provider: 'onedrive', result: { ok: true } }]
     });
     const getState = vi.fn<CloudSyncApi['getState']>().mockResolvedValue(cloudState([account, second]));
@@ -160,6 +181,8 @@ describe('云端账户与作品包备份', () => {
 
     pending.resolve({
       ok: true,
+      inventory: { missing: [], unlinked: [], damaged: [] },
+      skipped: 0,
       uploads: [
         { provider: 'dropbox', result: { ok: true } },
         { provider: 'onedrive', result: { ok: false, code: 'network', message: '上传归档失败（HTTP 507）' } }

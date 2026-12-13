@@ -44,7 +44,6 @@ export function registerApplicationIpc(
   const cloudBackups = new CloudBackups(
     context.cloudSyncService,
     (workId, path) => creation.request('exportWorkPackage', { workId, path }),
-    path => creation.request('inspectWorkPackage', { path }),
     device
   );
   registerScheduledBackupIpc(scheduled, context.settingsService, ui);

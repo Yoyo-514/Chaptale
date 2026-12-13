@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 
-import { reviewWorkFiles } from '@chaptale/creation/contracts';
+import { incompletePackage, reviewWorkFiles } from '@chaptale/creation/contracts';
 import type { LibraryWork, TrashedWork, Work } from '@chaptale/creation/contracts';
 
 import { AppButton } from '@/components/AppButton';
@@ -220,6 +220,9 @@ function purge() {
       @confirm="packages.resolveConflict(adding ? 'add' : target?.overwrite ? 'overwrite' : 'copy')"
     >
       <template #description>
+        <template v-if="target">{{
+          incompletePackage(target.info.inventory) ? '作品包不完整。' : '作品包完整。'
+        }}</template>
         <template v-if="packages.conflict?.info.existingTitle === null">
           当前作品包里是《{{ packages.conflict.info.work.title }}》，将作为新作品导入。
         </template>

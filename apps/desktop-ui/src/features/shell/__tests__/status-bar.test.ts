@@ -16,7 +16,12 @@ import { useSettingsStore } from '@/features/settings';
 import StatusBar from '../StatusBar.vue';
 
 const connectedAt = '2026-11-21T01:43:00Z';
-const backupWork = vi.fn().mockResolvedValue({ ok: true, uploads: [{ provider: 'onedrive', result: { ok: true } }] });
+const backupWork = vi.fn().mockResolvedValue({
+  ok: true,
+  inventory: { missing: [], unlinked: [], damaged: [] },
+  skipped: 0,
+  uploads: [{ provider: 'onedrive', result: { ok: true } }]
+});
 const backupNow = vi.fn();
 const pickBackup = vi.fn();
 const updateSettings = vi.fn();
