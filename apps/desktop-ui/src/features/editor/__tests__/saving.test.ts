@@ -138,6 +138,53 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+it('连续输入立即标记修改，停笔 300 毫秒后才显示最新字数，期间保存不等统计也不取消刷新', async () => {
+  vi.useFakeTimers();
+  editContent('原文甲');
+  expect(editor.activeTab?.dirty).toBe(true);
+  expect(editor.activeTab?.stats.words).toBe(2);
+  await vi.advanceTimersByTimeAsync(200);
+  editContent('原文甲乙');
+  expect(await editor.saveDocument(documentId)).toBe(true);
+  expect(formal().content).toBe('原文甲乙');
+  expect(editor.activeTab?.dirty).toBe(false);
+
+  await vi.advanceTimersByTimeAsync(299);
+  expect(editor.activeTab?.stats.words).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(editor.activeTab?.stats.words).toBe(4);
+});
+
+it('持续输入满一秒刷新一次最新字数，随后停笔仍按最后一次输入计时', () => {
+  vi.useFakeTimers();
+  editContent('原文甲');
+  for (const text of ['原文甲乙', '原文甲乙丙', '原文甲乙丙丁', '原文甲乙丙丁戊']) {
+    vi.advanceTimersByTime(200);
+    editContent(text);
+  }
+  vi.advanceTimersByTime(199);
+  expect(editor.activeTab?.stats.words).toBe(2);
+  vi.advanceTimersByTime(1);
+  expect(editor.activeTab?.stats.words).toBe(7);
+
+  editContent('收笔了');
+  vi.advanceTimersByTime(299);
+  expect(editor.activeTab?.stats.words).toBe(7);
+  vi.advanceTimersByTime(1);
+  expect(editor.activeTab?.stats.words).toBe(3);
+});
+
+it('保存后立即关页，未到期的统计不会再访问已关闭的文稿', async () => {
+  vi.useFakeTimers();
+  editContent('关页前的正文');
+  expect(await editor.saveDocument(documentId)).toBe(true);
+  await editor.closeTab(documentId);
+  await vi.advanceTimersByTimeAsync(writingTiming.wordCountMaxWaitMs);
+  expect(editor.tabs).toHaveLength(0);
+  await editor.openDocument(documentId);
+  expect(editor.activeTab?.stats.words).toBe(6);
+});
+
 it('恢复草稿写入挂起期间按保存再输入时，只正式提交保存时刻的快照并保留撤销边界', async () => {
   const firstDraftGate = createDeferred();
   let blockedFirstDraft = false;

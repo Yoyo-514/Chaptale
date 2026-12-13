@@ -4,7 +4,7 @@ import { computed, ref, shallowRef, watch } from 'vue';
 
 import type { EditorContext } from '@chaptale/agent-host/protocol';
 import type { EditorGroupIndex, EditorGroupState } from '@chaptale/creation/contracts';
-import { countDocumentStats, type WordCountMode } from '@chaptale/creation/text';
+import type { WordCountMode } from '@chaptale/creation/text';
 
 import { requestCreation, useCreationStore, useTrashStore } from '@/features/creation';
 import { useSettingsStore } from '@/features/settings';
@@ -12,7 +12,6 @@ import { toErrorMessage } from '@/utils/desktop-api';
 
 import { useCheckStore } from './check/store';
 import { useCloseFlow } from './closing';
-import { DocumentBuffer } from './codemirror/document-buffer';
 import { createOpenDocuments } from './documents';
 import {
   activateTabInGroup,
@@ -44,7 +43,7 @@ export const useEditorStore = defineStore('editor', () => {
   const settings = useSettingsStore();
   const review = useReviewStore();
   const documents = createOpenDocuments();
-  const { tabs, buffers, find, patch, bumpBufferVersion } = documents;
+  const { tabs, buffers, find, patch } = documents;
   const specialGroup = ref<EditorGroupIndex>(0);
   const searchRequest = ref(0);
   const command = shallowRef<{ name: 'undo' | 'redo'; sequence: number } | null>(null);
@@ -154,22 +153,7 @@ export const useEditorStore = defineStore('editor', () => {
       const document = await requestCreation('readDocument', { workId: tab.workId, documentId: id });
       const draft = await requestCreation('readDraftState', { workId: tab.workId, documentId: id });
       if (creation.workId !== tab.workId || !find(id) || find(id)!.dirty) return;
-      buffers.set(id, new DocumentBuffer(document.content));
-      patch(id, {
-        document,
-        title: document.title,
-        format: document.format,
-        attributes: document.attributes,
-        status: 'ready',
-        error: '',
-        draftVersion: draft.version,
-        recovery: draft.draft,
-        stats: countDocumentStats(document.content, document.format),
-        generation: (find(id)?.generation ?? 0) + 1,
-        conflict: null,
-        saveError: ''
-      });
-      bumpBufferVersion(id);
+      documents.replaceDocument(id, document, draft);
     } catch (cause) {
       if (find(id)?.workId === tab.workId) patch(id, { status: 'error', error: toErrorMessage(cause) });
     }
@@ -288,11 +272,10 @@ export const useEditorStore = defineStore('editor', () => {
     }
 
     if (countDocumentOccurrences(state, id) === 0) {
-      buffers.delete(id);
       mountedStates.delete(`0:${id}`);
       mountedStates.delete(`1:${id}`);
       saving.clearTimers(id);
-      tabs.value = tabs.value.filter(item => item.id !== id);
+      documents.remove(id);
     }
   }
   function requestCommand(name: 'undo' | 'redo') {
@@ -324,9 +307,8 @@ export const useEditorStore = defineStore('editor', () => {
     () => creation.workId,
     async id => {
       saving.reset();
-      tabs.value = [];
+      documents.clear();
       specialGroup.value = 0;
-      buffers.clear();
       mountedStates.clear();
       if (!id) return;
       const state = creation.viewFor(id);
@@ -391,6 +373,7 @@ export const useEditorStore = defineStore('editor', () => {
     selectionState,
     updateBuffer: saving.updateBuffer,
     updateMetadata: saving.updateMetadata,
+    flushWordStats: documents.flushWordStats,
     openDocument,
     revealDocument,
     takeReveal,

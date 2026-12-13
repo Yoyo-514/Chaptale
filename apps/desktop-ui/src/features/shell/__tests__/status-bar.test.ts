@@ -237,33 +237,18 @@ async function setupWorkWithChapters() {
 
   const editor = useEditorStore();
   const sample = '“林深，2026年了。”Alice说。';
-  editor.tabs = [
-    {
-      id: 'ch-1',
-      workId: 'w1',
-      title: '第一章',
-      format: 'txt',
-      attributes: null,
-      document: {
-        ...creation.entries[1]!,
-        kind: 'document',
-        format: 'txt',
-        content: sample,
-        attributes: null
-      },
-      status: 'ready',
-      error: '',
-      dirty: false,
-      saving: false,
-      saveError: '',
-      recoveryError: '',
-      draftVersion: null,
-      recovery: null,
-      conflict: null,
-      stats: countDocumentStats(sample, 'txt'),
-      generation: 1
+  Object.assign(window.chaptaleDesktop!, {
+    creation: {
+      async request(method: string, { documentId }: { documentId: string }) {
+        if (method === 'readDraftState') return { ok: true, value: { version: null, draft: null } };
+        if (method !== 'readDocument') throw new Error(`意外的作品请求：${method}`);
+        const entry = creation.entries.find(item => item.id === documentId)!;
+        const content = documentId === 'ch-1' ? sample : '雨'.repeat(entry.wordCount);
+        return { ok: true, value: { ...entry, content, attributes: null } };
+      }
     }
-  ];
+  });
+  await editor.openDocument('ch-1');
   return { creation, editor, sample };
 }
 
@@ -297,6 +282,34 @@ it('状态栏展示字数、展开明细弹层，并可快捷切换统计口径'
   expect(trigger.text()).toBe('19 字');
   expect(popover.textContent).toContain('1,469 字');
   expect(popover.textContent).toContain('360 字');
+});
+
+it('停笔前打开字数详情，当前章和目录、全书合计都包含刚改过的两章', async () => {
+  const { editor } = await setupWorkWithChapters();
+  await editor.openDocument('ch-2');
+  vi.useFakeTimers();
+  try {
+    for (const [id, text] of [
+      ['ch-1', '雨停了。'],
+      ['ch-2', '# 初晴']
+    ] as const) {
+      editor.selectTab(id);
+      const buffer = editor.getBuffer(id)!;
+      buffer.replaceContent(text);
+      editor.updateBuffer(id, buffer);
+    }
+    await flushPromises();
+    const trigger = wrapper.get('button[aria-label="字数统计详情"]');
+    expect(trigger.text()).toBe('1,200 字');
+    await trigger.trigger('click');
+    await flushPromises();
+    expect(trigger.text()).toBe('2 字');
+    const rows = document.body.querySelectorAll('.word-count-section dd');
+    expect([...rows].map(row => row.textContent)).toEqual(['6 字', '6 字', '300 字']);
+  } finally {
+    editor.$dispose();
+    vi.useRealTimers();
+  }
 });
 
 it('阅读模式翻到下一章及选中文字时，状态栏同步更新当前章节字数与选区字数', async () => {

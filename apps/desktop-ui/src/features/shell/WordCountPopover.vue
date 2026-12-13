@@ -38,6 +38,11 @@ const currentModeOption = computed(
   () => WORD_COUNT_MODE_OPTIONS.find(option => option.value === editor.wordCountMode) ?? WORD_COUNT_MODE_OPTIONS[0]!
 );
 
+function setOpen(value: boolean) {
+  if (value) editor.flushWordStats();
+  open.value = value;
+}
+
 function selectMode(mode: WordCountMode) {
   if (mode === editor.wordCountMode) return;
   void editor.setWordCountMode(mode);
@@ -45,7 +50,7 @@ function selectMode(mode: WordCountMode) {
 </script>
 
 <template>
-  <PopoverRoot v-model:open="open">
+  <PopoverRoot :open="open" @update:open="setOpen">
     <PopoverTrigger as-child>
       <AppButton
         type="button"

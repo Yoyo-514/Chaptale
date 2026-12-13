@@ -2,13 +2,12 @@ import type { EditorState } from '@codemirror/state';
 import { computed, onScopeDispose, watch, type Ref } from 'vue';
 
 import type { Document, Entry, ResourceAttributes, SaveDocumentInput } from '@chaptale/creation/contracts';
-import { countDocumentStats } from '@chaptale/creation/text';
 
 import { CreationRequestError, requestCreation, useCreationStore } from '@/features/creation';
 import { useNotificationStore } from '@/features/notifications';
 import { toErrorMessage } from '@/utils/desktop-api';
 
-import { DocumentBuffer } from './codemirror/document-buffer';
+import type { DocumentBuffer } from './codemirror/document-buffer';
 import type { OpenDocuments } from './documents';
 import { writingTiming } from './timing';
 import type { EditorTab } from './types';
@@ -87,21 +86,9 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
   );
   /** 标签回到给定的正式稿：丢弃本地输入与未完成的保存尝试，编辑器按新代次重建。 */
   function resetToDocument(id: string, document: Document) {
-    const tab = find(id)!;
     attempts.delete(id);
     pendingAutoSaves.delete(id);
-    buffers.set(id, new DocumentBuffer(document.content));
-    patch(id, {
-      document,
-      title: document.title,
-      format: document.format,
-      attributes: document.attributes,
-      dirty: false,
-      conflict: null,
-      saveError: '',
-      stats: countDocumentStats(document.content, document.format),
-      generation: tab.generation + 1
-    });
+    documents.replaceDocument(id, document);
   }
   function queue<T>(id: string, operation: () => Promise<T>): Promise<T> {
     const previous = queues.get(id) ?? Promise.resolve();
@@ -121,9 +108,13 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
     const tab = find(id);
     if (!tab?.document) return;
     buffers.set(id, buffer);
-    patch(id, { dirty: isDirty(tab, buffer), stats: countDocumentStats(buffer.content, tab.format) });
-    bumpBufferVersion(id);
-    schedule(id);
+    documents.scheduleStats(id);
+    markEdited(tab, buffer);
+  }
+  function markEdited(tab: EditorTab, buffer: DocumentBuffer) {
+    patch(tab.id, { dirty: isDirty(tab, buffer) });
+    bumpBufferVersion(tab.id);
+    schedule(tab.id);
   }
   function updateMetadata(
     id: string,
@@ -131,7 +122,9 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
   ) {
     patch(id, fields);
     const buffer = buffers.get(id);
-    if (buffer) updateBuffer(id, buffer);
+    if (!buffer) return;
+    if (fields.format !== undefined) documents.refreshStats(id);
+    markEdited(find(id)!, buffer);
   }
   function schedule(id: string) {
     clearRecoveryTimer(id);
@@ -216,7 +209,8 @@ export function useDocumentSaving(documents: OpenDocuments, autoSave: Readonly<R
       recovery: null,
       document: { ...tab.document!, revisionId: draft.expectedRevisionId }
     });
-    updateBuffer(id, buffer);
+    documents.refreshStats(id);
+    markEdited(find(id)!, buffer);
   }
 
   function acknowledge(buffer: DocumentBuffer, { input, state }: SaveSnapshot, saved: Entry) {
