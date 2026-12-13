@@ -41,6 +41,8 @@ export interface HostRetrievalOptions {
 /** 检索服务设置，以及各作品向量索引的后台建立：每部作品同时只有一个任务，停止或失败时保留已经算好的段落。 */
 export class HostRetrievalService {
   private readonly jobs = new Map<string, Job>();
+  /** 读取设置中的建立请求，以及正在补算或提问的检索。重建即使沿用同一模型，也会作废旧请求。 */
+  private readonly requests = new Map<AbortController, string>();
   private readonly errors = new Map<string, string>();
 
   private readonly options: HostRetrievalOptions;
@@ -61,7 +63,7 @@ export class HostRetrievalService {
   /** 正在建立的索引用的是旧设置，保存后一并停止。 */
   async saveSettings(input: EmbeddingSettingsSave): Promise<EmbeddingSettingsView> {
     const saved = await this.options.configuration.save(input);
-    await this.close();
+    await this.close('检索设置已更改');
     return saved;
   }
 
@@ -75,12 +77,22 @@ export class HostRetrievalService {
   }
 
   async build(workId: string, rebuild: boolean): Promise<VectorIndexStatus> {
-    const connection = await this.options.configuration.connection();
+    const controller = new AbortController();
+    this.requests.set(controller, workId);
+    let connection: EmbeddingConnection | null;
+    try {
+      connection = await this.options.configuration.connection();
+      controller.signal.throwIfAborted();
+    } finally {
+      this.requests.delete(controller);
+    }
     if (!connection) throw new Error('还没有设置检索服务');
     if (this.jobs.has(workId)) throw new Error('这部作品的向量索引正在建立');
     const target = { model: connection.model, dimensions: connection.dimensions };
-    if (rebuild) this.index.reset(workId);
-    else if (this.index.status(workId, target).state === 'stale')
+    if (rebuild) {
+      this.invalidate(workId, '这部作品的向量索引正在重建');
+      this.index.reset(workId);
+    } else if (this.index.status(workId, target).state === 'stale')
       throw new Error('索引用的是另一个模型或维度，需要重建');
     this.index.start(workId, target);
     this.errors.delete(workId);
@@ -88,7 +100,7 @@ export class HostRetrievalService {
     const pending = this.index.pending(workId);
     if (pending.length === 0) return this.read(workId, connection);
     const job: Job = {
-      controller: new AbortController(),
+      controller,
       finished: Promise.resolve(),
       base: this.read(workId, connection),
       done: 0,
@@ -100,15 +112,27 @@ export class HostRetrievalService {
     return this.progress(workId, job);
   }
 
-  /** 停止这部作品的建立并等它结束；删除、覆盖或恢复作品前也要先停。 */
+  private invalidate(workId?: string, notice?: string) {
+    for (const [controller, id] of this.requests) {
+      if (workId === undefined || workId === id)
+        controller.abort(notice ? new EmbeddingRequestError(notice, false) : undefined);
+    }
+  }
+
+  /** 删除、覆盖或恢复作品前同时停止检索和建立。 */
   async stop(workId: string): Promise<void> {
+    this.invalidate(workId);
+    await this.stopBuild(workId);
+  }
+
+  private async stopBuild(workId: string) {
     const job = this.jobs.get(workId);
     job?.controller.abort();
     await job?.finished;
   }
 
   async cancel(workId: string): Promise<VectorIndexStatus> {
-    await this.stop(workId);
+    await this.stopBuild(workId);
     return this.status(workId);
   }
 
@@ -128,30 +152,38 @@ export class HostRetrievalService {
 
     const noticed = (result: CreationResult<WorkSearchPage>, notice: string): CreationResult<RetrievalSearchPage> =>
       result.ok ? { ok: true, value: { ...result.value, notice } } : result;
-    const connection = await this.options.configuration.connection();
-    if (!connection) return noticed(keyword(), '没有做语义检索：还没有设置检索服务。');
-    if (!this.index.usable(input.workId, { model: connection.model, dimensions: connection.dimensions }))
-      return noticed(keyword(), '没有做语义检索：这部作品还没有用当前的检索模型建立索引。');
-    const missing = creation.missingSearchVectors(context, input);
-    if (!missing.ok) return missing;
-
-    const fill = missing.value;
-    let question: Float32Array;
+    const controller = new AbortController();
+    this.requests.set(controller, input.workId);
+    const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     try {
+      const connection = await this.options.configuration.connection();
+      active.throwIfAborted();
+      if (!connection) return noticed(keyword(), '没有做语义检索：还没有设置检索服务。');
+      if (!this.index.usable(input.workId, { model: connection.model, dimensions: connection.dimensions }))
+        return noticed(keyword(), '没有做语义检索：这部作品还没有用当前的检索模型建立索引。');
+      const missing = creation.missingSearchVectors(context, input);
+      if (!missing.ok) return missing;
+      const fill = missing.value;
       for (let offset = 0; offset < fill.length; offset += batchSize)
-        await this.save(input.workId, connection, fill.slice(offset, offset + batchSize), signal);
-      [question] = (await embed(connection, [input.question], signal)) as [Float32Array];
+        await this.save(input.workId, connection, fill.slice(offset, offset + batchSize), active);
+      const [question] = await embed(connection, [input.question], active);
+      active.throwIfAborted();
+      const result = creation.searchWork(context, input, question!);
+      return result.ok && fill.length > 0 ? { ok: true, value: { ...result.value, embedded: fill.length } } : result;
     } catch (error) {
-      if (!(error instanceof EmbeddingRequestError)) throw error;
-      // 服务给的说明常自带句号。
-      return noticed(keyword(), `没有做语义检索：${error.message.replace(/[.。]+$/, '')}。`);
+      signal?.throwIfAborted();
+      // 取消可能发生在响应体读取中，以本次检索失效的原因为准。
+      const failure = active.aborted ? active.reason : error;
+      if (!(failure instanceof EmbeddingRequestError)) throw failure;
+      return noticed(keyword(), `没有做语义检索：${failure.message.replace(/[.。]+$/, '')}。`);
+    } finally {
+      this.requests.delete(controller);
     }
-    const result = creation.searchWork(context, input, question);
-    return result.ok && fill.length > 0 ? { ok: true, value: { ...result.value, embedded: fill.length } } : result;
   }
 
-  async close(): Promise<void> {
-    await Promise.all([...this.jobs.keys()].map(workId => this.stop(workId)));
+  async close(notice?: string): Promise<void> {
+    this.invalidate(undefined, notice);
+    await Promise.all([...this.jobs.keys()].map(workId => this.stopBuild(workId)));
   }
 
   private read(workId: string, connection: EmbeddingConnection | null): VectorIndexStatus {
@@ -207,13 +239,14 @@ export class HostRetrievalService {
     workId: string,
     connection: EmbeddingConnection,
     batch: readonly VectorText[],
-    signal: AbortSignal | undefined,
+    signal: AbortSignal,
     retry = false
   ): Promise<void> {
     const texts = batch.map(item => item.text);
     for (let attempt = 0; ; attempt++) {
       try {
         const vectors = await embed(connection, texts, signal);
+        signal.throwIfAborted();
         this.index.save(
           workId,
           batch.map(({ hash }, position) => ({ hash, vector: vectors[position]! }))

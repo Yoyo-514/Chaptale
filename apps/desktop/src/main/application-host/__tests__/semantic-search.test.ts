@@ -254,6 +254,56 @@ it('检索时只为没算过的文字补向量：本会话待接受的修改和�
   expect(await status()).toMatchObject({ total: 2, indexed: 2, pendingCharacters: 0 });
 });
 
+it.each([width, width / 2])('换模型后不让旧补算覆盖重建结果，新维度 %i', async dimensions => {
+  await indexed();
+  const chapter = author('渡口', '艄公收了船。');
+  const question = '渡口\n艄公收了船。';
+  const next = await startEmbeddingServer();
+  const release = server.hold();
+  try {
+    // 旧服务返回和正确答案相反的向量；同维度时，仅靠长度检查会让这批结果写进新索引。
+    server.replyWith({
+      status: 200,
+      body: { data: [{ index: 0, embedding: vectorOf(question, width).map(n => -n) }] }
+    });
+    const pending = search({ query: '艄公', question });
+    await vi.waitFor(() => expect(server.requests.at(-1)?.input).toEqual([question]));
+    await host.execute({
+      method: 'saveEmbeddingSettings',
+      input: { baseUrl: next.baseUrl, model: 'new-model', dimensions }
+    });
+    events.length = 0;
+    await host.execute({ method: 'buildVectorIndex', input: { workId, rebuild: true } });
+    await vi.waitFor(() => expect(events.at(-1)?.running).toBeNull());
+    release();
+    const page = await pending;
+    expect(page).toMatchObject({ hits: [{ matchedBy: 'keyword' }], notice: expect.stringContaining('检索设置') });
+    expect(next.requests).toHaveLength(1);
+    expect(server.requests).toHaveLength(2);
+    expect(await status()).toMatchObject({ state: 'ready', indexed: 2, total: 2 });
+    const after = await search({ question });
+    expect(hitId(after.hits[0]!)).toBe(chapter.id);
+    expect(after.hits[0]!.similarity).toBeCloseTo(1);
+  } finally {
+    release();
+    await next.close();
+  }
+});
+
+it('同模型重建时丢弃旧问题向量，没有关键词就只说明原因', async () => {
+  await indexed();
+  const question = '下雪天谁回了营地';
+  const release = server.hold();
+  const pending = search({ question });
+  await vi.waitFor(() => expect(server.requests.at(-1)?.input).toEqual([question]));
+  events.length = 0;
+  await host.execute({ method: 'buildVectorIndex', input: { workId, rebuild: true } });
+  release();
+  expect(await pending).toMatchObject({ hits: [], notice: expect.stringContaining('重建') });
+  await vi.waitFor(() => expect(events.at(-1)?.running).toBeNull());
+  expect((await search({ question })).hits[0]?.matchedBy).toBe('semantic');
+});
+
 it('检索服务出错时不重试，只按关键词检索并说明原因；恢复后照常按意思检索', async () => {
   await indexed();
   const built = server.requests.length;
