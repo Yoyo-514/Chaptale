@@ -2,14 +2,26 @@
 import { computed, onUnmounted, ref } from 'vue';
 
 import type { ImportWorkPackageInput, Work, WorkPackageInfo } from '@chaptale/creation/contracts';
+import {
+  hasFileChoices,
+  reviewWorkFiles,
+  initialFileSelection,
+  selectedWorkFiles,
+  type WorkFileSelection,
+  type WorkFileInventory
+} from '@chaptale/creation/contracts';
 
 import { getHost, getWorkPackageBridge, usePrefsStore } from '@/platform';
 import { BottomSheet } from '@/shared';
+
+import PackageFiles from './PackageFiles.vue';
 
 interface PendingImport {
   path: string;
   info: WorkPackageInfo;
   changed: boolean;
+  selection: WorkFileSelection;
+  overwrite: boolean;
 }
 
 const props = defineProps<{
@@ -28,6 +40,14 @@ const prefs = usePrefsStore();
 const busyAction = ref('');
 const pendingImport = ref<PendingImport | null>(null);
 const conflictSheetOpen = ref(false);
+const pendingExport = ref<{ inventory: WorkFileInventory; selection: WorkFileSelection; title: string } | null>(null);
+let resolveExport: (choice: string[] | undefined) => void;
+function chooseExport(ok: boolean) {
+  const target = pendingExport.value;
+  if (!target) return;
+  pendingExport.value = null;
+  resolveExport(ok ? [...target.selection.include] : undefined);
+}
 let unmounted = false;
 
 const busy = computed(() => busyAction.value !== '');
@@ -80,11 +100,18 @@ async function executeImport(target: PendingImport, mode: ImportWorkPackageInput
       commandId: crypto.randomUUID(),
       path,
       mode,
-      source: { workId, version }
+      source: { workId, version },
+      selection: selectedWorkFiles(target.selection, mode === 'overwrite')
     });
     if ('reconfirm' in result) {
       if (unmounted) return;
-      pendingImport.value = { path, info: result.reconfirm, changed: true };
+      pendingImport.value = {
+        path,
+        info: result.reconfirm,
+        changed: true,
+        overwrite: false,
+        selection: initialFileSelection(result.reconfirm)
+      };
       conflictSheetOpen.value = true;
       return;
     }
@@ -133,10 +160,16 @@ async function pickAndImport(): Promise<void> {
       return;
     }
 
-    const target = { path: picked.path, info: inspected.value, changed: false };
+    const target = {
+      path: picked.path,
+      info: inspected.value,
+      changed: false,
+      overwrite: false,
+      selection: initialFileSelection(inspected.value)
+    };
     // 从这里起，确认弹层或执行中的导入负责释放临时包。
     pickedPath = null;
-    if (target.info.existingTitle !== null) {
+    if (target.info.existingTitle !== null || reviewWorkFiles(target.info)) {
       pendingImport.value = target;
       conflictSheetOpen.value = true;
       return;
@@ -179,12 +212,25 @@ async function exportWork(work: Work, mode: 'save' | 'share'): Promise<void> {
   let keepTempForShare = false;
 
   try {
+    const checked = await getHost().creation.request('inspectWorkFiles', { workId: work.id });
+    if (unmounted) return;
+    if (!checked.ok) throw new Error(checked.error.message);
+    let include: string[] = [];
+    if (hasFileChoices(checked.value)) {
+      const choice = Promise.withResolvers<string[] | undefined>();
+      resolveExport = choice.resolve;
+      pendingExport.value = { title: work.title, inventory: checked.value, selection: initialFileSelection() };
+      const selected = await choice.promise;
+      if (!selected || unmounted) return;
+      include = selected;
+    }
     const bridge = getWorkPackageBridge();
     const prepared = await bridge.prepareWorkPackageExport({ fileName: `${work.title}.chaptale` });
     tempPath = prepared.path;
 
     const exported = await getHost().creation.request('exportWorkPackage', {
       workId: work.id,
+      include,
       path: prepared.path
     });
     if (!exported.ok) {
@@ -231,6 +277,7 @@ async function exportWork(work: Work, mode: 'save' | 'share'): Promise<void> {
 
 onUnmounted(() => {
   unmounted = true;
+  chooseExport(false);
   if (pendingImport.value) {
     const pending = pendingImport.value;
     pendingImport.value = null;
@@ -292,8 +339,25 @@ onUnmounted(() => {
     </div>
 
     <BottomSheet
+      :open="Boolean(pendingExport)"
+      :title="'导出《' + pendingExport?.title + '》'"
+      @update:open="!$event && chooseExport(false)"
+    >
+      <div v-if="pendingExport" class="conflict-body">
+        <PackageFiles v-model="pendingExport.selection" :inventory="pendingExport.inventory" exporting />
+        <button class="m-primary-btn" type="button" @click="chooseExport(true)">导出作品包</button>
+        <button class="m-secondary-btn" type="button" @click="chooseExport(false)">取消</button>
+      </div>
+    </BottomSheet>
+    <BottomSheet
       :open="conflictSheetOpen"
-      :title="pendingImport?.changed ? '作品包或本机作品已变化，请重新确认' : '发现相同的作品 ID'"
+      :title="
+        pendingImport?.changed
+          ? '作品包或本机作品已变化，请重新确认'
+          : pendingImport?.info.existingTitle === null
+            ? '导入作品包'
+            : '发现相同的作品 ID'
+      "
       @update:open="handleConflictSheetToggle"
     >
       <div v-if="pendingImport" class="conflict-body">
@@ -314,8 +378,43 @@ onUnmounted(() => {
           当前正在编辑这部作品且有未保存改动，覆盖导入将丢弃未保存的本地编辑。
         </div>
 
+        <template v-if="reviewWorkFiles(pendingImport.info)">
+          <div v-if="pendingImport.info.existingTitle !== null" class="conflict-actions">
+            <button
+              type="button"
+              class="m-secondary-btn"
+              :aria-pressed="!pendingImport.overwrite"
+              @click="pendingImport.overwrite = false"
+            >
+              保留副本
+            </button>
+            <button
+              type="button"
+              class="m-secondary-btn"
+              :aria-pressed="pendingImport.overwrite"
+              @click="pendingImport.overwrite = true"
+            >
+              覆盖原作品
+            </button>
+          </div>
+          <PackageFiles
+            v-model="pendingImport.selection"
+            :inventory="pendingImport.info.inventory"
+            :local="pendingImport.overwrite ? pendingImport.info.localUnlinked : undefined"
+            :reusable="pendingImport.overwrite ? pendingImport.info.reusable : undefined"
+          />
+        </template>
         <div class="conflict-actions">
-          <template v-if="pendingImport.info.existingTitle !== null">
+          <template v-if="pendingImport.info.existingTitle !== null && reviewWorkFiles(pendingImport.info)">
+            <button
+              type="button"
+              :class="pendingImport.overwrite ? 'm-danger-btn' : 'm-primary-btn'"
+              @click="confirmConflictImport(pendingImport.overwrite ? 'overwrite' : 'copy')"
+            >
+              {{ pendingImport.overwrite ? '确认覆盖' : '另存为副本' }}
+            </button>
+          </template>
+          <template v-else-if="pendingImport.info.existingTitle !== null">
             <button type="button" class="m-primary-btn" @click="confirmConflictImport('copy')">另存为副本</button>
             <button type="button" class="m-danger-btn" @click="confirmConflictImport('overwrite')">覆盖原作品</button>
           </template>
@@ -489,6 +588,10 @@ onUnmounted(() => {
   border-radius: 10px;
 }
 
+.conflict-actions [aria-pressed='true'] {
+  color: var(--primary-solid);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
 .conflict-actions {
   display: flex;
   flex-direction: column;

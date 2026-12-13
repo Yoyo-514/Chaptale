@@ -45,13 +45,15 @@ const fileInputs = {
     skippedPaths: Type.Array(Type.String())
   }),
   inspectWorkPackage: object({ path: id }),
-  exportWorkPackage: object({ workId: id, path: id }),
+  inspectWorkFiles: object({ workId: id }),
+  exportWorkPackage: object({ workId: id, path: id, include: Type.Optional(Type.Array(id)) }),
   listWorkBackupSources: object({}),
   importWorkPackage: object({
     commandId: id,
     path: id,
     source: object({ workId: id, version: id }),
-    mode: Type.Union([Type.Literal('add'), Type.Literal('copy'), Type.Literal('overwrite')])
+    mode: Type.Union([Type.Literal('add'), Type.Literal('copy'), Type.Literal('overwrite')]),
+    selection: Type.Optional(object({ include: Type.Array(id), local: Type.Array(id), reuse: Type.Array(id) }))
   }),
   listWorkSnapshots: object({}),
   restoreWorkSnapshot: object({ commandId: id, workId: id }),

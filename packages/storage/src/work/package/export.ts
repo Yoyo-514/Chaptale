@@ -1,21 +1,13 @@
 import Database from 'better-sqlite3';
+import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 import type { Work, WorkPackageExport } from '@chaptale/creation/contracts';
 
-import { workDatabaseFile, workDir, workFilesDir } from '../database.ts';
+import { workDatabaseFile } from '../database.ts';
 import { contentSchema, writePackage } from './format.ts';
-
-/** 作品包在作品库之外收集的目录：会话历史（本机会话与恢复的只读历史）、作品技能与资料文件。 */
-function packageDirectories(rootDir: string, workId: string) {
-  const dir = workDir(rootDir, workId);
-  return {
-    histories: [path.join(dir, 'history'), path.join(rootDir, 'sessions', workId)],
-    skills: path.join(dir, 'skills'),
-    files: workFilesDir(rootDir, workId)
-  };
-}
+import { packageDirectories, scanFiles, resource } from './inventory.ts';
 
 function treeModifiedAt(file: string): number {
   const stat = lstatSync(file, { throwIfNoEntry: false });
@@ -54,49 +46,45 @@ function archiveSkills(database: Database.Database, root: string): void {
   visit('');
 }
 
-/** 会话历史及其附件逐个归档，返回归档的会话数。恢复时跳过仍在本机的会话，两个目录里没有同名历史。 */
-function archiveSessions(database: Database.Database, dirs: readonly string[]): number {
-  const insertSession = database.prepare('INSERT INTO package_sessions VALUES (?, ?)');
-  const insertAttachment = database.prepare(
-    'INSERT OR IGNORE INTO package_session_attachments (sessionId, attachmentId, fileName, data) VALUES (?, ?, ?, ?)'
-  );
-  let count = 0;
-  for (const dir of dirs) {
-    if (!existsSync(dir)) continue;
-    for (const item of readdirSync(dir, { withFileTypes: true }))
-      if (item.isFile() && item.name.endsWith('.jsonl')) {
-        insertSession.run(item.name, readFileSync(path.join(dir, item.name)));
-        count++;
-      }
-    const attachmentsRoot = path.join(dir, 'attachments');
-    if (!existsSync(attachmentsRoot)) continue;
-    for (const sessionDir of readdirSync(attachmentsRoot, { withFileTypes: true })) {
-      if (!sessionDir.isDirectory()) continue;
-      const sessionPath = path.join(attachmentsRoot, sessionDir.name);
-      for (const attachmentDir of readdirSync(sessionPath, { withFileTypes: true })) {
-        if (!attachmentDir.isDirectory()) continue;
-        const attachmentPath = path.join(sessionPath, attachmentDir.name);
-        for (const file of readdirSync(attachmentPath, { withFileTypes: true })) {
-          if (!file.isFile()) continue;
-          insertAttachment.run(
-            sessionDir.name,
-            attachmentDir.name,
-            file.name,
-            readFileSync(path.join(attachmentPath, file.name))
-          );
-        }
-      }
-    }
-  }
-  return count;
+export function inspectWorkFiles(rootDir: string, workId: string, database: Database.Database) {
+  return scanFiles(rootDir, workId, database).inventory;
 }
 
-function archiveFiles(database: Database.Database, root: string): void {
-  if (!existsSync(root)) return;
-  const insert = database.prepare('INSERT INTO package_files VALUES (?, ?, ?)');
-  for (const entryId of readdirSync(root))
-    for (const fileName of readdirSync(path.join(root, entryId)))
-      insert.run(entryId, fileName, readFileSync(path.join(root, entryId, fileName)));
+function archiveFiles(
+  database: Database.Database,
+  rootDir: string,
+  workId: string,
+  include: readonly string[]
+): WorkPackageExport {
+  const insertSession = database.prepare('INSERT INTO package_sessions VALUES (?, ?)');
+  const insertAttachment = database.prepare('INSERT INTO package_session_attachments VALUES (?, ?, ?, ?)');
+  const insertFile = database.prepare('INSERT INTO package_files VALUES (?, ?, ?)');
+  let sessions = 0;
+  const { actual, inventory } = scanFiles(rootDir, workId, database, ({ name, data }) => {
+    insertSession.run(name, data);
+    sessions++;
+  });
+  const selected = new Set(include);
+  const extras = new Set(inventory.unlinked.map(item => item.key));
+  for (const key of selected) if (!extras.has(key)) throw new Error('选中的未关联文件已变化，请重新选择');
+  const packed = [];
+  for (const { file, path: location, parts } of actual.values()) {
+    const unlinked = extras.has(file.key);
+    if (unlinked && !selected.has(file.key)) continue;
+    const data = readFileSync(location);
+    if (file.kind === 'attachment' && parts.length === 3) {
+      insertAttachment.run(...parts, data);
+    } else if (file.kind === 'resource' && parts.length === 2) {
+      insertFile.run(...parts, data);
+    } else {
+      // 位于资料根目录或额外子目录的文件没有条目 ID，包内给它独立的位置。
+      const id = randomUUID();
+      insertFile.run(id, file.name, data);
+      file.key = resource(id, file.name).key;
+    }
+    if (unlinked) packed.push({ ...file, size: data.length });
+  }
+  return { sessions, inventory: { ...inventory, unlinked: packed } };
 }
 
 /**
@@ -107,30 +95,29 @@ export async function exportWorkPackage(
   rootDir: string,
   database: Database.Database,
   work: Work,
-  file: string
+  file: string,
+  include: readonly string[] = []
 ): Promise<WorkPackageExport> {
   const staging = mkdtempSync(path.join(path.dirname(file), '.chaptale-export-'));
   const content = path.join(staging, 'content.sqlite');
   const partial = path.join(staging, 'package.chaptale');
   try {
     database.prepare('VACUUM INTO ?').run(content);
-    const { histories, skills, files } = packageDirectories(rootDir, work.id);
+    const { skills } = packageDirectories(rootDir, work.id);
     const target = new Database(content);
-    let sessions: number;
+    let result: WorkPackageExport;
     try {
       target.exec(contentSchema);
-      sessions = target.transaction(() => {
+      result = target.transaction(() => {
         archiveSkills(target, skills);
-        archiveFiles(target, files);
-        return archiveSessions(target, histories);
+        return archiveFiles(target, rootDir, work.id, include);
       })();
     } finally {
       target.close();
     }
-    await writePackage(partial, content, work);
-    // 改名直接替换已有文件，换不上时原来的作品包仍在。
+    await writePackage(partial, content, work, result.inventory);
     renameSync(partial, file);
-    return { sessions };
+    return result;
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }

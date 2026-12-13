@@ -23,6 +23,8 @@ export interface Entry {
   format: 'txt' | 'markdown' | null;
   /** 文件条目在作品目录中的文件名，添加时取原文件名，改名不变；其他条目为 null。 */
   fileName: string | null;
+  /** 仅在读取资料树时根据磁盘现状标注。 */
+  missing?: boolean;
   wordCount: number;
   /** 非空白全字符数（网文平台口径）；目录与文件条目为 0。 */
   charCount: number;

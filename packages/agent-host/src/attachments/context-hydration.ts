@@ -9,6 +9,8 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { readFile } from 'node:fs/promises';
 
+import { attachmentsBlockPrefix, attachmentsBlockSuffix, locateAttachmentsBlock } from '@chaptale/creation/contracts';
+
 import {
   type ChatAttachment,
   formatAttachmentSize,
@@ -17,8 +19,7 @@ import {
 } from '../protocol/index.ts';
 import { locateSessionAttachment } from './store.ts';
 
-export const attachmentsBlockPrefix = '<attachments>\n';
-export const attachmentsBlockSuffix = '\n</attachments>\n\n';
+export { attachmentsBlockPrefix, attachmentsBlockSuffix } from '@chaptale/creation/contracts';
 
 export interface HydratedAttachmentNote {
   detail: string;
@@ -43,34 +44,6 @@ export function formatAttachmentsBlock(
       : `- ${item.name}（${kind}，${size}，attachmentId: ${item.id}）`;
   });
   return `${attachmentsBlockPrefix}<!--${serializePromptCommentJson(attachments)}-->\n作者附带的会话附件：\n${lines.join('\n')}${attachmentsBlockSuffix}`;
-}
-
-const leadingContextBlocks = [
-  ['<editor_context>\n', '\n</editor_context>\n\n'],
-  ['<referenced_entries>\n', '\n</referenced_entries>\n\n']
-] as const;
-
-function locateAttachmentsBlock(raw: string): { start: number; end: number; attachments: ChatAttachment[] } | null {
-  let cursor = 0;
-  for (const [prefix, suffix] of leadingContextBlocks) {
-    if (!raw.startsWith(prefix, cursor)) continue;
-    const end = raw.indexOf(suffix, cursor + prefix.length);
-    if (end === -1) return null;
-    cursor = end + suffix.length;
-  }
-  if (!raw.startsWith(attachmentsBlockPrefix, cursor)) return null;
-  const end = raw.indexOf(attachmentsBlockSuffix, cursor + attachmentsBlockPrefix.length);
-  if (end === -1) return null;
-  const block = raw.slice(cursor + attachmentsBlockPrefix.length, end);
-  const commentEnd = block.indexOf('-->\n');
-  if (!block.startsWith('<!--') || commentEnd === -1) return null;
-  try {
-    const parsed = JSON.parse(block.slice(4, commentEnd)) as ChatAttachment[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return null;
-    return { start: cursor, end: end + attachmentsBlockSuffix.length, attachments: parsed };
-  } catch {
-    return null;
-  }
 }
 
 interface CachedImage {
@@ -205,7 +178,7 @@ export function sessionAttachmentContextExtension(sessionFile: string, sessionId
                   .map(block => block.text)
                   .join('');
 
-          const found = locateAttachmentsBlock(text);
+          const found = locateAttachmentsBlock<ChatAttachment>(text);
           if (!found) return message;
 
           changed = true;

@@ -140,10 +140,15 @@ export class CreationApplication {
           return { ok: true, value: await exportFiles(this.service, file.input) };
         case 'addFiles':
           return { ok: true, value: await addFiles(this.service, file.input) };
+        case 'inspectWorkFiles':
+          return { ok: true, value: this.workPackages.inspectFiles(file.input.workId) };
         case 'inspectWorkPackage':
-          return { ok: true, value: this.workPackages.inspect(file.input.path) };
+          return { ok: true, value: await this.workPackages.inspect(file.input.path) };
         case 'exportWorkPackage':
-          return { ok: true, value: await this.workPackages.export(file.input.workId, file.input.path) };
+          return {
+            ok: true,
+            value: await this.workPackages.export(file.input.workId, file.input.path, file.input.include)
+          };
         case 'listWorkBackupSources':
           return { ok: true, value: this.workPackages.listBackupSources() };
         case 'importWorkPackage':

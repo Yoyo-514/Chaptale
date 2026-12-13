@@ -418,6 +418,7 @@ const treeDrop = useTreeDrop({
                   aria-hidden="true" /></span
               ><span v-if="mark === 'new'" class="entry-meta">待接受</span
               ><span v-else-if="mark === 'deleting'" class="entry-meta entry-deleting">待接受删除</span
+              ><span v-else-if="entry.missing" class="entry-meta entry-deleting">文件缺失</span
               ><span v-else-if="entry.kind === 'document'" class="entry-meta" :title="date.format(entry.updatedAt)"
                 >{{ documentCountText(entry) }}
                 <time :datetime="new Date(entry.updatedAt).toISOString()">{{

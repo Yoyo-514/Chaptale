@@ -17,7 +17,9 @@ beforeEach(() => {
     creation: {
       selectPackageSavePath: async () => path,
       request: async (method: string) => {
-        if (method === 'exportWorkPackage') return { ok: true, value: { sessions } };
+        if (method === 'inspectWorkFiles') return { ok: true, value: { missing: [], unlinked: [], damaged: [] } };
+        if (method === 'exportWorkPackage')
+          return { ok: true, value: { sessions, inventory: { missing: [], unlinked: [], damaged: [] } } };
         throw new Error(`意外作品请求：${method}`);
       }
     }

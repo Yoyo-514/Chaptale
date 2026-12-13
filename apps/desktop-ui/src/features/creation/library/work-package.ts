@@ -1,6 +1,15 @@
 import { defineStore } from 'pinia';
 import { onScopeDispose, ref, watch } from 'vue';
 
+import {
+  hasFileChoices,
+  reviewWorkFiles,
+  initialFileSelection,
+  selectedWorkFiles,
+  incompletePackage,
+  type WorkFileInventory,
+  type WorkFileSelection
+} from '@chaptale/creation/contracts';
 import type {
   CleanupFailure,
   ImportWorkPackageInput,
@@ -26,7 +35,23 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
   const error = ref('');
   const snapshots = ref<WorkSnapshot[]>([]);
   // 首次遇到同 ID 或来源发生变化时，由作者决定；目标与开关分开保存。
-  const conflict = ref<(ImportPreview & { changed: boolean }) | null>(null);
+  const conflict = ref<(ImportPreview & { changed: boolean; overwrite: boolean; selection: WorkFileSelection }) | null>(
+    null
+  );
+  const exporting = ref<{ title: string; inventory: WorkFileInventory; selection: WorkFileSelection } | null>(null);
+  const exportOpen = ref(false);
+  let finishSelection: (keys: string[] | undefined) => void;
+  function finishExport(confirm: boolean) {
+    const target = exporting.value;
+    if (!target) return;
+    exporting.value = null;
+    exportOpen.value = false;
+    finishSelection(confirm ? [...target.selection.include] : undefined);
+  }
+  watch(exportOpen, open => {
+    if (!open) finishExport(false);
+  });
+  onScopeDispose(() => finishExport(false));
   const conflictOpen = ref(false);
 
   function discardPackage(source: PackageSource) {
@@ -58,10 +83,34 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
   async function exportWork(work: Work): Promise<void> {
     const path = await getDesktopApi().creation.selectPackageSavePath(work.title);
     if (!path) return;
-    const { sessions } = await requestCreation('exportWorkPackage', { workId: work.id, path });
+    const inventory = await requestCreation('inspectWorkFiles', { workId: work.id });
+    let include: string[] = [];
+    if (hasFileChoices(inventory)) {
+      const choice = Promise.withResolvers<string[] | undefined>();
+      finishSelection = choice.resolve;
+      exporting.value = { title: work.title, inventory, selection: initialFileSelection() };
+      exportOpen.value = true;
+      const selected = await choice.promise;
+      if (!selected) return;
+      include = selected;
+    }
+    const { sessions, inventory: packed } = await requestCreation('exportWorkPackage', {
+      workId: work.id,
+      path,
+      include
+    });
     // 会话历史常常占作品包的大头，写明包里带了几个会话。
     const description = sessions ? `含 ${sessions} 个与 Agent 的会话\n${path}` : path;
-    useNotificationStore().success(`已导出《${work.title}》`, description);
+    if (incompletePackage(packed))
+      useNotificationStore().info(
+        `已导出《${work.title}》，作品包不完整`,
+        [
+          ...packed.missing.map(f => '缺少：' + f.name),
+          ...packed.damaged.map(name => '历史损坏：' + name),
+          description
+        ].join('\n')
+      );
+    else useNotificationStore().success(`已导出《${work.title}》`, description);
   }
 
   async function run(action: () => Promise<void>) {
@@ -83,7 +132,19 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
     useNotificationStore().error(`${summary}，但部分旧文件未能移入回收站`, detail);
   }
 
-  async function install(target: ImportPreview, mode: ImportWorkPackageInput['mode']) {
+  function promptImport(source: PackageSource, info: WorkPackageInfo, changed: boolean) {
+    conflict.value = {
+      path: source.path,
+      downloaded: source.downloaded,
+      info,
+      changed,
+      overwrite: false,
+      selection: initialFileSelection(info)
+    };
+    conflictOpen.value = true;
+  }
+
+  async function install(target: ImportPreview, mode: ImportWorkPackageInput['mode'], selection?: WorkFileSelection) {
     const { path, downloaded } = target;
     const { workId, version } = target.info.source;
     const request = () =>
@@ -91,15 +152,15 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
         commandId: crypto.randomUUID(),
         path,
         mode,
-        source: { workId, version }
+        source: { workId, version },
+        ...(selection && { selection })
       });
     let result: WorkImportResult | undefined;
     try {
       result = mode === 'overwrite' ? await creation.replaceWork(workId, request) : await request();
       if (!result) return;
       if ('reconfirm' in result) {
-        conflict.value = { path, downloaded, info: result.reconfirm, changed: true };
-        conflictOpen.value = true;
+        promptImport({ path, downloaded }, result.reconfirm, true);
         return;
       }
       if (mode !== 'overwrite') await creation.refreshLibrary();
@@ -126,9 +187,8 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
         await discardPackage(source);
         throw cause;
       }
-      if (info.existingTitle === null) return install({ ...source, info }, 'add');
-      conflict.value = { ...source, info, changed: false };
-      conflictOpen.value = true;
+      if (info.existingTitle === null && !reviewWorkFiles(info)) return install({ ...source, info }, 'add');
+      promptImport(source, info, false);
     });
   }
 
@@ -136,7 +196,10 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
     const target = conflict.value;
     conflict.value = null;
     conflictOpen.value = false;
-    if (target) void run(() => install(target, mode));
+    if (target) {
+      const selection = selectedWorkFiles(target.selection, mode === 'overwrite');
+      void run(() => install(target, mode, selection));
+    }
   }
 
   function restoreSnapshot(workId: string) {
@@ -157,6 +220,9 @@ export const useWorkPackageStore = defineStore('creation-work-package', () => {
     snapshots,
     conflict,
     conflictOpen,
+    exporting,
+    exportOpen,
+    finishExport,
     exportWork,
     exportFromLibrary,
     chooseImport,

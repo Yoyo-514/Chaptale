@@ -130,8 +130,47 @@ export interface ImportReport {
 /** 备份时的条目数。图片属于资料，目录不计入。 */
 export type WorkPackageSummary = { manuscripts: number; resources: number; images: number };
 
-/** 导出结果：包里与 Agent 的会话数，含恢复的只读历史。 */
-export type WorkPackageExport = { sessions: number };
+export { attachmentsBlockPrefix, attachmentsBlockSuffix, locateAttachmentsBlock } from './attachment-block.ts';
+
+/** key 只在当前清单里用来选择文件；实际路径始终由宿主遍历取得。 */
+export interface WorkPackageFile {
+  key: string;
+  kind: 'resource' | 'attachment';
+  name: string;
+  size?: number;
+  trashed?: boolean;
+}
+export interface WorkFileInventory {
+  missing: WorkPackageFile[];
+  unlinked: WorkPackageFile[];
+  damaged: string[];
+}
+export function incompletePackage(files: WorkFileInventory): boolean {
+  return files.missing.length > 0 || files.damaged.length > 0;
+}
+export type WorkPackageExport = { sessions: number; inventory: WorkFileInventory };
+export function hasFileChoices(inventory: WorkFileInventory) {
+  return incompletePackage(inventory) || inventory.unlinked.length > 0;
+}
+export function reviewWorkFiles(info: WorkPackageInfo) {
+  return hasFileChoices(info.inventory) || Boolean(info.localUnlinked?.length);
+}
+export function initialFileSelection(info?: WorkPackageInfo): WorkFileSelection {
+  return { include: [], local: [], reuse: [...(info?.reusable ?? [])] };
+}
+/** 发送独立快照；切回副本时只携带包内选择。 */
+export function selectedWorkFiles(selection: WorkFileSelection, overwrite: boolean): WorkFileSelection {
+  return {
+    include: [...selection.include],
+    local: overwrite ? [...selection.local] : [],
+    reuse: overwrite ? [...selection.reuse] : []
+  };
+}
+export interface WorkFileSelection {
+  include: string[];
+  local: string[];
+  reuse: string[];
+}
 
 /** 逐部返回可归档内容的最近改动时间（毫秒）或本次读取失败的原因。 */
 export type WorkBackupSource = { workId: string; modifiedAt: number } | { workId: string; error: string };
@@ -143,6 +182,9 @@ export interface WorkPackageSource {
 }
 
 export interface WorkPackageInfo {
+  inventory: WorkFileInventory;
+  localUnlinked?: WorkPackageFile[];
+  reusable?: string[];
   work: Work;
   source: WorkPackageSource;
   /** 本机同 ID 作品的标题，空值表示可以按原 ID 新增。 */
@@ -174,6 +216,7 @@ export interface ImportWorkPackageInput {
   source: WorkPackageSource;
   /** 新增和覆盖不可相互转化；另存副本始终分配新 ID。 */
   mode: 'add' | 'copy' | 'overwrite';
+  selection?: WorkFileSelection;
 }
 export interface ExportFilesInput {
   workId: string;
@@ -368,7 +411,11 @@ export interface CreationCommands extends CreationAuthorCommands {
   importFiles: { input: ImportFilesInput; output: CreationResult<ImportReport> };
   exportFiles: { input: ExportFilesInput; output: CreationResult<ExportReport> };
   inspectWorkPackage: { input: { path: string }; output: CreationResult<WorkPackageInfo> };
-  exportWorkPackage: { input: { workId: string; path: string }; output: CreationResult<WorkPackageExport> };
+  inspectWorkFiles: { input: { workId: string }; output: CreationResult<WorkFileInventory> };
+  exportWorkPackage: {
+    input: { workId: string; path: string; include?: string[] };
+    output: CreationResult<WorkPackageExport>;
+  };
   listWorkBackupSources: { input: Record<string, never>; output: CreationResult<WorkBackupSource[]> };
   /** 覆盖已有作品时拒绝该作品全部待审修改，原内容留作导入前快照；运行中会话的检查由宿主完成。 */
   importWorkPackage: { input: ImportWorkPackageInput; output: CreationResult<WorkReplacement> };

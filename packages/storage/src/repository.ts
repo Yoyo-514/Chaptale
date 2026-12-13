@@ -10,6 +10,7 @@ import type {
   Work,
   WorkBackupSource,
   WorkPackageExport,
+  WorkFileSelection,
   WorkSnapshot
 } from '@chaptale/creation/contracts';
 
@@ -27,9 +28,10 @@ import {
   workDir,
   workSchema
 } from './work/database.ts';
-import { exportWorkPackage, workPackageModifiedAt } from './work/package/export.ts';
+import { exportWorkPackage, workPackageModifiedAt, inspectWorkFiles } from './work/package/export.ts';
 import { readWorkPackage } from './work/package/format.ts';
 import {
+  inspectWorkPackage,
   discardStagedWork,
   installStagedWork,
   listWorkSnapshots,
@@ -38,6 +40,7 @@ import {
   stageWorkPackage,
   workSnapshotDirs
 } from './work/package/import.ts';
+import { scanFiles } from './work/package/inventory.ts';
 import { SqliteWorkRepository } from './work/repository.ts';
 
 export async function openCreationStorage(options: { rootDir: string }): Promise<CreationRepository> {
@@ -109,13 +112,28 @@ class SqliteCreationRepository implements CreationRepository {
     return [...(existsSync(dir) ? [dir] : []), ...workSnapshotDirs(this.rootDir, workId)];
   }
 
-  async exportWorkPackage(workId: string, file: string): Promise<WorkPackageExport> {
+  inspectWorkFiles(workId: string) {
+    return inspectWorkFiles(this.rootDir, workId, this.useWork(workId));
+  }
+
+  async inspectWorkPackage(file: string) {
+    const info = await inspectWorkPackage(file);
+    const local = this.library.registeredWork(info.work.id);
+    if (!local || this.inspectWork(local).issue) return info;
+    const scanned = scanFiles(this.rootDir, local.id, this.useWork(local.id));
+    const reusable = info.inventory.missing
+      .filter(item => item.kind === 'resource' && scanned.registered.has(item.key))
+      .map(item => item.key);
+    return { ...info, localUnlinked: scanned.inventory.unlinked, reusable };
+  }
+
+  async exportWorkPackage(workId: string, file: string, include?: string[]): Promise<WorkPackageExport> {
     const work = this.library.registeredWork(workId);
     if (!work) throw new Error('作品不存在');
     try {
       const database = this.useWork(workId);
       const updated = this.withLatestUpdate(work);
-      return await exportWorkPackage(this.rootDir, database, updated, file);
+      return await exportWorkPackage(this.rootDir, database, updated, file, include);
     } catch (cause) {
       throw new Error(`《${work.title}》：${workDatabaseError(cause).message}`, { cause });
     }
@@ -137,8 +155,10 @@ class SqliteCreationRepository implements CreationRepository {
     return readWorkPackage(file);
   }
 
-  stageWorkPackage(file: string, workId: string) {
-    return stageWorkPackage(this.rootDir, file, workId);
+  stageWorkPackage(file: string, workId: string, selection?: WorkFileSelection) {
+    return stageWorkPackage(this.rootDir, file, workId, selection, () =>
+      scanFiles(this.rootDir, workId, this.useWork(workId))
+    );
   }
 
   discardStagedWork(workId: string): void {

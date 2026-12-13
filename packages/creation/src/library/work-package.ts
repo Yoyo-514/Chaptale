@@ -1,19 +1,53 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 
+import { createEntry, insertFileEntry } from '../content/mutations.ts';
 import type {
   ImportWorkPackageInput,
   Work,
   WorkCommandInput,
   WorkPackageExport,
   WorkPackageInfo,
+  WorkPackageFile,
   WorkPackageSource,
   WorkReplacement,
   WorkSnapshot
 } from '../contracts/index.ts';
-import type { CreationRepository } from '../repository.ts';
+import type { CreationRepository, WorkRepository } from '../repository.ts';
 import type { ReviewService } from '../review/service.ts';
 import type { CreationService } from '../service.ts';
+
+/** 在导入的暂存作品内登记，保持正式资料的目录约束、修订和字数规则。 */
+export function registerImportedFiles(
+  work: WorkRepository,
+  files: ReadonlyArray<{ id: string; file: WorkPackageFile }>
+) {
+  if (!files.length) return;
+  const entries = work.listEntries();
+  function directory(parentId: string | null, title: string) {
+    const existing = entries.find(
+      e => e.section === 'resource' && e.kind === 'directory' && e.title === title && e.parentId === parentId
+    );
+    return (
+      existing?.id ??
+      createEntry(work, {
+        workId: work.workId,
+        commandId: randomUUID(),
+        section: 'resource',
+        kind: 'directory',
+        title,
+        parentId
+      }).id
+    );
+  }
+  const root = directory(null, '未关联文件');
+  for (const kind of ['resource', 'attachment'] as const) {
+    const group = files.filter(item => item.file.kind === kind);
+    if (!group.length) continue;
+    const parentId = directory(root, kind === 'resource' ? '资料文件' : '会话附件');
+    for (const { id, file } of group) insertFileEntry(work, { entryId: id, parentId, fileName: file.name });
+  }
+}
 
 export class WorkPackageChangedError extends Error {
   constructor() {
@@ -39,16 +73,20 @@ export class WorkPackageService {
     this.review = review;
   }
 
-  inspect(path: string): WorkPackageInfo {
+  inspectFiles(workId: string) {
+    return this.repository.inspectWorkFiles(workId);
+  }
+
+  async inspect(path: string): Promise<WorkPackageInfo> {
     absolutePath(path);
-    const info = this.repository.readWorkPackage(path);
+    const info = await this.repository.inspectWorkPackage(path);
     const existing = this.repository.library.registeredWork(info.work.id);
     return { ...info, existingTitle: existing?.title ?? null };
   }
 
-  export(workId: string, path: string): Promise<WorkPackageExport> {
+  export(workId: string, path: string, include?: string[]): Promise<WorkPackageExport> {
     absolutePath(path);
-    return this.repository.exportWorkPackage(workId, path);
+    return this.repository.exportWorkPackage(workId, path, include);
   }
 
   listBackupSources() {
@@ -65,7 +103,19 @@ export class WorkPackageService {
   private async importPackage(input: ImportWorkPackageInput): Promise<WorkReplacement> {
     absolutePath(input.path);
     const { commandId, path, mode, source } = input;
-    const parameters = ['importWorkPackage', path, mode, source.workId, source.version];
+    const selection = input.selection;
+    if (mode !== 'overwrite' && selection && (selection.local.length || selection.reuse.length))
+      throw new Error('只有覆盖时可以沿用本机文件');
+    const parameters = [
+      'importWorkPackage',
+      path,
+      mode,
+      source.workId,
+      source.version,
+      selection?.include,
+      selection?.local,
+      selection?.reuse
+    ];
     const library = this.repository.library;
     // 已提交的命令只返回原回执，下载的临时包此时可能已清理。
     const receipt = library.readReceipt<Work>(commandId, parameters);
@@ -74,7 +124,7 @@ export class WorkPackageService {
     checkSource(source, info.source);
     const packaged = info.work;
     const workId = mode === 'copy' ? randomUUID() : packaged.id;
-    const staged = await this.repository.stageWorkPackage(path, workId);
+    const staged = await this.repository.stageWorkPackage(path, workId, selection);
     let undo: (() => void) | undefined;
     try {
       checkSource(source, staged);

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
+import { reviewWorkFiles } from '@chaptale/creation/contracts';
 import type { LibraryWork, TrashedWork, Work } from '@chaptale/creation/contracts';
 
 import { AppButton } from '@/components/AppButton';
@@ -10,12 +11,16 @@ import { CloudRestoreDialog, useCloudSyncStore } from '@/features/cloud-sync';
 import { toErrorMessage } from '@/utils/desktop-api';
 
 import { useCreationStore } from '../store';
+import PackageFiles from './PackageFiles.vue';
 import { useWorkPackageStore } from './work-package';
 import { useWorkTrashStore } from './work-trash';
 
 const creation = useCreationStore();
 const trash = useWorkTrashStore();
 const packages = useWorkPackageStore();
+const target = computed(() => packages.conflict);
+const reviewFiles = computed(() => target.value && reviewWorkFiles(target.value.info));
+const adding = computed(() => target.value?.info.existingTitle === null);
 const cloud = useCloudSyncStore();
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 function workMenu(work: Work): AppContextMenuItem[] {
@@ -54,8 +59,8 @@ function open(work: LibraryWork) {
   } else void creation.openWork(work.id);
 }
 function initialize() {
-  const target = initializing.value;
-  if (target) void run(() => creation.initializeWork(target.id));
+  const work = initializing.value;
+  if (work) void run(() => creation.initializeWork(work.id));
 }
 function selectWorkAction(id: string, work: Work) {
   if (cloud.selectBackup(id, work)) return;
@@ -73,16 +78,16 @@ function askRemove(work: Work) {
   });
 }
 function remove() {
-  const target = removing.value;
-  if (target) void run(() => creation.trashWork(target.work.id));
+  const work = removing.value;
+  if (work) void run(() => creation.trashWork(work.work.id));
 }
 function askPurge(work: TrashedWork) {
   purging.value = work;
   purgeOpen.value = true;
 }
 function purge() {
-  const target = purging.value;
-  if (target) void run(() => trash.purge(target.id));
+  const work = purging.value;
+  if (work) void run(() => trash.purge(work.id));
 }
 </script>
 
@@ -198,10 +203,21 @@ function purge() {
       @confirm="restoring && packages.restoreSnapshot(restoring.id)"
     />
     <AppAlertDialog
+      v-model:open="packages.exportOpen"
+      :title="'导出《' + packages.exporting?.title + '》'"
+      description="请核对要放入作品包的文件。"
+      confirm-label="导出作品包"
+      @confirm="packages.finishExport(true)"
+    >
+      <div class="package-scroll" v-if="packages.exporting">
+        <PackageFiles v-model="packages.exporting.selection" :inventory="packages.exporting.inventory" exporting />
+      </div>
+    </AppAlertDialog>
+    <AppAlertDialog
       v-model:open="packages.conflictOpen"
-      :title="packages.conflict?.changed ? '作品包或本机作品已变化，请重新确认' : '发现相同的作品 ID'"
-      :confirm-label="packages.conflict?.info.existingTitle === null ? '导入作品' : '另存为副本'"
-      @confirm="packages.resolveConflict(packages.conflict?.info.existingTitle === null ? 'add' : 'copy')"
+      :title="target?.changed ? '作品包或本机作品已变化，请重新确认' : adding ? '导入作品包' : '发现相同的作品 ID'"
+      :confirm-label="adding ? '导入作品' : target?.overwrite ? '确认覆盖' : '另存为副本'"
+      @confirm="packages.resolveConflict(adding ? 'add' : target?.overwrite ? 'overwrite' : 'copy')"
     >
       <template #description>
         <template v-if="packages.conflict?.info.existingTitle === null">
@@ -212,7 +228,31 @@ function purge() {
           相同。另存副本会保留两部作品。覆盖会用包内内容替换本机作品，并拒绝本机的待接受修改。之后可以在作品库右键恢复导入前的版本。
         </template>
       </template>
-      <div v-if="packages.conflict && packages.conflict.info.existingTitle !== null" class="import-overwrite">
+      <div v-if="target && reviewFiles" class="package-scroll">
+        <div v-if="!adding" class="import-overwrite">
+          <AppButton
+            size="sm"
+            :variant="target.overwrite ? 'ghost' : 'secondary'"
+            :aria-pressed="!target.overwrite"
+            @click="target.overwrite = false"
+            >保留副本</AppButton
+          >
+          <AppButton
+            size="sm"
+            :variant="target.overwrite ? 'secondary' : 'ghost'"
+            :aria-pressed="target.overwrite"
+            @click="target.overwrite = true"
+            >覆盖原作品</AppButton
+          >
+        </div>
+        <PackageFiles
+          v-model="target.selection"
+          :inventory="target.info.inventory"
+          :reusable="target.overwrite ? target.info.reusable : undefined"
+          :local="target.overwrite ? target.info.localUnlinked : undefined"
+        />
+      </div>
+      <div v-else-if="target && !adding" class="import-overwrite">
         <AppButton size="sm" variant="ghost" @click="packages.resolveConflict('overwrite')">覆盖原作品</AppButton>
       </div>
     </AppAlertDialog>
@@ -352,6 +392,11 @@ tbody tr[aria-disabled='true'] {
   color: var(--foreground);
   font-size: 16px;
   font-weight: 500;
+}
+.package-scroll {
+  max-height: min(46vh, 26rem);
+  overflow-y: auto;
+  padding: 4px;
 }
 .import-overwrite {
   display: flex;

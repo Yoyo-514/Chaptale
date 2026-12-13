@@ -173,7 +173,7 @@ function handleOpenWorkSwitcher() {
         />
         <span v-else class="i-mingcute-document-line size-4 entry-icon" aria-hidden="true" />
 
-        <span class="entry-title">{{ entry.title }}</span>
+        <span class="entry-title">{{ entry.title }}<span v-if="entry.missing">（文件缺失）</span></span>
         <span v-if="entry.kind === 'document'" class="entry-meta">{{ entry.wordCount }}</span>
         <span v-else-if="entry.kind === 'file'" class="entry-meta">附件</span>
       </button>

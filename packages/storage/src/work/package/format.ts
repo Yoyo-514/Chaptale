@@ -9,7 +9,7 @@ import {
   isImageFile,
   type Entry,
   type Work,
-  type WorkPackageInfo,
+  type WorkFileInventory,
   type WorkPackageSource,
   type WorkPackageSummary
 } from '@chaptale/creation/contracts';
@@ -102,7 +102,12 @@ function isDamaged(error: unknown): boolean {
 }
 
 /** 把内容库压缩写成作品包，条目数与结构版本取自内容库；压缩在线程池里进行，不占宿主的事件循环。 */
-export async function writePackage(file: string, content: string, work: Work): Promise<void> {
+export async function writePackage(
+  file: string,
+  content: string,
+  work: Work,
+  inventory?: WorkFileInventory
+): Promise<void> {
   const source = new Database(content, { readonly: true });
   let version: number;
   let summary: WorkPackageSummary;
@@ -118,7 +123,7 @@ export async function writePackage(file: string, content: string, work: Work): P
     database.exec(packageSchema);
     database
       .prepare('INSERT INTO package_meta VALUES (?, ?, ?)')
-      .run(packageFormat, JSON.stringify(work), JSON.stringify(summary));
+      .run(packageFormat, JSON.stringify(work), JSON.stringify({ ...summary, inventory }));
     const insert = database.prepare('INSERT INTO package_content (data) VALUES (?)');
     database.exec('BEGIN');
     await pipeline(
@@ -186,14 +191,15 @@ function fileVersion(file: string): string {
 }
 
 /** 读取包里的作品信息与条目数。 */
-export function readWorkPackage(file: string): Omit<WorkPackageInfo, 'existingTitle'> {
+export function readWorkPackage(file: string) {
   const version = fileVersion(file);
   const database = new Database(file, { readonly: true, fileMustExist: true });
   try {
     const meta = readMeta(database);
     const work = parseWork(meta.work);
-    const summary = meta.summary === undefined ? summarize(database) : (JSON.parse(meta.summary) as WorkPackageSummary);
-    return { work, summary, source: { workId: work.id, version } };
+    const { inventory, ...summary }: WorkPackageSummary & { inventory?: WorkFileInventory } =
+      meta.summary === undefined ? summarize(database) : JSON.parse(meta.summary);
+    return { work, summary, inventory, source: { workId: work.id, version } satisfies WorkPackageSource };
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'SQLITE_NOTADB')
       throw new Error('所选文件不是 Chaptale 作品包', { cause: error });

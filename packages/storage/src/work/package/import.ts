@@ -1,12 +1,53 @@
 import Database from 'better-sqlite3';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import type { Work, WorkPackageSource, WorkSnapshot } from '@chaptale/creation/contracts';
+import { registerImportedFiles } from '@chaptale/creation';
+import type {
+  Work,
+  WorkPackageSource,
+  WorkSnapshot,
+  WorkFileSelection,
+  WorkPackageFile
+} from '@chaptale/creation/contracts';
 
 import { prepareSchema } from '../../schema.ts';
 import { workDatabaseFile, workDir, workSchema } from '../database.ts';
-import { extractContent } from './format.ts';
+import { SqliteWorkRepository } from '../repository.ts';
+import { extractContent, readWorkPackage } from './format.ts';
+import { packagedFiles, resource, attachment, type scanFiles } from './inventory.ts';
+
+export async function inspectWorkPackage(file: string) {
+  const header = readWorkPackage(file);
+  if (header.inventory) return { ...header, inventory: header.inventory };
+  const dir = mkdtempSync(path.join(tmpdir(), 'chaptale-inspect-'));
+  try {
+    const target = path.join(dir, 'content.sqlite');
+    const source = await extractContent(file, target);
+    if (source.version !== header.source.version || source.workId !== header.source.workId)
+      throw new Error('作品包已变化，请重新选择');
+    const db = new Database(target, { readonly: true });
+    try {
+      return { ...header, inventory: packagedFiles(db) };
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 /** 覆盖导入前的作品目录：`<workId>.before-import-<时间>`，目录内 work.json 记录当时的作品信息。 */
 const snapshotMarker = '.before-import-';
@@ -34,26 +75,51 @@ function sessionHeaderId(data: Buffer): string | undefined {
 }
 
 /** 在作品目录旁展开作品包：内容库留作作品库，写出资料文件、会话历史与技能后升级结构；换上目录由 installStagedWork 完成。 */
-export async function stageWorkPackage(rootDir: string, file: string, workId: string): Promise<WorkPackageSource> {
+export async function stageWorkPackage(
+  rootDir: string,
+  packagePath: string,
+  workId: string,
+  selection: WorkFileSelection | undefined,
+  readLocal: () => ReturnType<typeof scanFiles>
+): Promise<WorkPackageSource> {
   const staging = stagingDir(rootDir, workId);
   rmSync(staging, { recursive: true, force: true });
   try {
     mkdirSync(staging, { recursive: true });
     const stagedFile = path.join(staging, path.basename(workDatabaseFile(rootDir, workId)));
-    const source = await extractContent(file, stagedFile);
+    const source = await extractContent(packagePath, stagedFile);
     const staged = new Database(stagedFile);
     try {
+      const inventory = packagedFiles(staged);
+      const extras = new Set(inventory.unlinked.map(item => item.key));
+      const chosen = new Set(selection?.include);
+      const imported: { id: string; file: WorkPackageFile }[] = [];
+      function destination(file: WorkPackageFile, id: string) {
+        if (!isSafeSegment(file.name) || !isSafeSegment(id)) throw new Error('作品包内容无效：文件路径不合法');
+        const dir = path.join(staging, 'files', id);
+        mkdirSync(dir, { recursive: true });
+        return path.join(dir, file.name);
+      }
+      function addExtra(file: WorkPackageFile) {
+        const id = randomUUID();
+        imported.push({ id, file });
+        return destination(file, id);
+      }
+      function handleExtra(file: WorkPackageFile, data: Buffer) {
+        if (!extras.has(file.key)) return false;
+        if (chosen.delete(file.key)) writeFileSync(addExtra(file), data);
+        return true;
+      }
       for (const row of staged.prepare('SELECT entryId, fileName, data FROM package_files').iterate() as Iterable<{
         entryId: string;
         fileName: string;
         data: Buffer;
       }>) {
         // 包来自外部文件，文件名只能落在该条目自己的目录内。
-        if (path.basename(row.entryId) !== row.entryId || path.basename(row.fileName) !== row.fileName)
+        if (!isSafeSegment(row.entryId) || !isSafeSegment(row.fileName))
           throw new Error('作品包内容无效：文件路径不合法');
-        const dir = path.join(staging, 'files', row.entryId);
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(path.join(dir, row.fileName), row.data);
+        const file = resource(row.entryId, row.fileName);
+        if (!handleExtra(file, row.data)) writeFileSync(destination(file, row.entryId), row.data);
       }
       const skippedSessions = new Set<string>();
       for (const row of staged.prepare('SELECT name, data FROM package_sessions').iterate() as Iterable<{
@@ -87,10 +153,27 @@ export async function stageWorkPackage(rootDir: string, file: string, workId: st
         }>) {
           if (!isSafeSegment(row.sessionId) || !isSafeSegment(row.attachmentId) || !isSafeSegment(row.fileName))
             throw new Error('作品包内容无效：会话附件路径不合法');
+          if (handleExtra(attachment(row.sessionId, row.attachmentId, row.fileName), row.data)) continue;
           if (skippedSessions.has(row.sessionId)) continue;
           const dir = path.join(staging, 'history', 'attachments', row.sessionId, row.attachmentId);
           mkdirSync(dir, { recursive: true });
           writeFileSync(path.join(dir, row.fileName), row.data);
+        }
+      }
+      if (chosen.size) throw new Error('作品包中的未关联文件已变化，请重新选择');
+      if (selection && (selection.local.length || selection.reuse.length)) {
+        const { actual, registered } = readLocal();
+        const missing = new Set(inventory.missing.filter(item => item.kind === 'resource').map(item => item.key));
+        for (const key of selection.reuse) {
+          const local = actual.get(key);
+          if (!local || !registered.has(key) || !missing.has(key))
+            throw new Error('本机可沿用的文件已变化，请重新选择');
+          copyFileSync(local.path, destination(local.file, local.parts[0]!));
+        }
+        for (const key of selection.local) {
+          const local = actual.get(key);
+          if (!local || registered.has(key)) throw new Error('本机未关联文件已变化，请重新选择');
+          copyFileSync(local.path, addExtra(local.file));
         }
       }
       for (const skill of staged.prepare('SELECT path, data FROM package_skills').iterate() as Iterable<{
@@ -109,6 +192,8 @@ export async function stageWorkPackage(rootDir: string, file: string, workId: st
       );
       staged.pragma('foreign_keys = ON');
       prepareSchema(staged, stagedFile, workSchema);
+      const work = new SqliteWorkRepository(rootDir, workId, () => staged);
+      staged.transaction(() => registerImportedFiles(work, imported))();
       return source;
     } finally {
       staged.close();

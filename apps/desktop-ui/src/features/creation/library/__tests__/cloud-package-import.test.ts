@@ -16,12 +16,14 @@ const time = Date.UTC(2026, 10, 21);
 const work: Work = { id: 'w1', title: '雨夜', kind: 'novel', createdAt: time, updatedAt: time };
 const preview = {
   work,
+  inventory: { missing: [], unlinked: [], damaged: [] },
   existingTitle: null,
   source: { workId: work.id, version: 'v1' },
   summary: { manuscripts: 1, resources: 0, images: 0 }
 };
 const inspect = vi.fn();
 const install = vi.fn();
+const exportWork = vi.fn();
 const discardDownload = vi.fn();
 let wrapper: VueWrapper;
 
@@ -31,7 +33,10 @@ beforeEach(() => {
   discardDownload.mockReset().mockResolvedValue(undefined);
   window.chaptaleDesktop = {
     creation: {
+      selectPackageSavePath: async () => path,
       request: async (method: string, input: unknown) => {
+        if (method === 'inspectWorkFiles') return { ok: true, value: { ...preview.inventory, unlinked: extras } };
+        if (method === 'exportWorkPackage') return exportWork(input);
         if (method === 'inspectWorkPackage') return inspect(input);
         if (method === 'listWorks') return { ok: true, value: [work] };
         if (method === 'snapshot')
@@ -159,6 +164,80 @@ it('来源变化后新包没有本机同 ID 作品，也要重新确认；取消
   await choose('取消');
   expect(discardDownload).toHaveBeenCalledExactlyOnceWith(path);
   expect(install).toHaveBeenCalledTimes(1);
+});
+
+const extras = [
+  { kind: 'resource', name: '草图.png', key: 'r1', size: 100 },
+  { kind: 'resource', name: '大纲.txt', key: 'r2', size: 23 },
+  { kind: 'attachment', name: '草图.png', key: 'a1', size: 31 }
+];
+it('手动导出取消时不写包，重新选择只带勾选的文件，发出独立数据', async () => {
+  const packages = useWorkPackageStore();
+  exportWork.mockResolvedValue({ ok: true, value: { sessions: 0, inventory: preview.inventory } });
+  const first = packages.exportFromLibrary(work);
+  await flushPromises();
+  await choose('取消');
+  await first;
+  expect(exportWork).not.toHaveBeenCalled();
+  const next = packages.exportFromLibrary(work);
+  await flushPromises();
+  const check = document.body.querySelector<HTMLButtonElement>('[aria-label="会话附件"]')!;
+  expect(check.getAttribute('aria-checked')).toBe('false');
+  check.click();
+  await flushPromises();
+  await choose('导出作品包');
+  await next;
+  expect(structuredClone(exportWork.mock.calls[0]![0])).toEqual({ workId: work.id, path, include: ['a1'] });
+});
+it('无冲突时也先展示未关联文件，默认跳过，可全选、分组和单选', async () => {
+  inspect.mockResolvedValueOnce({
+    ok: true,
+    value: { ...preview, inventory: { ...preview.inventory, unlinked: extras } }
+  });
+  await restoreFromCloud();
+  expect(install).not.toHaveBeenCalled();
+  const dialog = document.body.querySelector('[role="alertdialog"]')!;
+  const check = (label: string) => dialog.querySelector<HTMLButtonElement>(`[role="checkbox"][aria-label="${label}"]`)!;
+  expect(dialog.textContent).toContain('未关联文件');
+  expect(check('全选').getAttribute('aria-checked')).toBe('false');
+  check('全选').click();
+  await flushPromises();
+  check('会话附件').click();
+  await flushPromises();
+  check('大纲.txt').click();
+  await flushPromises();
+  await choose('导入作品');
+  expect(install).toHaveBeenCalledExactlyOnceWith(
+    'importWorkPackage',
+    expect.objectContaining({ mode: 'add', selection: { include: ['r1'], local: [], reuse: [] } })
+  );
+  expect(discardDownload).toHaveBeenCalledExactlyOnceWith(path);
+});
+
+it('同一窗口核对包内缺失和本机原件，只有覆盖才能沿用，未关联文件手动勾选', async () => {
+  inspect.mockResolvedValueOnce({
+    ok: true,
+    value: {
+      ...preview,
+      existingTitle: '旧城',
+      inventory: { ...preview.inventory, missing: [{ kind: 'resource', name: '人物.jpg', key: 'photo' }] },
+      reusable: ['photo'],
+      localUnlinked: [extras[1]]
+    }
+  });
+  await restoreFromCloud();
+  await choose('覆盖原作品');
+  expect(install).not.toHaveBeenCalled();
+  const dialog = document.body.querySelector('[role="alertdialog"]')!;
+  expect(dialog.textContent).toContain('快照');
+  expect(dialog.querySelector('[aria-label="沿用本机 人物.jpg"]')?.getAttribute('aria-checked')).toBe('true');
+  dialog.querySelector<HTMLButtonElement>('[aria-label="大纲.txt"]')!.click();
+  await flushPromises();
+  await choose('确认覆盖');
+  expect(install).toHaveBeenCalledExactlyOnceWith(
+    'importWorkPackage',
+    expect.objectContaining({ mode: 'overwrite', selection: { include: [], local: ['r2'], reuse: ['photo'] } })
+  );
 });
 
 it('作品包检查失败时显示原因并清理下载包', async () => {

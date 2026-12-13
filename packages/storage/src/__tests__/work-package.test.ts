@@ -150,12 +150,45 @@ it('导出的作品包导入到另一作品库时按原 ID 加入，正文与资
   });
 });
 
+it('导出按条目核对文件，回收站缺件、额外文件与会话残留分开列出，自动包跳过未关联项', async () => {
+  const { app, work, rootDir } = await source();
+  const workId = work.id;
+  const file = ok(app.executeAuthor({ method: 'listEntries', input: { workId } })).find(item => item.kind === 'file')!;
+  const dir = join(rootDir, 'works', workId, 'files', file.id);
+  await rm(join(dir, file.fileName!));
+  await writeFile(join(dir, '改名.png'), 'abc');
+  const lost = join(rootDir, 'sessions', workId, 'attachments', 'deleted', 'attachment');
+  await mkdir(lost, { recursive: true });
+  await writeFile(join(lost, '遗留.txt'), 'text');
+  ok(app.executeAuthor({ method: 'trashEntries', input: { commandId: randomUUID(), workId, entryIds: [file.id] } }));
+  const path = await exportPackage(app, workId);
+  const preview = ok(await app.execute({ method: 'inspectWorkPackage', input: { path } }));
+  expect(preview.inventory).toMatchObject({
+    missing: [{ name: '城门.png', trashed: true }],
+    unlinked: [],
+    damaged: []
+  });
+  const inventory = ok(await app.execute({ method: 'inspectWorkFiles', input: { workId } }));
+  expect(inventory.unlinked).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: '改名.png', size: 3 }),
+      expect.objectContaining({ name: '遗留.txt', size: 4 })
+    ])
+  );
+  const dest = await temp();
+  const target = await open(dest);
+  ok(await importPackage(target, path));
+  expect(existsSync(join(dest, 'works', workId, 'files', file.id, '改名.png'))).toBe(false);
+  expect(existsSync(join(dest, 'works', workId, 'history', 'attachments', 'deleted'))).toBe(false);
+  expect(await readFile(join(lost, '遗留.txt'), 'utf8')).toBe('text');
+});
+
 it('会话历史随作品包压缩保存：导出结果写明会话数，导入后历史逐字节一致', async () => {
   const { rootDir, app, work } = await source();
   const path = join(await temp(), '长夜行.chaptale');
   const exportToPath = async () =>
     ok(await app.execute({ method: 'exportWorkPackage', input: { workId: work.id, path } }));
-  expect(await exportToPath()).toEqual({ sessions: 0 });
+  expect(await exportToPath()).toMatchObject({ sessions: 0, inventory: { missing: [], damaged: [], unlinked: [] } });
 
   // 本机会话与上次恢复的只读历史都随包带走。会话里的图片按 base64 保存，压不动，压缩流因此分成多段。
   const lines = Array.from({ length: 80_000 }, (_, index) =>
@@ -183,7 +216,7 @@ it('会话历史随作品包压缩保存：导出结果写明会话数，导入�
   await mkdir(join(rootDir, 'works', work.id, 'history'), { recursive: true });
   await writeFile(join(rootDir, 'works', work.id, 'history', 'archived.jsonl'), archived);
   // 再次导出到同一位置，替换刚才的作品包。
-  expect(await exportToPath()).toEqual({ sessions: 2 });
+  expect(await exportToPath()).toMatchObject({ sessions: 2 });
   expect(packageSegments(path)).toBeGreaterThan(1);
   expect(statSync(path).size).toBeLessThan(live.length / 2);
 
@@ -219,7 +252,7 @@ it('导出在后台压缩：期间作者继续改稿照常保存，包里是开�
   await new Promise(resolve => setImmediate(resolve));
   expect(done).toBe(false);
   save('雨停了。');
-  expect(ok(await exported)).toEqual({ sessions: 0 });
+  expect(ok(await exported)).toEqual({ sessions: 0, inventory: { missing: [], damaged: [], unlinked: [] } });
 
   const target = await open(await temp());
   ok(await importPackage(target, path));
@@ -771,10 +804,165 @@ it('单作品按 ID 查询与导出只读取目标作品，不打开作品库中
   expect(inspected.work).toMatchObject({ id: workA.id, title: workA.title, kind: workA.kind });
 });
 
+it('旧版作品包没有清单也能列出未关联文件，默认导入跳过原有残留', async () => {
+  const { app, work } = await source();
+  const path = await exportPackage(app, work.id);
+  await editPackageContent(path, db =>
+    db.prepare('INSERT INTO package_files VALUES (?,?,?)').run('extra', '遗留.txt', Buffer.from('额外'))
+  );
+  const dir = await temp();
+  const target = await open(dir);
+  const info = ok(await target.execute({ method: 'inspectWorkPackage', input: { path } }));
+  expect(info.inventory.unlinked).toMatchObject([{ kind: 'resource', name: '遗留.txt' }]);
+  ok(await importPackage(target, path));
+  expect(existsSync(join(dir, 'works', work.id, 'files', 'extra'))).toBe(false);
+});
+
+it('同名未关联文件由作者分别选择，导入后成为普通资料；未选的包内文件和本机文件留在原处', async () => {
+  const { app, rootDir, work } = await source();
+  const workId = work.id;
+  const dir = join(rootDir, 'works', workId, 'files', 'extra');
+  const att = join(rootDir, 'sessions', workId, 'attachments', 's', 'a');
+  for (const folder of [dir, att]) await mkdir(folder, { recursive: true });
+  await writeFile(join(dir, '草图.png'), '图一');
+  await writeFile(join(att, '草图.png'), '图二');
+  await writeFile(join(att, '不选.txt'), 'x');
+  const plan = ok(await app.execute({ method: 'inspectWorkFiles', input: { workId } }));
+  const include = plan.unlinked.filter(f => f.name === '草图.png').map(f => f.key);
+  expect(include).toHaveLength(2);
+  const path = join(await temp(), '受选.chaptale');
+  ok(await app.execute({ method: 'exportWorkPackage', input: { workId, path, include } }));
+  const target = await open(await temp());
+  const info = ok(await target.execute({ method: 'inspectWorkPackage', input: { path } }));
+  expect(info.inventory.unlinked.map(f => f.name)).toEqual(['草图.png', '草图.png']);
+  ok(
+    await target.execute({
+      method: 'importWorkPackage',
+      input: {
+        commandId: randomUUID(),
+        path,
+        mode: 'add',
+        source: info.source,
+        selection: { include, local: [], reuse: [] }
+      }
+    })
+  );
+  const entries = ok(target.executeAuthor({ method: 'listEntries', input: { workId } }));
+  const root = entries.find(item => item.title === '未关联文件')!;
+  const names = [];
+  for (const entry of entries.filter(item => item.fileName === '草图.png')) {
+    const parent = entries.find(item => item.id === entry.parentId)!;
+    expect(parent.parentId).toBe(root.id);
+    const location = ok(
+      await target.execute({ method: 'locateFile', input: { workId, entryId: entry.id, trashed: false } })
+    );
+    names.push(parent.title + ':' + (await readFile(location.path, 'utf8')));
+  }
+  expect(names.sort()).toEqual(['会话附件:图二', '资料文件:图一']);
+  expect(ok(await target.execute({ method: 'inspectWorkFiles', input: { workId } })).unlinked).toEqual([]);
+  const other = await open(await temp());
+  ok(await importPackage(other, path));
+  expect(ok(await other.execute({ method: 'inspectWorkFiles', input: { workId } })).unlinked).toEqual([]);
+  expect(await readFile(join(att, '不选.txt'), 'utf8')).toBe('x');
+});
+
+it('覆盖时沿用同条目同名文件，并把选中的本机未关联文件登记到新资料树，快照可还原原件', async () => {
+  const { app, rootDir, work } = await source();
+  const workId = work.id;
+  const file = ok(app.executeAuthor({ method: 'listEntries', input: { workId } })).find(item => item.kind === 'file')!;
+  const dir = join(rootDir, 'works', workId, 'files', file.id);
+  const photo = join(dir, file.fileName!);
+  await rm(photo);
+  const path = await exportPackage(app, workId);
+  await writeFile(photo, '原图');
+  await writeFile(join(dir, '标注.txt'), '本机内容');
+  const info = ok(await app.execute({ method: 'inspectWorkPackage', input: { path } }));
+  expect(info.reusable).toEqual([info.inventory.missing[0]!.key]);
+  expect(info.localUnlinked).toMatchObject([{ name: '标注.txt' }]);
+  ok(
+    await app.execute({
+      method: 'importWorkPackage',
+      input: {
+        commandId: randomUUID(),
+        mode: 'overwrite',
+        path,
+        source: info.source,
+        selection: { include: [], local: info.localUnlinked!.map(f => f.key), reuse: info.reusable! }
+      }
+    })
+  );
+  expect(await readFile(photo, 'utf8')).toBe('原图');
+  expect(existsSync(join(dir, '标注.txt'))).toBe(false);
+  const entry = ok(app.executeAuthor({ method: 'listEntries', input: { workId } })).find(
+    item => item.fileName === '标注.txt'
+  )!;
+  expect(await readFile(join(rootDir, 'works', workId, 'files', entry.id, '标注.txt'), 'utf8')).toBe('本机内容');
+  ok(await app.execute({ method: 'restoreWorkSnapshot', input: { workId, commandId: randomUUID() } }));
+  expect(await readFile(join(dir, '标注.txt'), 'utf8')).toBe('本机内容');
+  const copy = ok(await importPackage(app, path, 'copy')).work;
+  expect(
+    ok(app.executeAuthor({ method: 'listEntries', input: { workId: copy.id } })).find(item => item.id === file.id)
+  ).toMatchObject({ missing: true });
+});
+
+it('损坏历史的原文和全部附件保留，正常会话仅归档消息所引用的附件', async () => {
+  const { app, rootDir, work } = await source();
+  const workId = work.id;
+  const root = join(rootDir, 'sessions', workId);
+  for (const id of ['broken', 'normal']) {
+    const dir = join(root, 'attachments', id, 'a');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, '保留.txt'), 'x');
+    await writeFile(
+      join(root, id + '.jsonl'),
+      JSON.stringify({ type: 'session', id }) + '\n' + (id === 'broken' ? '{坏行' : '')
+    );
+  }
+  const path = await exportPackage(app, workId);
+  const other = await temp();
+  const target = await open(other);
+  const info = ok(await target.execute({ method: 'inspectWorkPackage', input: { path } }));
+  expect(info.inventory.damaged).toEqual(['broken.jsonl']);
+  ok(await importPackage(target, path));
+  const history = join(other, 'works', workId, 'history');
+  expect(await readFile(join(history, 'broken.jsonl'))).toEqual(await readFile(join(root, 'broken.jsonl')));
+  expect(await readFile(join(history, 'attachments', 'broken', 'a', '保留.txt'), 'utf8')).toBe('x');
+  expect(existsSync(join(history, 'attachments', 'normal'))).toBe(false);
+});
+
 it('会话附件随作品包导出与恢复；本机已有该会话时跳过，格式 4 旧包与越界附件路径处理正确', async () => {
   const { rootDir, app, work } = await source();
-  const liveHeader = `${JSON.stringify({ type: 'session', id: 'sess-live' })}\n`;
-  const archivedHeader = `${JSON.stringify({ type: 'session', id: 'sess-archived' })}\n`;
+  const liveHeader =
+    [
+      { type: 'session', id: 'sess-live' },
+      {
+        type: 'message',
+        id: 'a',
+        parentId: null,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: '<attachments>\n<!--[{"id":"att-1","name":"参考图.png"}]-->\n参考图\n</attachments>\n\n参考'
+            }
+          ]
+        }
+      },
+      { type: 'message', id: 'b', parentId: null, message: { role: 'user', content: '另一条分支' } }
+    ]
+      .map(line => JSON.stringify(line))
+      .join('\n') + '\n';
+  const archivedHeader =
+    [
+      { type: 'session', id: 'sess-archived' },
+      {
+        type: 'message',
+        message: { role: 'toolResult', details: { generatedImages: [{ attachmentId: 'att-2', fileName: '大纲.txt' }] } }
+      }
+    ]
+      .map(line => JSON.stringify(line))
+      .join('\n') + '\n';
   await mkdir(join(rootDir, 'sessions', work.id, 'attachments', 'sess-live', 'att-1'), { recursive: true });
   await writeFile(join(rootDir, 'sessions', work.id, '2026_sess-live.jsonl'), liveHeader);
   await writeFile(

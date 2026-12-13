@@ -289,9 +289,10 @@ describe('settings 模块核心行为', () => {
         throw new Error(`unexpected ${method}`);
       },
       onCreation(method, input) {
+        if (method === 'inspectWorkFiles') return { ok: true, value: { missing: [], unlinked: [], damaged: [] } };
         if (method === 'exportWorkPackage') {
           expect(input).toMatchObject({ workId: 'work-1' });
-          return { ok: true, value: { sessions: 3 } };
+          return { ok: true, value: { sessions: 3, inventory: { missing: [], unlinked: [], damaged: [] } } };
         }
         throw new Error(`unexpected creation ${method}`);
       }
@@ -345,6 +346,47 @@ describe('settings 模块核心行为', () => {
     wrapper.unmount();
   });
 
+  it('导入未关联文件时默认跳过，勾选后才作为资料导入', async () => {
+    const path = '/cache/book.chaptale';
+    const work = createSampleWork();
+    const info: WorkPackageInfo = {
+      work,
+      existingTitle: null,
+      summary: { manuscripts: 1, resources: 0, images: 0 },
+      source: { workId: work.id, version: '1' },
+      inventory: {
+        missing: [],
+        damaged: [],
+        unlinked: [{ key: 'orphan', kind: 'attachment', name: '草图.png', size: 30 }]
+      }
+    };
+    const bridge = createFakeWorkPackageBridge({
+      pickWorkPackage: async () => ({ cancelled: false, path, name: 'book.chaptale' })
+    });
+    setWorkPackageBridgeForTest(bridge);
+    const request = vi.fn(() => ({ work, files: [] }));
+    setHostForTest(createFakeHost({ onCreation: () => ({ ok: true, value: info }), onAgent: request }).clients);
+    const wrapper = mount(WorkPackagePage, {
+      props: { works: [], activeWorkId: null, activeWorkDirty: false },
+      attachTo: document.body
+    });
+    await wrapper.get('button').trigger('click');
+    await flushUi();
+    expect(request).not.toHaveBeenCalled();
+    const box = document.body.querySelector<HTMLInputElement>('input[aria-label="草图.png"]')!;
+    expect(box.checked).toBe(false);
+    box.click();
+    await nextTick();
+    [...document.body.querySelectorAll('button')].find(el => el.textContent?.trim() === '导入作品')!.click();
+    await flushUi();
+    expect(request).toHaveBeenCalledWith(
+      'importWorkPackage',
+      expect.objectContaining({ selection: { include: ['orphan'], local: [], reuse: [] } })
+    );
+    expect(bridge.discardTempWorkPackage).toHaveBeenCalledExactlyOnceWith({ path });
+    wrapper.unmount();
+  });
+
   it('离开导入页后才收到重新确认请求，等宿主读完再释放临时包', async () => {
     const path = '/cache/work-packages/pending.chaptale';
     const bridge = createFakeWorkPackageBridge({
@@ -356,6 +398,7 @@ describe('settings 模块核心行为', () => {
       work,
       existingTitle: null,
       source: { workId: work.id, version: 'v1' },
+      inventory: { missing: [], unlinked: [], damaged: [] },
       summary: { manuscripts: 1, resources: 0, images: 0 }
     };
     const importing = Promise.withResolvers<{ files: []; reconfirm: WorkPackageInfo }>();
@@ -378,6 +421,7 @@ describe('settings 模块核心行为', () => {
   it('导入已存在作品包时弹出冲突确认并经 agent.importWorkPackage 执行覆盖或副本导入', async () => {
     const existingWork = createSampleWork({ id: 'work-1', title: '长夜行' });
     const packageInfo: WorkPackageInfo = {
+      inventory: { missing: [], unlinked: [], damaged: [] },
       work: existingWork,
       existingTitle: '故城',
       source: { workId: existingWork.id, version: 'v1' },

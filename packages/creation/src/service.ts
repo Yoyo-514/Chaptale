@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { applySnapshot, snapshotEffect, type SnapshotCommit } from './content/commit.ts';
 import * as drafts from './content/drafts.ts';
@@ -43,7 +45,9 @@ export class CreationService {
   }
 
   snapshot(workId: string | null): CreationSnapshot {
-    return this.repository.snapshot(workId);
+    const snapshot = this.repository.snapshot(workId);
+    if (snapshot.kind === 'work') this.markMissing(snapshot.workId, snapshot.entries);
+    return snapshot;
   }
   readChanges(cursor: CreationCursor, limit: number): CreationChanges {
     if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('事件分页数量必须是正整数');
@@ -142,7 +146,14 @@ export class CreationService {
     );
   }
   listEntries(workId: string): Entry[] {
-    return this.repository.work(workId).listEntries();
+    const entries = this.repository.work(workId).listEntries();
+    this.markMissing(workId, entries);
+    return entries;
+  }
+  private markMissing(workId: string, entries: Entry[]) {
+    const work = this.repository.work(workId);
+    for (const item of entries)
+      if (item.kind === 'file' && !existsSync(join(work.entryFileDir(item.id), item.fileName!))) item.missing = true;
   }
   readDocument(workId: string, documentId: string): Document {
     return content.readDocument(this.repository.work(workId), documentId);

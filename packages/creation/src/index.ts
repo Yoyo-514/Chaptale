@@ -1,4 +1,5 @@
 export { CreationService } from './service.ts';
+export { registerImportedFiles } from './library/work-package.ts';
 export {
   CommandConflictError,
   RevisionConflictError,
