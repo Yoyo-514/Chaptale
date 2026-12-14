@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -55,7 +55,7 @@ async function withWork(rootDir: string) {
   });
   if (!entry.ok) throw new Error(entry.error.message);
   app.close();
-  return { workId: work.value.id, file: join(rootDir, 'works', work.value.id, 'work.sqlite') };
+  return { work: work.value, workId: work.value.id, file: join(rootDir, 'works', work.value.id, 'work.sqlite') };
 }
 
 it('创建作品返回前已经建好作品库，初始化失败时作品列表不留下空壳', async () => {
@@ -134,6 +134,214 @@ it('缺库作品的打开、写入和导出都不会建空库，确认初始化�
       ok: true,
       value: [{ title: '第一章' }]
     });
+  } finally {
+    app.close();
+  }
+});
+
+async function interruptedImport() {
+  const rootDir = await root();
+  const { work, workId } = await withWork(rootDir);
+  const target = join(rootDir, 'works', workId);
+  const original = `${target}.before-import-1700000000000`;
+  const staging = `${target}.importing`;
+  await mkdir(staging);
+  await rename(target, original);
+  const app = new CreationApplication(await openCreationStorage({ rootDir }));
+  const issue = () => {
+    const result = app.executeAuthor({ method: 'snapshot', input: { workId: null } });
+    if (!result.ok || result.value.kind !== 'library') throw new Error('未能读取作品列表');
+    return result.value.works.find(item => item.id === workId)!.issue;
+  };
+  const recoveryInput = () => {
+    const pending = issue();
+    if (pending?.kind !== 'interrupted' || !pending.recoveryVersion) throw new Error('未找到原作品');
+    return { commandId: randomUUID(), workId, recoveryVersion: pending.recoveryVersion };
+  };
+  return { app, rootDir, work, workId, target, original, staging, issue, recoveryInput };
+}
+
+it('覆盖导入移走原目录后中断，重启可辨认唯一原件，不自动移回，也不能用空库取代', async () => {
+  const { app, workId, target, original, issue } = await interruptedImport();
+  try {
+    expect(issue()).toMatchObject({ kind: 'interrupted', paths: [original], recoveryVersion: expect.any(String) });
+    expect(app.executeAuthor({ method: 'initializeWork', input: { workId, commandId: randomUUID() } })).toMatchObject({
+      ok: false
+    });
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(join(original, 'work.sqlite'))).toBe(true);
+    expect(await app.execute({ method: 'listWorkBackupSources', input: {} })).toMatchObject({
+      ok: true,
+      value: [{ workId, error: expect.any(String) }]
+    });
+  } finally {
+    app.close();
+  }
+});
+
+it.each(['写入快照信息前', '写入快照信息后'])(
+  '覆盖在%s中断，按确认的版本移回原目录，重试不覆盖后续输入',
+  async stage => {
+    const { app, work, workId, target, original, issue, recoveryInput } = await interruptedImport();
+    try {
+      if (stage === '写入快照信息后') await writeFile(join(original, 'work.json'), JSON.stringify(work));
+      const input = recoveryInput();
+      const restored = await app.execute({ method: 'restoreWorkSnapshot', input });
+      expect(restored).toMatchObject({ ok: true, value: { work: { id: workId, title: '长夜行' }, files: [] } });
+      expect(issue()).toBeUndefined();
+      expect(existsSync(original)).toBe(false);
+      expect(existsSync(join(target, 'work.json'))).toBe(false);
+      expect(app.executeAuthor({ method: 'listEntries', input: { workId } })).toMatchObject({
+        ok: true,
+        value: [{ title: '第一章' }]
+      });
+      expect(
+        app.executeAuthor({
+          method: 'writeWritingGuidelines',
+          input: { commandId: randomUUID(), workId, writingGuidelines: '恢复后修改' }
+        })
+      ).toMatchObject({ ok: true });
+      expect(await app.execute({ method: 'restoreWorkSnapshot', input })).toEqual(restored);
+      expect(app.executeAuthor({ method: 'snapshot', input: { workId } })).toMatchObject({
+        ok: true,
+        value: { writingGuidelines: '恢复后修改' }
+      });
+    } finally {
+      app.close();
+    }
+  }
+);
+
+it('原目录和换下的目录并存时列出两处，不按时间选择，也不执行此前确认的恢复', async () => {
+  const { app, work, workId, original, target, staging, issue, recoveryInput } = await interruptedImport();
+  try {
+    await writeFile(join(original, 'work.json'), JSON.stringify(work));
+    const pending = recoveryInput();
+    const replaced = `${target}.replaced-1700000000001`;
+    await rename(staging, replaced);
+    await copyFile(join(original, 'work.sqlite'), join(replaced, 'work.sqlite'));
+    const problem = issue();
+    expect(problem).toMatchObject({ kind: 'interrupted', paths: expect.arrayContaining([original, replaced]) });
+    expect(problem).not.toHaveProperty('recoveryVersion');
+    expect(await app.execute({ method: 'listWorkSnapshots', input: {} })).toEqual({ ok: true, value: [] });
+    for (const input of [pending, { workId, commandId: randomUUID() }]) {
+      expect(await app.execute({ method: 'restoreWorkSnapshot', input })).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining('作品目录') }
+      });
+    }
+    expect(app.executeAuthor({ method: 'initializeWork', input: { workId, commandId: randomUUID() } }).ok).toBe(false);
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(join(original, 'work.sqlite'))).toBe(true);
+    expect(existsSync(join(replaced, 'work.sqlite'))).toBe(true);
+  } finally {
+    app.close();
+  }
+});
+
+it.each(['其他作品的信息', '损坏的快照信息', '空文件', '缺表', '版本过新', '只有展开中的包'])(
+  '目录中断，遇到%s时保留现场，不当作原稿或旧版空书',
+  async problem => {
+    const { app, work, workId, original, target, staging, issue, recoveryInput } = await interruptedImport();
+    try {
+      const input = recoveryInput();
+      const file = join(original, 'work.sqlite');
+      if (problem === '其他作品的信息')
+        await writeFile(join(original, 'work.json'), JSON.stringify({ ...work, id: randomUUID() }));
+      if (problem === '损坏的快照信息') await writeFile(join(original, 'work.json'), '{');
+      if (problem === '空文件') await writeFile(file, '');
+      if (problem === '缺表') setVersion(file, 'ALTER TABLE work_settings RENAME TO old_settings');
+      if (problem === '版本过新') setVersion(file, 'PRAGMA user_version = 999');
+      if (problem === '只有展开中的包') await rename(original, join(staging, '待核对'));
+      const current = issue();
+      expect(current).toMatchObject({
+        kind: 'interrupted',
+        paths: [problem === '只有展开中的包' ? staging : original]
+      });
+      expect(current).not.toHaveProperty('recoveryVersion');
+      expect((await app.execute({ method: 'restoreWorkSnapshot', input })).ok).toBe(false);
+      expect(app.executeAuthor({ method: 'initializeWork', input: { workId, commandId: randomUUID() } }).ok).toBe(
+        false
+      );
+      expect(existsSync(target)).toBe(false);
+    } finally {
+      app.close();
+    }
+  }
+);
+
+it('原库在确认期间被换掉，或者正式目录已经找回，都不能移入先前确认的原件', async () => {
+  const { app, original, target, recoveryInput } = await interruptedImport();
+  try {
+    const stale = recoveryInput();
+    const file = join(original, 'work.sqlite');
+    await rename(file, `${file}.old`);
+    await copyFile(`${file}.old`, file);
+    expect((await app.execute({ method: 'restoreWorkSnapshot', input: stale })).ok).toBe(false);
+    expect(existsSync(target)).toBe(false);
+    const pending = recoveryInput();
+    await mkdir(target);
+    await writeFile(join(target, '找回的资料'), '保留');
+    expect((await app.execute({ method: 'restoreWorkSnapshot', input: pending })).ok).toBe(false);
+    expect(await readFile(join(target, '找回的资料'), 'utf8')).toBe('保留');
+    expect(existsSync(file)).toBe(true);
+  } finally {
+    app.close();
+  }
+});
+
+it('确认恢复后本机回执提交失败，移回原目录并保留快照信息，可再次确认', async () => {
+  const { app, rootDir, work, original, target, recoveryInput } = await interruptedImport();
+  const file = join(rootDir, 'library.sqlite');
+  const metadata = join(original, 'work.json');
+  try {
+    await writeFile(metadata, JSON.stringify(work));
+    setVersion(
+      file,
+      "CREATE TRIGGER fail_restore BEFORE INSERT ON command_receipts BEGIN SELECT RAISE(ABORT, '回执失败'); END"
+    );
+    expect(await app.execute({ method: 'restoreWorkSnapshot', input: recoveryInput() })).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining('回执失败') }
+    });
+    expect(existsSync(target)).toBe(false);
+    expect(await readFile(metadata, 'utf8')).toBe(JSON.stringify(work));
+    setVersion(file, 'DROP TRIGGER fail_restore');
+    expect((await app.execute({ method: 'restoreWorkSnapshot', input: recoveryInput() })).ok).toBe(true);
+  } finally {
+    app.close();
+  }
+});
+
+it('重新覆盖不能清掉中断现场，仍可将备份另存为副本', async () => {
+  const dir = await root();
+  const { workId } = await withWork(dir);
+  const target = join(dir, 'works', workId);
+  const path = join(dir, '备份.chaptale');
+  const before = new CreationApplication(await openCreationStorage({ rootDir: dir }));
+  const exported = await before.execute({ method: 'exportWorkPackage', input: { workId, path } });
+  before.close();
+  expect(exported.ok).toBe(true);
+  const staging = `${target}.importing`;
+  await mkdir(staging);
+  await writeFile(join(staging, '文件'), '暂存');
+  await rename(target, `${target}.before-import-1700000000000`);
+  const app = new CreationApplication(await openCreationStorage({ rootDir: dir }));
+  try {
+    const info = await app.execute({ method: 'inspectWorkPackage', input: { path } });
+    if (!info.ok) throw new Error(info.error.message);
+    const install = (mode: 'overwrite' | 'copy') =>
+      app.execute({
+        method: 'importWorkPackage',
+        input: { mode, commandId: randomUUID(), path, source: info.value.source }
+      });
+    expect(await install('overwrite')).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining('原作品目录') }
+    });
+    expect(await install('copy')).toMatchObject({ ok: true, value: { work: { title: '长夜行（副本）' } } });
+    expect(await readFile(join(staging, '文件'), 'utf8')).toBe('暂存');
+    expect(existsSync(target)).toBe(false);
   } finally {
     app.close();
   }

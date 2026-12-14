@@ -199,6 +199,9 @@ export interface WorkPackageInfo {
   existingTitle: string | null;
   summary: WorkPackageSummary;
 }
+/** 中断后找回原目录须带上作者确认的版本；常规快照替换不传。 */
+export type RestoreWorkSnapshotInput = WorkCommandInput | (WorkCommandInput & { recoveryVersion: string });
+
 /** 覆盖导入前保留的作品内容；每部作品只保留最新一份。 */
 export interface WorkSnapshot {
   workId: string;
@@ -428,8 +431,8 @@ export interface CreationCommands extends CreationAuthorCommands {
   /** 覆盖已有作品时拒绝该作品全部待审修改，原内容留作导入前快照；运行中会话的检查由宿主完成。 */
   importWorkPackage: { input: ImportWorkPackageInput; output: CreationResult<WorkReplacement> };
   listWorkSnapshots: { input: Record<string, never>; output: CreationResult<WorkSnapshot[]> };
-  /** 换回导入前快照并拒绝该作品全部待审修改；运行中会话的检查由宿主完成。 */
-  restoreWorkSnapshot: { input: WorkCommandInput; output: CreationResult<WorkReplacement> };
+  /** 正常换回快照时拒绝该作品全部待审修改。中断后找回原目录不换稿，保留待审修改。 */
+  restoreWorkSnapshot: { input: RestoreWorkSnapshotInput; output: CreationResult<WorkReplacement> };
   addFiles: { input: AddFilesInput; output: CreationResult<AddFilesReport> };
   /** trashed 为 true 时定位回收站中的文件，只用于只读预览。 */
   locateFile: { input: { workId: string; entryId: string; trashed: boolean }; output: CreationResult<FileLocation> };

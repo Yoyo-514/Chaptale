@@ -6,7 +6,7 @@ import type { LibraryWork, TrashedWork, Work } from '@chaptale/creation/contract
 
 import { AppButton } from '@/components/AppButton';
 import { AppContextMenu, type AppContextMenuItem } from '@/components/AppContextMenu';
-import { AppAlertDialog } from '@/components/AppDialog';
+import { AppAlertDialog, AppDialog } from '@/components/AppDialog';
 import { CloudRestoreDialog, useCloudSyncStore } from '@/features/cloud-sync';
 import { toErrorMessage } from '@/utils/desktop-api';
 
@@ -21,20 +21,29 @@ const packages = useWorkPackageStore();
 const target = computed(() => packages.conflict);
 const reviewFiles = computed(() => target.value && reviewWorkFiles(target.value.info));
 const adding = computed(() => target.value?.info.existingTitle === null);
+const copyOnly = computed(() => {
+  const id = target.value?.info.work.id;
+  return creation.works.find(work => work.id === id)?.issue?.kind === 'interrupted';
+});
+const overwrite = computed(() => !copyOnly.value && target.value?.overwrite);
 const cloud = useCloudSyncStore();
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
-function workMenu(work: Work): AppContextMenuItem[] {
+function workMenu(work: LibraryWork): AppContextMenuItem[] {
+  let label: string | undefined;
+  if (work.issue?.kind === 'interrupted') label = work.issue.recoveryVersion ? '恢复原作品' : '查看目录位置';
+  else if (packages.snapshots.some(item => item.workId === work.id)) label = '恢复导入前的版本';
   return [
     { id: 'export', label: '导出作品包' },
     cloud.backupMenu,
-    ...(packages.snapshots.some(item => item.workId === work.id) ? [{ id: 'restore', label: '恢复导入前的版本' }] : []),
+    ...(label ? [{ id: 'restore', label }] : []),
     { id: 'delete', label: '删除作品', separatorBefore: true }
   ];
 }
 // 确认框先关闭再派发 confirm，目标与开关分开保存。
 const initializing = ref<Work | null>(null);
 const initializeOpen = ref(false);
-const restoring = ref<Work | null>(null);
+const restoring = ref<LibraryWork | null>(null);
+const recovery = computed(() => (restoring.value?.issue?.kind === 'interrupted' ? restoring.value.issue : null));
 const restoreOpen = ref(false);
 const actionError = ref('');
 const removing = ref<{ work: Work; pendingCount: number } | null>(null);
@@ -53,7 +62,8 @@ async function run(action: () => Promise<unknown>) {
 function open(work: LibraryWork) {
   if (creation.busy) return;
   actionError.value = '';
-  if (work.issue?.kind === 'missing') {
+  if (work.issue?.kind === 'interrupted') askRestore(work);
+  else if (work.issue?.kind === 'missing') {
     initializing.value = work;
     initializeOpen.value = true;
   } else void creation.openWork(work.id);
@@ -62,14 +72,22 @@ function initialize() {
   const work = initializing.value;
   if (work) void run(() => creation.initializeWork(work.id));
 }
-function selectWorkAction(id: string, work: Work) {
+function askRestore(work: LibraryWork) {
+  restoring.value = work;
+  restoreOpen.value = true;
+}
+function restore() {
+  const work = restoring.value!;
+  if (work.issue?.kind === 'interrupted') {
+    const version = work.issue.recoveryVersion!;
+    void run(() => creation.recoverWork(work.id, version));
+  } else void packages.restoreSnapshot(work.id);
+}
+function selectWorkAction(id: string, work: LibraryWork) {
   if (cloud.selectBackup(id, work)) return;
   if (id === 'delete') askRemove(work);
   else if (id === 'export') void packages.exportFromLibrary(work);
-  else {
-    restoring.value = work;
-    restoreOpen.value = true;
-  }
+  else askRestore(work);
 }
 function askRemove(work: Work) {
   void run(async () => {
@@ -195,13 +213,30 @@ function purge() {
       confirm-label="创建空白作品库"
       @confirm="initialize"
     />
-    <AppAlertDialog
+    <AppDialog
+      v-if="recovery && !recovery.recoveryVersion"
       v-model:open="restoreOpen"
-      :title="`恢复《${restoring?.title}》导入前的版本？`"
-      description="作品会换回最近一次覆盖导入之前的内容，当前内容移入系统回收站，这部作品的待接受修改会被拒绝。"
-      confirm-label="恢复"
-      @confirm="restoring && packages.restoreSnapshot(restoring.id)"
-    />
+      :title="`核对《${restoring?.title}》的作品目录`"
+      :description="`${recovery.message}。应用未移动任何文件。请先保留以下目录，关闭应用后核对原件。`"
+    >
+      <ul class="recovery-paths">
+        <li v-for="dir in recovery.paths" :key="dir">{{ dir }}</li>
+      </ul>
+    </AppDialog>
+    <AppAlertDialog
+      v-else
+      v-model:open="restoreOpen"
+      :title="recovery ? `恢复《${restoring?.title}》？` : `恢复《${restoring?.title}》导入前的版本？`"
+      :description="
+        recovery
+          ? '上次操作中断，原作品还在下面的目录中。确认后会把目录移回原位并打开作品。'
+          : '作品会换回最近一次覆盖导入之前的内容，当前内容移入系统回收站，这部作品的待接受修改会被拒绝。'
+      "
+      :confirm-label="recovery ? '恢复原作品' : '恢复'"
+      @confirm="restore"
+    >
+      <p v-if="recovery" class="recovery-paths">{{ recovery.paths[0] }}</p>
+    </AppAlertDialog>
     <AppAlertDialog
       v-model:open="packages.exportOpen"
       :title="'导出《' + packages.exporting?.title + '》'"
@@ -216,8 +251,8 @@ function purge() {
     <AppAlertDialog
       v-model:open="packages.conflictOpen"
       :title="target?.changed ? '作品包或本机作品已变化，请重新确认' : adding ? '导入作品包' : '发现相同的作品 ID'"
-      :confirm-label="adding ? '导入作品' : target?.overwrite ? '确认覆盖' : '另存为副本'"
-      @confirm="packages.resolveConflict(adding ? 'add' : target?.overwrite ? 'overwrite' : 'copy')"
+      :confirm-label="adding ? '导入作品' : overwrite ? '确认覆盖' : '另存为副本'"
+      @confirm="packages.resolveConflict(adding ? 'add' : overwrite ? 'overwrite' : 'copy')"
     >
       <template #description>
         <template v-if="target">{{
@@ -226,13 +261,16 @@ function purge() {
         <template v-if="packages.conflict?.info.existingTitle === null">
           当前作品包里是《{{ packages.conflict.info.work.title }}》，将作为新作品导入。
         </template>
+        <template v-else-if="copyOnly">
+          本机《{{ target?.info.existingTitle }}》的原目录还未恢复。请在作品库核对原件，或把这个包另存为副本。
+        </template>
         <template v-else-if="packages.conflict">
           包内《{{ packages.conflict.info.work.title }}》与本机《{{ packages.conflict.info.existingTitle }}》的作品 ID
           相同。另存副本会保留两部作品。覆盖会用包内内容替换本机作品，并拒绝本机的待接受修改。之后可以在作品库右键恢复导入前的版本。
         </template>
       </template>
       <div v-if="target && reviewFiles" class="package-scroll">
-        <div v-if="!adding" class="import-overwrite">
+        <div v-if="!adding && !copyOnly" class="import-overwrite">
           <AppButton
             size="sm"
             :variant="target.overwrite ? 'ghost' : 'secondary'"
@@ -251,11 +289,11 @@ function purge() {
         <PackageFiles
           v-model="target.selection"
           :inventory="target.info.inventory"
-          :reusable="target.overwrite ? target.info.reusable : undefined"
-          :local="target.overwrite ? target.info.localUnlinked : undefined"
+          :reusable="overwrite ? target.info.reusable : undefined"
+          :local="overwrite ? target.info.localUnlinked : undefined"
         />
       </div>
-      <div v-else-if="target && !adding" class="import-overwrite">
+      <div v-else-if="target && !adding && !copyOnly" class="import-overwrite">
         <AppButton size="sm" variant="ghost" @click="packages.resolveConflict('overwrite')">覆盖原作品</AppButton>
       </div>
     </AppAlertDialog>
@@ -392,6 +430,20 @@ tbody tr[aria-disabled='true'] {
   color: var(--foreground);
   font-size: 16px;
   font-weight: 500;
+}
+.recovery-paths {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.recovery-paths li + li {
+  margin-top: 8px;
 }
 .package-scroll {
   max-height: min(46vh, 26rem);

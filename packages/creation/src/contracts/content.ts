@@ -9,7 +9,9 @@ export interface Work {
 
 /** 仅作品列表附带本次读取结果，作品原始信息与导出包不保存本机故障。 */
 export interface LibraryWork extends Work {
-  issue?: { kind: 'missing' | 'unavailable'; message: string };
+  issue?:
+    | { kind: 'missing' | 'unavailable'; message: string }
+    | { kind: 'interrupted'; message: string; paths: string[]; recoveryVersion?: string };
 }
 
 export interface Entry {

@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import { existsSync } from 'node:fs';
 
 import type { CommandCommit, CommitEffect, CommitResult, CreationRepository } from '@chaptale/creation';
@@ -17,21 +17,23 @@ import type {
 import { commitCommand, readChanges, readCursor } from './commands.ts';
 import { openLibrary } from './library/database.ts';
 import { byRecentEdit, SqliteLibraryRepository } from './library/repository.ts';
-import { readSchemaVersion } from './schema.ts';
 import { openSessionIndex, type SqliteSessionIndex } from './session-index.ts';
 import {
   createWorkDatabase,
   existingWorkFile,
+  latestWorkUpdate,
   MissingWorkDatabaseError,
   openWorkDatabase,
+  readWorkFile,
   workDatabaseError,
-  workDir,
-  workSchema
+  workDatabaseFile,
+  workDir
 } from './work/database.ts';
 import { exportWorkPackage, workBackupSource, inspectWorkFiles } from './work/package/export.ts';
 import { readWorkPackage } from './work/package/format.ts';
 import {
   inspectWorkPackage,
+  interruptedWork,
   discardStagedWork,
   installStagedWork,
   listWorkSnapshots,
@@ -49,13 +51,7 @@ export async function openCreationStorage(options: { rootDir: string }): Promise
 }
 
 function withLatestUpdate(work: Work, db: Database.Database): Work {
-  const version = readSchemaVersion(db, workSchema);
-  const query =
-    version >= 2
-      ? 'SELECT max(updatedAt) AS updatedAt FROM (SELECT updatedAt FROM entries UNION ALL SELECT updatedAt FROM work_settings)'
-      : 'SELECT max(updatedAt) AS updatedAt FROM entries';
-  const { updatedAt } = db.prepare(query).get() as { updatedAt: number | null };
-  return { ...work, updatedAt: Math.max(work.updatedAt, updatedAt ?? work.createdAt) };
+  return { ...work, updatedAt: Math.max(work.updatedAt, latestWorkUpdate(db) ?? work.createdAt) };
 }
 
 /** 组装本机库与作品库；同一时间只保持当前作品的一个作品库连接。 */
@@ -76,6 +72,7 @@ class SqliteCreationRepository implements CreationRepository {
 
   createWorkDatabase(workId: string): () => void {
     if (this.current?.id === workId) throw new Error('作品库已打开，请刷新作品列表');
+    this.checkInterruptedWork(workId);
     return createWorkDatabase(this.rootDir, workId);
   }
 
@@ -177,7 +174,14 @@ class SqliteCreationRepository implements CreationRepository {
     return readWorkPackage(file);
   }
 
+  private checkInterruptedWork(workId: string): void {
+    if (!existsSync(workDatabaseFile(this.rootDir, workId)) && interruptedWork(this.rootDir, workId))
+      throw new Error('请先核对原作品目录，不能创建空白作品库或覆盖导入。备份可以另存为副本。');
+  }
+
   stageWorkPackage(file: string, workId: string, selection?: WorkFileSelection) {
+    // 展开新包前会清理同名暂存目录，必须先保护已登记作品的中断现场。
+    if (this.library.hasWork(workId)) this.checkInterruptedWork(workId);
     return stageWorkPackage(this.rootDir, file, workId, selection, () =>
       scanFiles(this.rootDir, workId, this.useWork(workId))
     );
@@ -204,9 +208,9 @@ class SqliteCreationRepository implements CreationRepository {
     return readWorkSnapshot(this.rootDir, workId);
   }
 
-  restoreWorkSnapshot(workId: string): { replaced: string; undo: () => void } {
+  restoreWorkSnapshot(workId: string, recoveryVersion?: string) {
     this.releaseWork(workId);
-    return restoreWorkSnapshot(this.rootDir, workId);
+    return restoreWorkSnapshot(this.rootDir, workId, recoveryVersion);
   }
 
   close(): void {
@@ -232,8 +236,15 @@ class SqliteCreationRepository implements CreationRepository {
     try {
       return this.readWorkDatabase(work.id, db => withLatestUpdate(work, db));
     } catch (cause) {
-      const kind = cause instanceof MissingWorkDatabaseError ? 'missing' : 'unavailable';
-      return { ...work, issue: { kind, message: workDatabaseError(cause).message } };
+      if (cause instanceof MissingWorkDatabaseError) {
+        try {
+          const issue = interruptedWork(this.rootDir, work.id) ?? { kind: 'missing' as const, message: cause.message };
+          return { ...work, issue };
+        } catch (error) {
+          return { ...work, issue: { kind: 'unavailable', message: workDatabaseError(error).message } };
+        }
+      }
+      return { ...work, issue: { kind: 'unavailable', message: workDatabaseError(cause).message } };
     }
   }
 
@@ -241,11 +252,6 @@ class SqliteCreationRepository implements CreationRepository {
   private readWorkDatabase<T>(workId: string, read: (db: Database.Database) => T): T {
     const file = existingWorkFile(this.rootDir, workId);
     if (this.current?.id === workId) return read(this.current.database);
-    const database = new Database(file, { readonly: true, fileMustExist: true });
-    try {
-      return read(database);
-    } finally {
-      database.close();
-    }
+    return readWorkFile(file, read);
   }
 }

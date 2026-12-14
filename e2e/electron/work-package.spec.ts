@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { existsSync, readdirSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -125,6 +125,45 @@ test('覆盖导入后可从作品库恢复导入前的版本', async () => {
   await page.getByRole('menuitem', { name: '作品库', exact: true }).click();
   await library.getByRole('button', { name: '长夜行', exact: true }).click({ button: 'right' });
   await expect(page.getByRole('menuitem', { name: '恢复导入前的版本', exact: true })).toHaveCount(0);
+});
+
+test('覆盖中断后保留原稿，导入备份只能另存，确认找回原目录后打开最新正文', async () => {
+  await workbench.createWork('长夜行');
+  await workbench.createDocument('第一章', '夜里下着雨。');
+  await openLibrary();
+  const file = path.join(workbench.home, '备份.chaptale');
+  await answerDialogs(file);
+  await page.getByRole('button', { name: '长夜行', exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '导出作品包', exact: true }).click();
+  await expect(notice()).toContainText('已导出《长夜行》');
+  await page.getByRole('button', { name: '长夜行', exact: true }).click();
+  await workbench.createDocument('第二章', '雨停了。');
+  await workbench.application.close();
+
+  const works = path.join(workbench.home, '.chaptale/creation/works');
+  const target = path.join(works, readdirSync(works)[0]!);
+  const original = `${target}.before-import-1700000000000`;
+  await mkdir(`${target}.importing`);
+  await rename(target, original);
+  await workbench.launch();
+  page = workbench.page;
+  await answerDialogs(file);
+  const library = page.getByRole('main', { name: '作品库' });
+  const row = library.getByRole('button', { name: /长夜行/ });
+  const dialog = page.getByRole('alertdialog');
+  await row.click();
+  await expect(dialog).toContainText(original);
+  await dialog.getByRole('button', { name: '取消' }).click();
+  expect(existsSync(target)).toBe(false);
+  await library.getByRole('button', { name: '导入作品包', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: '另存为副本' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '覆盖原作品' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await row.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '恢复原作品', exact: true }).click();
+  await dialog.getByRole('button', { name: '恢复原作品', exact: true }).click();
+  await page.getByRole('treeitem', { name: '第二章' }).click();
+  await expect(page.getByRole('textbox', { name: '文档正文', exact: true })).toHaveText('雨停了。');
 });
 
 test('作品库结构版本过新时只有这部作品打不开，重启后回到作品库并说明原因', async () => {

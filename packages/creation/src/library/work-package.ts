@@ -4,8 +4,8 @@ import { isAbsolute } from 'node:path';
 import { createEntry, insertFileEntry } from '../content/mutations.ts';
 import type {
   ImportWorkPackageInput,
+  RestoreWorkSnapshotInput,
   Work,
-  WorkCommandInput,
   WorkPackageExport,
   WorkPackageInfo,
   WorkPackageFile,
@@ -155,27 +155,31 @@ export class WorkPackageService {
     return this.repository.listWorkSnapshots();
   }
 
-  /** 换回导入前的内容和作品信息，按本次恢复时间计入备份；换下的目录交给平台移入系统回收站。 */
-  restore(input: WorkCommandInput): WorkReplacement {
-    let replaced: { replaced: string; undo: () => void } | undefined;
+  /** 恢复快照会替换作品；找回中断前的原目录则沿用本机登记和待审修改。 */
+  restore(input: RestoreWorkSnapshotInput): WorkReplacement {
+    const { commandId, workId } = input;
+    const recoveryVersion = 'recoveryVersion' in input ? input.recoveryVersion : undefined;
+    let move: ReturnType<CreationRepository['restoreWorkSnapshot']> | undefined;
     try {
       const work = this.creation.commit(
         null,
-        input.commandId,
-        ['restoreWorkSnapshot', input.workId],
+        commandId,
+        recoveryVersion ? ['recoverDirectory', workId, recoveryVersion] : ['restoreWorkSnapshot', workId],
         { kind: 'library' },
         () => {
-          if (!this.repository.library.hasWork(input.workId)) throw new Error('作品不存在');
-          const restored = { ...this.repository.readWorkSnapshot(input.workId), updatedAt: Date.now() };
-          this.replaceContent(input.workId);
+          const registered = this.repository.library.registeredWork(workId);
+          if (!registered) throw new Error('作品不存在');
+          const original = recoveryVersion ? registered : this.repository.readWorkSnapshot(workId);
+          const restored = { ...original, updatedAt: Date.now() };
+          if (!recoveryVersion) this.replaceContent(workId);
           this.repository.library.updateWork(restored);
-          replaced = this.repository.restoreWorkSnapshot(input.workId);
+          move = this.repository.restoreWorkSnapshot(workId, recoveryVersion);
           return restored;
         }
       );
-      return { work, files: replaced ? [replaced.replaced] : [] };
+      return { work, files: move?.replaced ? [move.replaced] : [] };
     } catch (error) {
-      replaced?.undo();
+      move?.undo();
       throw error;
     }
   }

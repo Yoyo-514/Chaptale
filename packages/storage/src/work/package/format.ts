@@ -150,7 +150,7 @@ export async function writePackage(
   }
 }
 
-function parseWork(raw: string): Work {
+export function parseWork(raw: string): Work {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -186,7 +186,7 @@ function parseWork(raw: string): Work {
 }
 
 /** 同路径覆盖和原地写入都可能改变来源。只取文件身份与变动时间，预览不扫描压缩内容。 */
-function fileVersion(file: string): string {
+export function fileVersion(file: string): string {
   const { dev, ino, size, mtimeNs, ctimeNs } = statSync(file, { bigint: true });
   return [dev, ino, size, mtimeNs, ctimeNs].join(':');
 }

@@ -347,7 +347,7 @@ export interface CreationRepository {
   listWorkSnapshots(): WorkSnapshot[];
   /** 最新导入前快照记录的作品信息。 */
   readWorkSnapshot(workId: string): Work;
-  /** 换回最新导入前快照；replaced 为换下的目录。 */
-  restoreWorkSnapshot(workId: string): { replaced: string; undo: () => void };
+  /** 换回快照或移回确认过的原目录；仅正常快照替换时返回换下的目录。 */
+  restoreWorkSnapshot(workId: string, recoveryVersion?: string): { replaced?: string; undo: () => void };
   close(): void;
 }

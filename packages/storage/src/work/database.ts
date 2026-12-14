@@ -5,7 +5,7 @@ import path from 'node:path';
 import { countDocumentStats } from '@chaptale/creation/text';
 
 import { receiptSchema } from '../commands.ts';
-import { prepareSchema, type SchemaPlan } from '../schema.ts';
+import { prepareSchema, readSchemaVersion, type SchemaPlan } from '../schema.ts';
 import { imageGenerationSchema } from './image-generations.ts';
 import { recordSchema } from './records.ts';
 import { relationSchema } from './relations.ts';
@@ -79,6 +79,26 @@ export function existingWorkFile(rootDir: string, workId: string): string {
   if (!stat) throw new MissingWorkDatabaseError('找不到作品数据库 work.sqlite');
   if (!stat.size) throw new Error('作品数据库为空，请找回原文件或从备份恢复');
   return file;
+}
+
+export function readWorkFile<T>(file: string, read: (db: Database.Database) => T): T {
+  const database = new Database(file, { readonly: true, fileMustExist: true });
+  try {
+    return read(database);
+  } finally {
+    database.close();
+  }
+}
+
+/** 作品列表和中断恢复按同一规则只读检查作品库，不在确认前执行迁移。 */
+export function latestWorkUpdate(db: Database.Database): number | null {
+  const version = readSchemaVersion(db, workSchema);
+  const query =
+    version >= 2
+      ? 'SELECT max(updatedAt) AS updatedAt FROM (SELECT updatedAt FROM entries UNION ALL SELECT updatedAt FROM work_settings)'
+      : 'SELECT max(updatedAt) AS updatedAt FROM entries';
+  const { updatedAt } = db.prepare(query).get() as { updatedAt: number | null };
+  return updatedAt;
 }
 
 export function openWorkDatabase(rootDir: string, workId: string): Database.Database {

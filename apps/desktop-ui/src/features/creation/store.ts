@@ -362,11 +362,27 @@ export const useCreationStore = defineStore('creation', () => {
     }
   }
 
-  async function initializeWork(id: string) {
+  function initializeWork(id: string) {
+    return openRecoveredWork(id, () =>
+      requestCreation('initializeWork', { workId: id, commandId: crypto.randomUUID() })
+    );
+  }
+
+  function recoverWork(id: string, recoveryVersion: string) {
+    return openRecoveredWork(id, () =>
+      getDesktopApi().agentHost.request('restoreWorkSnapshot', {
+        workId: id,
+        commandId: crypto.randomUUID(),
+        recoveryVersion
+      })
+    );
+  }
+
+  async function openRecoveredWork(id: string, prepare: () => Promise<unknown>) {
     busy.value = true;
     workError.value = '';
     try {
-      await requestCreation('initializeWork', { workId: id, commandId: crypto.randomUUID() });
+      await prepare();
     } catch (cause) {
       reportOpenFailure(id, cause);
       await refreshLibrary();
@@ -476,6 +492,7 @@ export const useCreationStore = defineStore('creation', () => {
     trashWork,
     replaceWork,
     initializeWork,
+    recoverWork,
     createWork,
     saveWritingGuidelines,
     createEntry,

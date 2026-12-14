@@ -3,6 +3,7 @@ import type {
   CleanupFailure,
   Entry,
   ImportWorkPackageInput,
+  RestoreWorkSnapshotInput,
   Work,
   WorkImportResult,
   WorkReplacement
@@ -146,8 +147,8 @@ export interface HostCommands {
   };
   /** 导入作品包；覆盖已有作品时属于它的会话在运行则拒绝，已打开的会话随后关闭。files 由平台移入回收站。 */
   importWorkPackage: { input: ImportWorkPackageInput; output: WorkImportResult };
-  /** 换回导入前快照，会话规则同覆盖导入。files 由平台移入回收站。 */
-  restoreWorkSnapshot: { input: { commandId: string; workId: string }; output: WorkReplacement };
+  /** 换回导入前快照或找回中断前的原目录，会话规则同覆盖导入。files 由平台移入回收站。 */
+  restoreWorkSnapshot: { input: RestoreWorkSnapshotInput; output: WorkReplacement };
   model: { input: { id: string; model: ModelRef }; output: void };
   approve: {
     input: { id: string; allow: boolean; scope?: ApprovalScope; mcpTarget?: McpApprovalRememberTarget };

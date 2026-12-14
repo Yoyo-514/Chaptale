@@ -16,6 +16,7 @@ import path from 'node:path';
 
 import { registerImportedFiles } from '@chaptale/creation';
 import type {
+  LibraryWork,
   Work,
   WorkPackageSource,
   WorkSnapshot,
@@ -23,10 +24,10 @@ import type {
   WorkPackageFile
 } from '@chaptale/creation/contracts';
 
-import { prepareSchema } from '../../schema.ts';
-import { workDatabaseFile, workDir, workSchema } from '../database.ts';
+import { prepareSchema, SchemaVersionError } from '../../schema.ts';
+import { latestWorkUpdate, readWorkFile, workDatabaseFile, workDir, workSchema } from '../database.ts';
 import { SqliteWorkRepository } from '../repository.ts';
-import { extractContent, readWorkPackage } from './format.ts';
+import { extractContent, fileVersion, parseWork, readWorkPackage } from './format.ts';
 import { packagedFiles, resource, attachment, type scanFiles } from './inventory.ts';
 
 export async function inspectWorkPackage(file: string) {
@@ -52,6 +53,46 @@ export async function inspectWorkPackage(file: string) {
 /** 覆盖导入前的作品目录：`<workId>.before-import-<时间>`，目录内 work.json 记录当时的作品信息。 */
 const snapshotMarker = '.before-import-';
 const snapshotWorkFile = 'work.json';
+const replacedMarker = '.replaced-';
+
+type InterruptedWork = Extract<LibraryWork['issue'], { kind: 'interrupted' }>;
+
+/** 只在缺库时核对换走的目录。展开中的作品包不是原件，不能用它恢复原稿。 */
+export function interruptedWork(rootDir: string, workId: string): InterruptedWork | undefined {
+  const target = workDir(rootDir, workId);
+  const works = path.dirname(target);
+  const names = readdirSync(works);
+  const prefixes = [workId + snapshotMarker, workId + replacedMarker];
+  const paths = names
+    .filter(name => prefixes.some(prefix => name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length))))
+    .map(name => path.join(works, name));
+  if (!paths.length) {
+    const staging = stagingDir(rootDir, workId);
+    if (!existsSync(staging)) return;
+    return { kind: 'interrupted', paths: [staging], message: '只找到未完成的导入，未找到原作品目录' };
+  }
+  if (existsSync(target)) paths.push(target);
+  if (paths.length > 1) return { kind: 'interrupted', paths, message: '找到多个目录，无法确定哪一份是原稿' };
+  const source = paths[0]!;
+  const metadata = path.join(source, snapshotWorkFile);
+  const file = path.join(source, 'work.sqlite');
+  try {
+    // 第一次改名后可能还没写 work.json。已经写过的必须能读出同一部作品。
+    const metaVersion = existsSync(metadata) ? fileVersion(metadata) : '';
+    if (metaVersion && parseWork(readFileSync(metadata, 'utf8')).id !== workId)
+      return { kind: 'interrupted', paths, message: '目录中的作品信息与这部作品不符' };
+    readWorkFile(file, latestWorkUpdate);
+    return {
+      kind: 'interrupted',
+      message: '作品目录切换中断，可恢复原作品',
+      paths,
+      recoveryVersion: `${path.basename(source)}:${fileVersion(file)}:${metaVersion}`
+    };
+  } catch (error) {
+    const message = error instanceof SchemaVersionError ? error.message : '无法读取原作品的数据库或作品信息';
+    return { kind: 'interrupted', paths, message };
+  }
+}
 
 function stagingDir(rootDir: string, workId: string): string {
   return `${workDir(rootDir, workId)}.importing`;
@@ -256,37 +297,50 @@ export function listWorkSnapshots(rootDir: string): WorkSnapshot[] {
     const createdAt = Number(name.slice(at + snapshotMarker.length));
     if (createdAt > (latest.get(workId) ?? 0)) latest.set(workId, createdAt);
   }
-  return [...latest].map(([workId, createdAt]) => ({ workId, createdAt }));
+  return [...latest]
+    .filter(([workId]) => existsSync(workDatabaseFile(rootDir, workId)))
+    .map(([workId, createdAt]) => ({ workId, createdAt }));
 }
 
 export function readWorkSnapshot(rootDir: string, workId: string): Work {
   const snapshot = workSnapshotDirs(rootDir, workId)[0];
   if (!snapshot) throw new Error('这部作品没有导入前的内容');
+  if (!existsSync(workDatabaseFile(rootDir, workId))) throw new Error('作品目录已变化，请回到作品库核对原件');
   return JSON.parse(readFileSync(path.join(snapshot, snapshotWorkFile), 'utf8')) as Work;
 }
 
-/** 换回最新的导入前快照；当前目录改名后返回，由平台移入系统回收站。返回撤销函数供作品库提交失败时换回。 */
-export function restoreWorkSnapshot(rootDir: string, workId: string): { replaced: string; undo: () => void } {
-  const snapshot = workSnapshotDirs(rootDir, workId)[0];
-  if (!snapshot) throw new Error('这部作品没有导入前的内容');
+/** 换回原目录；仅正常快照替换会有换下的目录。本机事务失败时将各目录还原到移动前的位置。 */
+export function restoreWorkSnapshot(rootDir: string, workId: string, recoveryVersion?: string) {
   const target = workDir(rootDir, workId);
-  const replaced = `${target}.replaced-${Date.now()}`;
-  const work = readFileSync(path.join(snapshot, snapshotWorkFile));
-  renameSync(target, replaced);
+  let snapshot: string;
+  let replaced: string | undefined;
+  if (recoveryVersion) {
+    const pending = interruptedWork(rootDir, workId);
+    if (pending?.recoveryVersion !== recoveryVersion) throw new Error('原作品目录已变化，请刷新作品库后重新确认');
+    snapshot = pending.paths[0]!;
+  } else {
+    const latest = workSnapshotDirs(rootDir, workId)[0];
+    if (!latest) throw new Error('这部作品没有导入前的内容');
+    snapshot = latest;
+    replaced = `${target}${replacedMarker}${Date.now()}`;
+  }
+  const metadata = path.join(snapshot, snapshotWorkFile);
+  const work = existsSync(metadata) ? readFileSync(metadata) : undefined;
+  if (replaced) renameSync(target, replaced);
   try {
     renameSync(snapshot, target);
-    rmSync(path.join(target, snapshotWorkFile));
+    if (work) rmSync(path.join(target, snapshotWorkFile));
   } catch (error) {
     if (existsSync(target) && !existsSync(snapshot)) renameSync(target, snapshot);
-    renameSync(replaced, target);
+    if (replaced) renameSync(replaced, target);
     throw error;
   }
   return {
     replaced,
     undo: () => {
-      writeFileSync(path.join(target, snapshotWorkFile), work);
+      if (work) writeFileSync(path.join(target, snapshotWorkFile), work);
       renameSync(target, snapshot);
-      renameSync(replaced, target);
+      if (replaced) renameSync(replaced, target);
     }
   };
 }

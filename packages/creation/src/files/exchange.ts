@@ -56,7 +56,7 @@ const fileInputs = {
     selection: Type.Optional(object({ include: Type.Array(id), local: Type.Array(id), reuse: Type.Array(id) }))
   }),
   listWorkSnapshots: object({}),
-  restoreWorkSnapshot: object({ commandId: id, workId: id }),
+  restoreWorkSnapshot: object({ commandId: id, workId: id, recoveryVersion: Type.Optional(id) }),
   exportFiles: object({
     workId: id,
     directory: id,

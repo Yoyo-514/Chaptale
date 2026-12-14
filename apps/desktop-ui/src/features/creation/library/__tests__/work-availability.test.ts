@@ -23,6 +23,27 @@ const broken: LibraryWork = {
   title: '远山',
   issue: { kind: 'unavailable', message: '作品数据库损坏，请从备份恢复' }
 };
+const interrupted: LibraryWork = {
+  ...good,
+  id: 'interrupted',
+  title: '旧渡口',
+  issue: {
+    kind: 'interrupted',
+    message: '可恢复原作品',
+    paths: ['C:/作品/旧渡口.before-import-1'],
+    recoveryVersion: '原目录版本'
+  }
+};
+const uncertain: LibraryWork = {
+  ...good,
+  id: 'uncertain',
+  title: '故园',
+  issue: {
+    kind: 'interrupted',
+    message: '找到多个作品目录',
+    paths: ['C:/作品/故园.before-import-1', 'C:/作品/故园.replaced-2']
+  }
+};
 let wrapper: VueWrapper;
 
 afterEach(() => {
@@ -32,8 +53,18 @@ afterEach(() => {
 
 async function start(activeWorkId: string | null, trashed: TrashedWork[] = []) {
   const initialized: string[] = [];
-  const works = [good, missing, broken];
+  const works = [good, missing, broken, interrupted, uncertain];
+  const restored: unknown[] = [];
   window.chaptaleDesktop = {
+    agentHost: {
+      request: async (method: string, input: { workId: string }) => {
+        restored.push(structuredClone({ method, input }));
+        const work = works.find(item => item.id === input.workId)!;
+        const ready = { ...work, issue: undefined };
+        works[works.indexOf(work)] = ready;
+        return { work: ready, files: [] };
+      }
+    },
     creation: {
       subscribe: () => () => {},
       onDisconnected: () => () => {},
@@ -75,7 +106,7 @@ async function start(activeWorkId: string | null, trashed: TrashedWork[] = []) {
   wrapper = mount(WorksLibrary, { attachTo: document.body });
   await creation.connect();
   await flushPromises();
-  return { creation, initialized };
+  return { creation, initialized, restored };
 }
 
 async function openRow(title: string) {
@@ -146,6 +177,43 @@ it('缺库启动不自动建库，取消保留原状，明确确认后才打开�
   expect(creation.workId).toBe(missing.id);
   expect(creation.workError).toBe('');
   expect(creation.work?.issue).toBeUndefined();
+});
+
+it('原目录唯一时先显示位置，取消不移动，确认后只恢复这一版并打开原作', async () => {
+  const { creation, initialized, restored } = await start(interrupted.id);
+  expect(restored).toEqual([]);
+  await openRow(interrupted.title);
+  const dialog = document.body.querySelector('[role="alertdialog"]');
+  expect(dialog?.textContent).toContain('《旧渡口》');
+  expect(dialog?.textContent).toContain('C:/作品/旧渡口.before-import-1');
+  expect(dialog?.textContent).not.toContain('空白');
+  await choose('取消');
+  expect(restored).toEqual([]);
+  await openRow(interrupted.title);
+  await choose('恢复原作品');
+  expect(restored).toEqual([
+    {
+      method: 'restoreWorkSnapshot',
+      input: { commandId: expect.any(String), workId: interrupted.id, recoveryVersion: '原目录版本' }
+    }
+  ]);
+  expect(initialized).toEqual([]);
+  expect(creation.workId).toBe(interrupted.id);
+  expect(creation.workError).toBe('');
+  expect(creation.work?.issue).toBeUndefined();
+});
+
+it('多个可能的原件只列出位置，不提供空白建库和直接恢复', async () => {
+  const { creation, initialized, restored } = await start(null);
+  await openRow(uncertain.title);
+  const dialog = document.body.querySelector('[role="dialog"]');
+  expect(dialog?.textContent).toContain('C:/作品/故园.before-import-1');
+  expect(dialog?.textContent).toContain('C:/作品/故园.replaced-2');
+  expect(dialog?.textContent).not.toMatch(/创建空白作品库|恢复原作品/);
+  expect(document.body.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(creation.workId).toBeNull();
+  expect(restored).toEqual([]);
+  expect(initialized).toEqual([]);
 });
 
 it('切换失败时仍保留当前作品，错误提示点名目标作品', async () => {
