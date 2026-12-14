@@ -138,6 +138,8 @@ export interface LibraryRepository {
   hasWork(workId: string): boolean;
   /** 只查询本机登记信息，不打开作品数据库。 */
   registeredWork(workId: string): Work | undefined;
+  /** 只列正常作品的本机登记，不派生最近编辑时间和读取状态。 */
+  listRegisteredWorks(): Work[];
   /** 按 ID 读取单部正常作品，只为目标作品派生更新时间；回收站中的作品返回 undefined。 */
   getWork(workId: string): Work | undefined;
   insertWork(work: Work): void;

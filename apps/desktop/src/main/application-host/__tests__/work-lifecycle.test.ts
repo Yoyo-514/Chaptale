@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 
 import type { HistoryItem, HostCommands } from '@chaptale/agent-host/protocol';
@@ -40,6 +41,34 @@ async function deleteSessions(...sessionIds: string[]) {
     input: { sessionIds }
   })) as HostCommands['deleteSessions']['output'];
 }
+
+it('在一部作品里新建、列出和重开会话不打开其他作品的数据库', async () => {
+  const other = value(
+    creation.executeAuthor({ method: 'createWork', input: { commandId: randomUUID(), title: '渡口', kind: 'novel' } })
+  );
+  // WAL 模式下，即使只读打开作品库，SQLite 也会在旁边生成日志文件。
+  const otherDb = join(root, 'creation', 'works', other.id, 'work.sqlite');
+  const wal = `${otherDb}-wal`;
+  const db = new DatabaseSync(otherDb);
+  db.exec('PRAGMA journal_mode = WAL');
+  db.close();
+  expect(existsSync(wal)).toBe(false);
+
+  await ownSession();
+  const session = host.liveSession(id)!;
+  session.sessionManager.appendMessage({ role: 'user', content: '渡口起了雾', timestamp: Date.now() });
+  const file = session.sessionFile!;
+  await host.execute({ method: 'close', input: { id } });
+  expect(existsSync(wal)).toBe(false);
+
+  const items = (await host.execute({ method: 'history', input: undefined })) as HistoryItem[];
+  expect(items.find(item => item.file === file)?.workId).toBe(workId);
+  expect(existsSync(wal)).toBe(false);
+
+  const reopened = await host.execute({ method: 'open', input: { file } });
+  expect(host.snapshot().sessions.find(item => item.id === reopened)?.workId).toBe(workId);
+  expect(existsSync(wal)).toBe(false);
+});
 
 it('删除会话时拒绝其全部待审修改、清除查看位置、关闭会话，并返回待移入回收站的历史目录', async () => {
   const runtime = await restartWithTools([]);

@@ -14,17 +14,9 @@ export class SessionWorks {
     this.defaultCwd = defaultCwd;
   }
 
-  /** 未装配作品应用时没有作品。 */
-  all() {
-    if (!this.creation) return [];
-    const works = this.creation.executeAuthor({ method: 'listWorks', input: {} });
-    if (!works.ok) throw new Error(works.error.message);
-    return works.value;
-  }
-
   find(workId: string | null): SessionWork {
     if (workId === null) return null;
-    const work = this.all().find(item => item.id === workId);
+    const work = this.creation?.registeredWork(workId);
     return work ? { id: work.id, title: work.title } : null;
   }
 

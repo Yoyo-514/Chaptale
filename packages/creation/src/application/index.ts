@@ -14,6 +14,7 @@ import type {
   CreationResult,
   Entry,
   SearchWorkInput,
+  Work,
   WorkSearchPage
 } from '../contracts/index.ts';
 import { DraftConflictError, EntryLocationConflictError, RevisionConflictError } from '../errors.ts';
@@ -39,6 +40,7 @@ type AgentValue = Extract<CreationAgentCommands[keyof CreationAgentCommands]['ou
 
 /** 应用入口固定调用身份，校验请求并协调领域服务。 */
 export class CreationApplication {
+  private readonly repository: CreationRepository;
   private readonly service: CreationService;
   private readonly review: ReviewService;
   private readonly agent: CreationAgentService;
@@ -84,7 +86,20 @@ export class CreationApplication {
     }
   }
 
-  /** 供宿主列出备份历史时定位作品目录；纯查询，不创建目录。 */
+  /** 宿主核对会话归属时只查本机登记，不打开作品库计算最近编辑时间。 */
+  registeredWork(workId: string): Work | undefined {
+    return this.repository.library.registeredWork(workId);
+  }
+
+  /** 一次取齐已登记作品的文件目录，列历史时不再逐部查验归属。 */
+  registeredWorkFileDirs(): { workId: string; filesDir: string }[] {
+    return this.repository.library.listRegisteredWorks().map(({ id }) => ({
+      workId: id,
+      filesDir: this.repository.work(id).filesDir()
+    }));
+  }
+
+  /** 供宿主定位单部作品的文件目录；纯查询，不创建目录。 */
   workFilesDir(workId: string): string {
     return this.service.workFilesDir(workId);
   }
@@ -99,6 +114,7 @@ export class CreationApplication {
   }
 
   constructor(repository: CreationRepository) {
+    this.repository = repository;
     this.service = new CreationService(repository);
     this.review = new ReviewService(repository, this.service);
     this.trash = new TrashService(repository, this.service, this.review);

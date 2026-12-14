@@ -56,6 +56,10 @@ import { latestLeafThrough } from './session-tree.ts';
 /** 未归属会话所在的子目录；作品 ID 不会与它重名。 */
 const unassignedFolder = 'unassigned';
 
+// 作品包恢复的只读历史与作品文件目录同级。
+const archiveFolder = 'history';
+const archiveDir = (filesDir: string) => join(dirname(filesDir), archiveFolder);
+
 // 副本保留原生 JSONL 的会话 ID；历史列表和删除操作要能区分它与原会话。
 const archiveId = (workId: string, file: string) => `backup:${workId}:${basename(file)}`;
 
@@ -226,10 +230,10 @@ export class HostSessions {
 
   /** 同一历史文件只打开一次；正在打开时共用同一次操作。 */
   openFile(file: string): Promise<string> {
-    const { creation, works } = this.options;
-    const archive = works.all().find(work => this.archiveDir(work.id) === dirname(file));
-    const workId = archive ? archive.id : this.workIdOf(file);
-    if (creation && workId) return creation.useWork(workId, () => this.openHistory(file, workId, !!archive));
+    const { creation } = this.options;
+    const archive = this.archiveWorkId(file);
+    const workId = archive ?? this.workIdOf(file);
+    if (creation && workId) return creation.useWork(workId, () => this.openHistory(file, workId, archive !== null));
     return this.openHistory(file, workId, false);
   }
 
@@ -259,24 +263,29 @@ export class HostSessions {
     this.options.emit({ kind: 'closed', id });
   }
 
-  /** 作品备份里恢复出来的会话历史，与作品技能目录同级。 */
-  private archiveDir(workId: string): string {
-    return join(dirname(this.options.creation!.workFilesDir(workId)), 'history');
+  /** 目录名只提供候选 ID，须与已登记作品的完整归档路径相符。 */
+  private archiveWorkId(file: string): string | null {
+    const { creation } = this.options;
+    const dir = dirname(file);
+    if (!creation || basename(dir) !== archiveFolder) return null;
+    const workId = basename(dirname(dir));
+    return creation.registeredWork(workId) && archiveDir(creation.workFilesDir(workId)) === dir ? workId : null;
   }
 
   /** 存放历史的目录：会话目录下按作品分的子目录，以及各作品备份里恢复出来的历史目录。 */
   private async historyDirs(): Promise<
     ({ dir: string; archive: false; workId: string | null } | { dir: string; archive: true; workId: string })[]
   > {
-    const { sessionDir, works } = this.options;
+    const { sessionDir, creation } = this.options;
     const folders = (await readdir(sessionDir, { withFileTypes: true })).filter(item => item.isDirectory());
+    const archives = creation ? creation.registeredWorkFileDirs() : [];
     return [
       ...folders.map(folder => ({
         dir: join(sessionDir, folder.name),
         archive: false as const,
         workId: folder.name === unassignedFolder ? null : folder.name
       })),
-      ...works.all().map(work => ({ dir: this.archiveDir(work.id), archive: true as const, workId: work.id }))
+      ...archives.map(({ filesDir, workId }) => ({ dir: archiveDir(filesDir), archive: true as const, workId }))
     ];
   }
 

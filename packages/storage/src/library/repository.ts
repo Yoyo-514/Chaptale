@@ -75,13 +75,18 @@ export class SqliteLibraryRepository implements LibraryRepository {
       .run(work);
   }
 
-  listWorks(): LibraryWork[] {
-    const works = this.database
+  listRegisteredWorks(): Work[] {
+    return this.database
       .prepare(
         'SELECT id, title, kind, createdAt, updatedAt FROM works WHERE id NOT IN (SELECT workId FROM work_trash)'
       )
       .all() as Work[];
-    return works.map(this.inspect).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+  }
+
+  listWorks(): LibraryWork[] {
+    return this.listRegisteredWorks()
+      .map(this.inspect)
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
   }
 
   listTrashedWorks(): TrashedWork[] {

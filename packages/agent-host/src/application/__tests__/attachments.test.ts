@@ -437,22 +437,20 @@ it('排队与撤回、编辑分叉（复用 existing 附件与失败前校验）
 });
 
 it('未归属会话归入作品迁移附件目录，备份只读历史可通过原生会话 ID 定位附件', async () => {
-  const workDir = join(root, 'works', 'work-1');
+  const now = Date.now();
+  const work = { id: 'work-1', title: '测试作品', kind: 'novel', createdAt: now, updatedAt: now } as const;
+  const workDir = join(root, 'works', work.id);
+  const filesDir = join(workDir, 'files');
   const backupDir = join(workDir, 'history');
   await mkdir(backupDir, { recursive: true });
 
-  // 最小 CreationApplication 桩，仅提供 listWorks / listReviewResults / forgetSessions 供 assignSession 与备份目录发现。
   const fakeCreation = {
     useWork: (_workId: string, run: () => Promise<unknown>) => run(),
-    workFilesDir: () => join(workDir, 'files'),
+    registeredWork: (workId: string) => (workId === work.id ? work : undefined),
+    registeredWorkFileDirs: () => [{ workId: work.id, filesDir }],
+    workFilesDir: () => filesDir,
     execute: async () => ({ ok: true, value: workDir }),
     executeAuthor: (cmd: { method: string }) => {
-      if (cmd.method === 'listWorks') {
-        return {
-          ok: true,
-          value: [{ id: 'work-1', title: '测试作品', path: workDir, updatedAt: Date.now() }]
-        };
-      }
       if (cmd.method === 'readWritingGuidelines') {
         return { ok: true, value: '' };
       }
