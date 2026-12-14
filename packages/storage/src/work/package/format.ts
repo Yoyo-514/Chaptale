@@ -119,13 +119,13 @@ export async function writePackage(
   }
   const database = new Database(file);
   try {
+    database.exec('BEGIN');
     database.pragma(`user_version = ${version}`);
     database.exec(packageSchema);
     database
       .prepare('INSERT INTO package_meta VALUES (?, ?, ?)')
       .run(packageFormat, JSON.stringify(work), JSON.stringify({ ...summary, inventory }));
     const insert = database.prepare('INSERT INTO package_content (data) VALUES (?)');
-    database.exec('BEGIN');
     await pipeline(
       createReadStream(content),
       createZstdCompress({ params: compression, pledgedSrcSize: statSync(content).size }),

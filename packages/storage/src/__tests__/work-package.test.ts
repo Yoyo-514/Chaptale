@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -762,6 +762,31 @@ it('作品包元数据中的作品 ID 越界或缺少字段时在文件操作前
   }
   expect(await readFile(join(adjacent, 'keep.txt'), 'utf8')).toBe('原样保留');
   expect(readdirSync(join(rootDir, 'works'))).toEqual([]);
+});
+
+it('覆盖导出时选中的文件已被移走，原包保持不变，放回文件后可重试', async () => {
+  const { app, work, rootDir } = await source();
+  const workId = work.id;
+  const path = await exportPackage(app, workId);
+  const original = await readFile(path);
+  const sketch = join(rootDir, 'works', workId, 'files', '草图.txt');
+  const moved = join(rootDir, '草图.txt');
+  await writeFile(sketch, '城门外的渡口');
+  const plan = ok(await app.execute({ method: 'inspectWorkFiles', input: { workId } }));
+  const include = plan.unlinked.map(file => file.key);
+  const overwrite = () => app.execute({ method: 'exportWorkPackage', input: { workId, path, include } });
+
+  await rename(sketch, moved);
+  expect(await overwrite()).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining('选中的未关联文件已变化') }
+  });
+  expect((await readFile(path)).equals(original)).toBe(true);
+
+  await rename(moved, sketch);
+  ok(await overwrite());
+  const updated = ok(await app.execute({ method: 'inspectWorkPackage', input: { path } }));
+  expect(updated.inventory.unlinked).toMatchObject([{ name: '草图.txt' }]);
 });
 
 it('手动导出不触碰目标旁的同名占位文件，并发导出互不干扰', async () => {

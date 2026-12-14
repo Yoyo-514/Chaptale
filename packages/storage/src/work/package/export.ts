@@ -125,8 +125,8 @@ export async function exportWorkPackage(
     const target = new Database(content);
     let result: ReturnType<typeof archiveFiles>;
     try {
-      target.exec(contentSchema);
       result = target.transaction(() => {
+        target.exec(contentSchema);
         archiveSkills(target, skills);
         return archiveFiles(target, rootDir, work.id, include);
       })();
