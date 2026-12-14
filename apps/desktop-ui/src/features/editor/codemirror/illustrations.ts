@@ -1,4 +1,11 @@
-import { StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state';
+import {
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+  type Extension,
+  type Line,
+  type Transaction
+} from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 
 import { formatIllustration, parseIllustration, type Illustration } from '@chaptale/creation/text';
@@ -15,26 +22,17 @@ export interface IllustrationOptions {
   peek: (entryId: string) => IllustrationImage | undefined;
   /** 拖入或粘贴图片；after 为插入位置所在行的行尾偏移。 */
   drop: (event: DragEvent | ClipboardEvent, after: number) => boolean;
-  /** 双击缩略图放大。 */
+  /** 单击缩略图放大。 */
   preview: (entryId: string) => void;
 }
 
 class IllustrationWidget extends WidgetType {
-  private readonly illustration: Illustration;
+  readonly illustration: Illustration;
   private readonly options: IllustrationOptions;
-  private readonly generation: number;
-  constructor(illustration: Illustration, options: IllustrationOptions, generation: number) {
+  constructor(illustration: Illustration, options: IllustrationOptions) {
     super();
     this.illustration = illustration;
     this.options = options;
-    this.generation = generation;
-  }
-  override eq(other: IllustrationWidget) {
-    return (
-      other.illustration.entryId === this.illustration.entryId &&
-      other.illustration.caption === this.illustration.caption &&
-      other.generation === this.generation
-    );
   }
   override toDOM(view: EditorView) {
     const figure = document.createElement('figure');
@@ -50,7 +48,7 @@ class IllustrationWidget extends WidgetType {
     // 短文稿的内容区高度固定，编辑器察觉不到部件变高，行号与当前行高亮会错位；
     // 读取完成后重建插图部件，由编辑器重新测量。
     void this.options.load(this.illustration.entryId).then(() => {
-      if (figure.isConnected) reloadIllustrations(view);
+      if (figure.isConnected) view.dispatch({ effects: reload.of(this.illustration.entryId) });
     });
     return figure;
   }
@@ -80,26 +78,61 @@ class IllustrationWidget extends WidgetType {
   }
 }
 
-/** 光标不在插图行时，把整行替换为缩略图与说明；光标进入时显示原文。 */
-function illustrationDecorations(state: EditorState, options: IllustrationOptions, generation: number): DecorationSet {
-  if (!options.render) return Decoration.none;
-  const ranges = [];
-  for (let number = 1; number <= state.doc.lines; number += 1) {
-    const line = state.doc.line(number);
-    const illustration = parseIllustration(line.text);
-    if (!illustration) continue;
-    if (state.selection.ranges.some(range => range.from <= line.to && range.to >= line.from)) continue;
-    ranges.push(
-      Decoration.replace({ widget: new IllustrationWidget(illustration, options, generation), block: true }).range(
-        line.from,
-        line.to
-      )
-    );
-  }
-  return Decoration.set(ranges);
+function thumbnail(illustration: Illustration, options: IllustrationOptions) {
+  return Decoration.replace({ widget: new IllustrationWidget(illustration, options), block: true });
 }
 
-const reload = StateEffect.define<null>();
+function addLine(ranges: RangeSetBuilder<Decoration>, line: Line, options: IllustrationOptions) {
+  const illustration = parseIllustration(line.text);
+  if (illustration) ranges.add(line.from, line.to, thumbnail(illustration, options));
+}
+
+/** 按顺序合并旧插图和修改过的行，批量替换也只遍历一次旧插图。 */
+function updateLines(all: DecorationSet, transaction: Transaction, options: IllustrationOptions) {
+  const ranges = new RangeSetBuilder<Decoration>();
+  const doc = transaction.newDoc;
+  const previous = all.iter();
+  let offset = 0;
+  let nextLine = 0;
+
+  function keepBefore(end: number) {
+    while (previous.value && previous.to < end) {
+      ranges.add(previous.from + offset, previous.to + offset, previous.value);
+      previous.next();
+    }
+  }
+
+  transaction.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+    // 行首和行尾也算命中：插入文字或删掉相邻换行，都可能让插图不再独占一行。
+    keepBefore(fromA);
+    while (previous.value && previous.from <= toA) previous.next();
+    offset = toB - toA;
+
+    // 同一行可能有多处修改，只解析一次最终文字。
+    nextLine = Math.max(nextLine, fromB);
+    while (nextLine <= toB) {
+      const line = doc.lineAt(nextLine);
+      addLine(ranges, line, options);
+      nextLine = line.to + 1;
+    }
+  });
+  keepBefore(transaction.changes.length + 1);
+  return ranges.finish();
+}
+
+/** 读取完成只替换这张图片的部件；图片缓存整体失效时才重建全部已识别的插图。 */
+const reload = StateEffect.define<string | null>();
+function refreshImages(all: DecorationSet, entryId: string | null, options: IllustrationOptions) {
+  const ranges = new RangeSetBuilder<Decoration>();
+  for (const cursor = all.iter(); cursor.value; cursor.next()) {
+    const { value, from, to } = cursor;
+    const { illustration } = value.spec.widget as IllustrationWidget;
+    const updated = entryId === null || illustration.entryId === entryId;
+    ranges.add(from, to, updated ? thumbnail(illustration, options) : value);
+  }
+  return ranges.finish();
+}
+
 /** 图片条目进出回收站后重新读取全部插图。 */
 export function reloadIllustrations(view: EditorView) {
   view.dispatch({ effects: reload.of(null) });
@@ -129,18 +162,31 @@ function acceptsDrop(event: DragEvent) {
 }
 
 export function illustrations(options: IllustrationOptions): Extension {
-  let generation = 0;
   const decorations = StateField.define<DecorationSet>({
-    create: state => illustrationDecorations(state, options, generation),
-    update(value, transaction) {
-      if (transaction.effects.some(effect => effect.is(reload))) generation += 1;
-      else if (!transaction.docChanged && !transaction.selection) return value.map(transaction.changes);
-      return illustrationDecorations(transaction.state, options, generation);
+    create(state) {
+      const ranges = new RangeSetBuilder<Decoration>();
+      for (let i = 1; i <= state.doc.lines; i += 1) addLine(ranges, state.doc.line(i), options);
+      return ranges.finish();
     },
-    provide: field => EditorView.decorations.from(field)
+    update(all, transaction) {
+      if (transaction.docChanged) all = updateLines(all, transaction, options);
+      for (const effect of transaction.effects) {
+        if (effect.is(reload)) all = refreshImages(all, effect.value, options);
+      }
+      return all;
+    },
+    // 保留全部插图位置。选区触及的插图暂时显示原文，光标移开后直接复用原部件。
+    provide: field =>
+      EditorView.decorations.compute([field, 'selection'], state => {
+        let visible = state.field(field);
+        for (const { from, to } of state.selection.ranges) {
+          visible = visible.update({ filterFrom: from, filterTo: to, filter: () => false });
+        }
+        return visible;
+      })
   });
   return [
-    decorations,
+    options.render ? decorations : [],
     dropLine,
     EditorView.domEventHandlers({
       dragover(event, view) {
