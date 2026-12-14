@@ -210,7 +210,7 @@ it('封面只能选资料中的图片文件条目，随属性保存', async () =
   ).toEqual({ type: '人物', aliases: [], tags: [], cover: image!.id });
 });
 
-async function exportMarkdown({ app, work, rootDir }: Awaited<ReturnType<typeof workspace>>, content: string) {
+async function prepareMarkdownExport({ app, work, rootDir }: Awaited<ReturnType<typeof workspace>>, content: string) {
   const chapter = value(
     app().executeAuthor({
       method: 'createEntry',
@@ -228,19 +228,46 @@ async function exportMarkdown({ app, work, rootDir }: Awaited<ReturnType<typeof 
   );
   const output = join(rootDir, 'export');
   await mkdir(output);
-  const report = value(
-    await app().execute({
-      method: 'exportFiles',
-      input: {
-        workId: work.id,
-        directory: output,
-        target: { kind: 'document', documentId: chapter.id, format: 'markdown' }
-      }
-    })
-  );
-  expect(report.failure).toBeNull();
-  return { output, markdown: await readFile(report.paths[0]!, 'utf8') };
+  const exportChapter = async () => {
+    const report = value(
+      await app().execute({
+        method: 'exportFiles',
+        input: {
+          workId: work.id,
+          directory: output,
+          target: { kind: 'document', documentId: chapter.id, format: 'markdown' }
+        }
+      })
+    );
+    expect(report.failure).toBeNull();
+    return readFile(report.paths[0]!, 'utf8');
+  };
+  return { output, exportChapter };
 }
+
+it('导出开始后移入回收站或恢复的插图，从下次导出起生效', async () => {
+  const context = await workspace();
+  const { app, work, source, add } = context;
+  const workId = work.id;
+  const [image] = (await add([await source('城门.png', '原图')])).entries;
+  const { output, exportChapter } = await prepareMarkdownExport(context, `![城门](entry:${image!.id})`);
+
+  const beforeTrash = exportChapter();
+  value(
+    app().executeAuthor({ method: 'trashEntries', input: { commandId: randomUUID(), workId, entryIds: [image!.id] } })
+  );
+  expect(await beforeTrash).toBe('# 彩页\n\n![城门](<彩页/城门.png>)');
+  expect(await readFile(join(output, '彩页', '城门.png'), 'utf8')).toBe('原图');
+
+  const [batch] = value(app().executeAuthor({ method: 'listTrash', input: { workId } }));
+  const beforeRestore = exportChapter();
+  value(
+    app().executeAuthor({ method: 'restoreTrash', input: { commandId: randomUUID(), workId, batchId: batch!.id } })
+  );
+  expect(await beforeRestore).toBe('# 彩页\n\n[插图：城门]');
+  expect(existsSync(join(output, '彩页 (2)'))).toBe(false);
+  expect(await exportChapter()).toBe('# 彩页\n\n![城门](<彩页 (3)/城门.png>)');
+});
 
 it('Markdown 插图按目标盘避让同名和已有编号，每个链接读回原图，同一条目只复制一次', async () => {
   const context = await workspace();
@@ -256,7 +283,8 @@ it('Markdown 插图按目标盘避让同名和已有编号，每个链接读回�
   const { entries, failure } = await context.add(paths);
   expect(failure).toBeNull();
   const content = [0, 1, 2, 0, 3, 0].map(i => `![图](entry:${entries[i]!.id})`).join('\n');
-  const { output, markdown } = await exportMarkdown(context, content);
+  const { output, exportChapter } = await prepareMarkdownExport(context, content);
+  const markdown = await exportChapter();
   const links = Array.from(markdown.matchAll(/!\[图\]\(<([^>]+)>\)/g), match => match[1]!);
   const files = await Promise.all(links.map(link => readFile(join(output, link))));
   expect(files).toEqual([1, 2, 3, 1, 4, 1].map(byte => Buffer.from([byte])));
@@ -278,7 +306,8 @@ it('导出 Markdown 时插图图片复制到同名文件夹并改为相对路径
   const { app, work, source, add } = context;
   const [image] = (await add([await source('城门 1.png', 'img')])).entries;
   const content = ['开头。', `![城门](entry:${image!.id})`, '![失效](entry:missing)', '结尾。'].join('\n');
-  const { output, markdown } = await exportMarkdown(context, content);
+  const { output, exportChapter } = await prepareMarkdownExport(context, content);
+  const markdown = await exportChapter();
   expect(markdown).toBe(['# 彩页', '', '开头。', '![城门](<彩页/城门 1.png>)', '[插图：失效]', '结尾。'].join('\n'));
   expect(await readFile(join(output, '彩页', '城门 1.png'), 'utf8')).toBe('img');
   const book = value(

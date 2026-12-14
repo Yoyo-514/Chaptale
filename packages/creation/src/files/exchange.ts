@@ -248,12 +248,10 @@ function assetDirectory(path: string): string {
   return path.slice(0, -extname(path).length);
 }
 
-function hasMarkdownImages(service: CreationService, workId: string, content: string): boolean {
-  const entries = service.listEntries(workId);
+function hasMarkdownImages(content: string, files: ReadonlyMap<string, Entry>): boolean {
   for (const line of content.split('\n')) {
     const illustration = parseIllustration(line.replace(/\r$/, ''));
-    if (!illustration) continue;
-    if (entries.find(entry => entry.id === illustration.entryId)?.kind === 'file') return true;
+    if (illustration && files.has(illustration.entryId)) return true;
   }
   return false;
 }
@@ -281,7 +279,7 @@ async function* exportLines(
   service: CreationService,
   workId: string,
   content: string,
-  markdown: boolean,
+  files: ReadonlyMap<string, Entry>,
   path: string,
   copied: Map<string, string>
 ): AsyncGenerator<string> {
@@ -293,8 +291,8 @@ async function* exportLines(
       yield line;
       continue;
     }
-    const image = markdown ? service.listEntries(workId).find(entry => entry.id === illustration.entryId) : undefined;
-    if (image?.kind !== 'file') {
+    const image = files.get(illustration.entryId);
+    if (!image) {
       yield `[插图：${illustration.caption}]`;
       continue;
     }
@@ -318,6 +316,11 @@ export async function exportFiles(service: CreationService, input: ExportFilesIn
       : manuscriptOrder(entries);
   if (!selected.some(entry => entry.kind === 'document')) throw new Error('没有可导出的文稿或资料');
   const format = target.kind === 'book' ? 'txt' : target.format;
+  // 预留附件目录和复制插图共用开始时的文件条目，期间移入回收站或恢复的图片从下次导出起生效。
+  const files = new Map<string, Entry>();
+  if (format === 'markdown') {
+    for (const entry of entries) if (entry.kind === 'file') files.set(entry.id, entry);
+  }
   // 导出固定所选修订，异步磁盘写入期间的保存不会混入这次输出。
   const contents = (items: Entry[]) =>
     async function* (path: string): AsyncGenerator<string> {
@@ -329,7 +332,7 @@ export async function exportFiles(service: CreationService, input: ExportFilesIn
         if (entry.kind !== 'document') continue;
         yield '\n\n';
         if (entry.format === 'markdown')
-          yield* exportLines(service, input.workId, revision.snapshot.content!, format === 'markdown', path, copied);
+          yield* exportLines(service, input.workId, revision.snapshot.content!, files, path, copied);
         else yield revision.snapshot.content!;
       }
     };
@@ -349,9 +352,7 @@ export async function exportFiles(service: CreationService, input: ExportFilesIn
         } else {
           const revision = service.readRevision(input.workId, entry.revisionId);
           const reserveAssets =
-            format === 'markdown' &&
-            entry.format === 'markdown' &&
-            hasMarkdownImages(service, input.workId, revision.snapshot.content!);
+            files.size > 0 && entry.format === 'markdown' && hasMarkdownImages(revision.snapshot.content!, files);
           report.paths.push(
             await writeExport(directory, entry.title, format === 'txt' ? 'txt' : 'md', contents([entry]), reserveAssets)
           );
