@@ -220,6 +220,28 @@
   min-width: 0;
   flex: 1;
 }
+.agent-settings-fields {
+  box-sizing: border-box;
+  padding: 16px;
+}
+.agent-settings-footer {
+  display: flex;
+  min-height: 56px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+// 提示与按钮共用一行。两行文字占一个按钮的高度，更长的消息在原位滚动。
+.agent-settings-footer > .app-notice {
+  min-width: 0;
+  max-height: var(--control-height-sm);
+  overflow: auto;
+  padding: 0;
+  line-height: calc(var(--control-height-sm) / 2);
+}
 .agent-subpage {
   display: flex;
   min-height: 0;

@@ -6,6 +6,7 @@ import type { EmbeddingSettingsSave, EmbeddingSettingsView } from '@chaptale/age
 import { AppButton } from '@/components/AppButton';
 import { AppForm } from '@/components/AppForm';
 import { AppInput } from '@/components/AppInput';
+import { AppNotice } from '@/components/AppNotice';
 import { AppNumberInput } from '@/components/AppNumberInput';
 import { SettingsSectionView as SettingsSection } from '@/features/settings';
 import { getDesktopApi, toErrorMessage } from '@/utils/desktop-api';
@@ -96,7 +97,12 @@ function test() {
     title-id="settings-retrieval-title"
     description="让助手按意思查找作品内容，而不只是匹配关键词。填好 embedding 服务后，在助手输入框下方左侧为每部作品建立索引。"
   >
-    <AppForm class="agent-form retrieval-settings" :disabled="!!pending || loading || !agent.connected" @submit="save">
+    <AppForm
+      class="agent-form retrieval-settings"
+      :disabled="!!pending || loading || !agent.connected"
+      @input="status = ''"
+      @submit="save"
+    >
       <label
         >服务地址<AppInput
           v-model="baseUrl"
@@ -120,11 +126,9 @@ function test() {
         /></label>
       </div>
       <p class="agent-field-help">向量维度留空时用模型的默认值；只有模型支持调整维度时才需要填。</p>
-      <p v-if="error || (!agent.connected && agent.error)" role="alert" class="agent-error">
-        {{ error || agent.error }}
-      </p>
-      <footer class="retrieval-settings-footer">
-        <span v-if="status" role="status">{{ status }}</span>
+      <footer class="agent-settings-footer">
+        <AppNotice v-if="error || (!agent.connected && agent.error)" tone="error">{{ error || agent.error }}</AppNotice>
+        <AppNotice v-else-if="status">{{ status }}</AppNotice>
         <AppButton type="button" :disabled="!!pending || loading || !agent.connected" @click="test">{{
           pending === 'test' ? '正在测试…' : '测试连接'
         }}</AppButton>
@@ -140,16 +144,11 @@ function test() {
 .retrieval-settings {
   max-width: 40rem;
 }
-.retrieval-settings-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
+.retrieval-settings .agent-settings-footer {
+  min-height: var(--control-height-sm);
   gap: 8px;
   margin-top: 4px;
-}
-.retrieval-settings-footer > span {
-  margin-right: auto;
-  color: var(--muted-foreground);
-  font-size: var(--ui-caption-size);
+  padding: 0;
+  border: 0;
 }
 </style>

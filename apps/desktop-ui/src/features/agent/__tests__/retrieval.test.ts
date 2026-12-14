@@ -166,6 +166,7 @@ it('设置页填写检索服务后可以测试连接和保存，密钥保存后�
   });
 
   await page.get('input[placeholder^="例如"]').setValue('BAAI/bge-m3');
+  expect(page.find('footer [role="status"]').exists()).toBe(false);
   await page.get('form').trigger('submit');
   await vi.waitFor(() =>
     expect(page.get('[role="status"]').text()).toBe('已保存。模型或维度变了，已建立的索引要重建后才能使用。')
@@ -173,7 +174,9 @@ it('设置页填写检索服务后可以测试连接和保存，密钥保存后�
 
   await page.get('input[type="url"]').setValue('ftp://example.com');
   await page.get('form').trigger('submit');
-  await vi.waitFor(() => expect(page.get('[role="alert"]').text()).toBe('服务地址必须为有效的 HTTP 或 HTTPS 地址'));
+  await vi.waitFor(() =>
+    expect(page.get('footer [role="alert"]').text()).toBe('服务地址必须为有效的 HTTP 或 HTTPS 地址')
+  );
 });
 
 it('模型设置按新服务选择旧密钥和请求头，保存后只保留勾选的值', async () => {
@@ -208,6 +211,8 @@ it('模型设置按新服务选择旧密钥和请求头，保存后只保留勾�
   })) as HostCommands['providers']['output'];
   expect(provider?.config.headers).toEqual({ 'X-Team': 'old' });
   expect(provider?.hasApiKey).toBe(false);
+  await address.setValue('https://another.invalid/v2');
+  expect(page.find('footer [role="status"]').exists()).toBe(false);
 });
 
 it('检索设置区分同源改路径和换服务，未保存的密钥在编辑地址结束后清空', async () => {

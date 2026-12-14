@@ -16,6 +16,7 @@ import { AppCollapsible } from '@/components/AppCollapsible';
 import { AppAlertDialog } from '@/components/AppDialog';
 import { AppForm } from '@/components/AppForm';
 import { AppInput } from '@/components/AppInput';
+import { AppNotice } from '@/components/AppNotice';
 import { AppNumberInput } from '@/components/AppNumberInput';
 import { AppScrollArea } from '@/components/AppScrollArea';
 import { AppSelect, AppSelectItem } from '@/components/AppSelect';
@@ -367,7 +368,7 @@ function testConnection() {
         </nav>
       </AppScrollArea>
 
-      <AppForm class="image-profile-editor" :disabled="!canSave" @submit="save">
+      <AppForm class="image-profile-editor" :disabled="!canSave" @input="status = ''" @submit="save">
         <AppScrollArea class="agent-settings-scroll" viewport-class="agent-settings-fields">
           <div class="agent-form">
             <header class="image-editor-header">
@@ -594,15 +595,14 @@ function testConnection() {
                 </AppButton>
               </div>
             </AppCollapsible>
-
-            <p v-if="error || (!agent.connected && agent.error)" role="alert" class="agent-error">
-              {{ error || agent.error }}
-            </p>
           </div>
         </AppScrollArea>
 
         <footer class="agent-settings-footer">
-          <span v-if="status" role="status">{{ status }}</span>
+          <AppNotice v-if="error || (!agent.connected && agent.error)" tone="error">{{
+            error || agent.error
+          }}</AppNotice>
+          <AppNotice v-else-if="status">{{ status }}</AppNotice>
           <AppButton type="button" :disabled="!canSave || !baseUrl.trim()" @click="testConnection">
             {{ pending === 'test' ? '正在测试…' : '测试连接' }}
           </AppButton>

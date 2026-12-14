@@ -593,6 +593,39 @@ it('新会话选专业编辑默认讨论，切回创作搭档恢复创作模型�
   expect(agent.composeMode).toBe('review');
 });
 
+it('写作指令的保存结果显示在保存栏内，继续编辑或调整启用状态时清除旧提示', async () => {
+  await agent.connect();
+  const page = mount(InstructionSettings, { global: { plugins: [pinia] } });
+  wrappers.push(page);
+  const form = page.get('form');
+  await form.get('textarea').setValue('先核对时间线');
+  await form.trigger('submit');
+  await vi.waitFor(() => expect(form.get('footer [role="status"]').text()).toContain('已保存'));
+  await form.get('textarea').setValue('再核对人物关系');
+  expect(page.find('[role="status"]').exists()).toBe(false);
+
+  const toggle = form.get('[aria-label="启用测试"]');
+  await toggle.trigger('click');
+  await form.trigger('submit');
+  await vi.waitFor(() => expect(form.get('footer [role="alert"]').text()).toContain('至少需要一个启用的 system 条目'));
+  expect(page.find('[role="status"]').exists()).toBe(false);
+  await toggle.trigger('click');
+  expect(page.find('[role="alert"]').exists()).toBe(false);
+  expect(form.get('textarea').element.value).toBe('再核对人物关系');
+});
+
+it('切换默认模式只提示模式已保存，不把未提交的指令当作已保存', async () => {
+  await agent.connect();
+  const page = mount(InstructionSettings, { global: { plugins: [pinia] } });
+  wrappers.push(page);
+  await page.get('textarea').setValue('尚未保存的创作要求');
+  page.getComponent(AppSelect).vm.$emit('update:modelValue', 'discuss');
+  await vi.waitFor(() => expect(page.get('footer [role="status"]').text()).toBe('默认模式已保存'));
+  expect(host.snapshot().settings.defaultMode).toBe('discuss');
+  expect(host.snapshot().settings.defaultInstructions).toEqual(instructions);
+  expect(page.get('textarea').element.value).toBe('尚未保存的创作要求');
+});
+
 it('写作指令分别编辑和恢复预设，恢复默认也丢弃尚未保存的输入', async () => {
   await agent.connect();
   const wrapper = mount(InstructionSettings, { global: { plugins: [pinia] } });

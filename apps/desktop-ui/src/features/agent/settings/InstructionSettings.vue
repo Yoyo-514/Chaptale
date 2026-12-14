@@ -22,7 +22,7 @@ const creating = ref(false);
 const target = ref<string>();
 const name = ref('');
 const saving = ref(false);
-const saved = ref(false);
+const status = ref('');
 const error = ref('');
 const entries = computed(() => {
   if (!agent.state) return [];
@@ -33,13 +33,16 @@ const entries = computed(() => {
 onMounted(() => {
   void agent.connect();
 });
-async function operation(action: () => Promise<unknown>) {
-  saving.value = true;
-  saved.value = false;
+function clearFeedback() {
+  status.value = '';
   error.value = '';
+}
+async function operation(action: () => Promise<unknown>, message = '已保存') {
+  saving.value = true;
+  clearFeedback();
   try {
     await action();
-    saved.value = true;
+    status.value = message;
     return true;
   } catch (cause) {
     error.value = toErrorMessage(cause);
@@ -51,21 +54,23 @@ async function operation(action: () => Promise<unknown>) {
 function selectScope(next: keyof typeof scopes) {
   scope.value = next;
   creating.value = false;
-  saved.value = false;
-  error.value = '';
+  clearFeedback();
   if (next === 'library') target.value = agent.state!.settings.namedInstructions[0]?.name;
 }
 async function savePreset(next: AgentInstructions | null) {
   const preset = scope.value;
   if (preset === 'library') return;
-  const ok = await operation(() => getDesktopApi().agentHost.request('defaultInstructions', { preset, entries: next }));
+  const ok = await operation(
+    () => getDesktopApi().agentHost.request('defaultInstructions', { preset, entries: next }),
+    next === null ? '已恢复默认指令' : '已保存'
+  );
   // 即使内置值与上次保存值相同，也要重置尚未保存的编辑。
   if (ok && next === null) resetVersion.value++;
 }
 function create() {
   creating.value = true;
   name.value = '';
-  saved.value = false;
+  clearFeedback();
 }
 async function save(next: AgentInstructions) {
   if (!library.value) return savePreset(next);
@@ -78,7 +83,7 @@ async function save(next: AgentInstructions) {
   }
 }
 function mode(value: string) {
-  void operation(() => getDesktopApi().agentHost.request('defaultMode', { mode: value as EditMode }));
+  void operation(() => getDesktopApi().agentHost.request('defaultMode', { mode: value as EditMode }), '默认模式已保存');
 }
 async function remove() {
   const selected = target.value!;
@@ -130,7 +135,7 @@ async function remove() {
             v-model="target"
             aria-label="已保存的指令"
             placeholder="选择一套指令"
-            @update:model-value="saved = false"
+            @update:model-value="clearFeedback"
             ><AppSelectItem
               v-for="item in agent.state.settings.namedInstructions"
               :key="item.name"
@@ -172,16 +177,17 @@ async function remove() {
         :entries="entries"
         :disabled="saving || !agent.connected || (creating && !name.trim())"
         :label="library ? '保存这套指令' : scope === 'editor' ? '保存专业编辑指令' : '保存新会话默认指令'"
+        :status="status"
+        :error="error"
+        @edit="clearFeedback"
         @save="save"
       />
       <div v-else class="agent-settings-scroll agent-start">
         <p>保存一套常用要求，新会话可以直接选用。</p>
         <AppButton variant="ghost" @click="create">新建一套指令</AppButton>
       </div>
-      <p v-if="saved" role="status" class="agent-settings-status">已保存。</p>
     </template>
     <p v-else class="agent-empty-small">{{ agent.connecting ? '正在读取指令…' : agent.error }}</p>
-    <p v-if="error" role="alert" class="agent-error agent-settings-status">{{ error }}</p>
   </SettingsSection>
 </template>
 
@@ -208,12 +214,6 @@ async function remove() {
 }
 .agent-inline-field > .app-select-trigger {
   width: 6rem;
-}
-.agent-settings-status {
-  flex-shrink: 0;
-  margin: 0;
-  padding: 6px 16px;
-  font-size: var(--ui-caption-size);
 }
 .instruction-scope {
   display: flex;

@@ -214,6 +214,8 @@ describe('图像生成设置页、会话开关与对话结果卡片', () => {
       model: 'gpt-image-1',
       hasApiKey: true
     });
+    await page.get('input[placeholder^="例如 角色立绘"]').setValue('封面');
+    expect(page.find('footer [role="status"]').exists()).toBe(false);
   });
 
   it('生图档案更换服务后，保存时只转用勾选的密钥，不带旧请求头', async () => {

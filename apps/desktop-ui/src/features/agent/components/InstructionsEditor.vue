@@ -6,6 +6,7 @@ import type { AgentInstructions } from '@chaptale/agent-host/protocol';
 import { AppButton } from '@/components/AppButton';
 import { AppForm } from '@/components/AppForm';
 import { AppInput } from '@/components/AppInput';
+import { AppNotice } from '@/components/AppNotice';
 import { AppScrollArea } from '@/components/AppScrollArea';
 import { AppSelect, AppSelectItem } from '@/components/AppSelect';
 import { AppSwitch } from '@/components/AppSwitch';
@@ -13,10 +14,17 @@ import { AppTextarea } from '@/components/AppTextarea';
 import { AppTooltip } from '@/components/AppTooltip';
 
 const props = withDefaults(
-  defineProps<{ entries: AgentInstructions; disabled?: boolean; label: string; layout?: 'split' | 'stacked' }>(),
+  defineProps<{
+    entries: AgentInstructions;
+    disabled?: boolean;
+    label: string;
+    layout?: 'split' | 'stacked';
+    status?: string;
+    error?: string;
+  }>(),
   { disabled: false, layout: 'split' }
 );
-const emit = defineEmits<{ save: [entries: AgentInstructions] }>();
+const emit = defineEmits<{ save: [entries: AgentInstructions]; edit: [] }>();
 const drafts = ref<AgentInstructions>([]);
 const selected = ref(0);
 const prefix = useId();
@@ -24,9 +32,11 @@ const current = computed(() => drafts.value[selected.value]);
 const incomplete = computed(() => drafts.value.findIndex(entry => !entry.name.trim() || !entry.text.trim()));
 watch(
   () => JSON.stringify(props.entries),
-  value => {
+  (value, _, onCleanup) => {
     drafts.value = JSON.parse(value);
     selected.value = Math.max(0, Math.min(selected.value, drafts.value.length - 1));
+    // 只监听当前草稿内的修改，保存回执换入整套指令不算再次编辑。
+    onCleanup(watch(drafts.value, () => emit('edit')));
   },
   { immediate: true }
 );
@@ -155,28 +165,25 @@ function remove() {
       </fieldset>
       <div v-else class="agent-empty-small">添加第一条指令，约定这次如何协作。</div>
     </div>
-    <footer class="instruction-save">
-      <span v-if="incomplete >= 0" class="agent-empty-small">请补全第 {{ incomplete + 1 }} 条指令的名称和内容。</span>
+    <footer class="agent-settings-footer">
+      <AppNotice v-if="error" tone="error">{{ error }}</AppNotice>
+      <AppNotice v-else-if="incomplete >= 0">请补全第 {{ incomplete + 1 }} 条指令的名称和内容。</AppNotice>
+      <AppNotice v-else-if="status">
+        <span class="instruction-saved">
+          <span class="i-mingcute-check-line size-3.5" aria-hidden="true" />{{ status }}
+        </span>
+      </AppNotice>
       <AppButton type="submit" :disabled="disabled || incomplete >= 0">{{ label }}</AppButton>
     </footer>
   </AppForm>
 </template>
 
 <style lang="scss">
-.instruction-save {
+.instruction-saved {
   display: flex;
-  min-height: 56px;
-  flex-shrink: 0;
   align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--border-subtle);
-}
-.instruction-save > span {
-  margin-right: auto;
-  color: var(--muted-foreground);
-  font-size: var(--ui-caption-size);
+  gap: 4px;
+  color: var(--success);
 }
 .instruction-list-row {
   display: flex;

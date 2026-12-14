@@ -10,6 +10,7 @@ import { AppCombobox } from '@/components/AppCombobox';
 import { AppAlertDialog } from '@/components/AppDialog';
 import { AppForm } from '@/components/AppForm';
 import { AppInput } from '@/components/AppInput';
+import { AppNotice } from '@/components/AppNotice';
 import { AppNumberInput } from '@/components/AppNumberInput';
 import { AppScrollArea } from '@/components/AppScrollArea';
 import { AppSelect, AppSelectItem } from '@/components/AppSelect';
@@ -246,7 +247,12 @@ function setInput(model: NativeModel, image: boolean) {
           >
         </nav></AppScrollArea
       >
-      <AppForm class="model-editor" :disabled="!!pending || loading || !agent.connected" @submit="save">
+      <AppForm
+        class="model-editor"
+        :disabled="!!pending || loading || !agent.connected"
+        @input="status = ''"
+        @submit="save"
+      >
         <AppScrollArea class="agent-settings-scroll" viewport-class="agent-settings-fields"
           ><div class="agent-form">
             <header class="model-editor-header">
@@ -415,15 +421,14 @@ function setInput(model: NativeModel, image: boolean) {
                 spellcheck="false"
                 class="model-json-text"
               />
-            </AppCollapsible>
-            <p v-if="error || (!agent.connected && agent.error)" role="alert" class="agent-error">
-              {{ error || agent.error }}
-            </p>
-          </div></AppScrollArea
-        >
+            </AppCollapsible></div
+        ></AppScrollArea>
         <footer class="agent-settings-footer">
-          <span v-if="status" role="status">{{ status }}</span
-          ><AppButton type="submit" :disabled="!!pending || loading || !agent.connected">{{
+          <AppNotice v-if="error || (!agent.connected && agent.error)" tone="error">{{
+            error || agent.error
+          }}</AppNotice>
+          <AppNotice v-else-if="status">{{ status }}</AppNotice>
+          <AppButton type="submit" :disabled="!!pending || loading || !agent.connected">{{
             pending === 'save' ? '正在保存…' : '保存'
           }}</AppButton>
         </footer>
@@ -433,25 +438,6 @@ function setInput(model: NativeModel, image: boolean) {
 </template>
 
 <style lang="scss">
-.agent-settings-fields {
-  box-sizing: border-box;
-  padding: 16px;
-}
-.agent-settings-footer {
-  display: flex;
-  min-height: 56px;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--border-subtle);
-}
-.agent-settings-footer > span {
-  margin-right: auto;
-  color: var(--muted-foreground);
-  font-size: var(--ui-caption-size);
-}
 .model-settings-layout {
   display: grid;
   min-height: 0;
