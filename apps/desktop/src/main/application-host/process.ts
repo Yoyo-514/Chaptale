@@ -8,6 +8,10 @@ import type { ApplicationPacket, ApplicationRequest } from '@chaptale/app-host/p
 import type { CleanupFailure, CreationClient, CreationCommands, CreationEvent } from '@chaptale/creation/contracts';
 import { RpcConnection } from '@chaptale/ui/client';
 
+// 收尾确认只用于 Electron 业务进程，不改变共用宿主的请求和回执。
+export type DesktopHostRequest = ApplicationRequest | { type: 'exit' };
+export type DesktopHostPacket = ApplicationPacket | { type: 'drained' };
+
 interface Connections {
   agent: RpcConnection<HostCommands, HostEvent>;
   creation: RpcConnection<CreationCommands, CreationEvent>;
@@ -147,7 +151,7 @@ export class DesktopApplicationProcess {
       process.stderr.write(`[application-host] ${chunk}`);
       stderrTail = (stderrTail + chunk.toString()).slice(-stderrTailLength);
     });
-    const send = (request: ApplicationRequest) => {
+    const send = (request: DesktopHostRequest) => {
       child.postMessage(request);
     };
     const clients: Connections = {
@@ -161,8 +165,12 @@ export class DesktopApplicationProcess {
       for (const listener of this.creationListeners) listener(event);
     });
     return new Promise<Connections>((resolve, reject) => {
-      child.on('message', (message: ApplicationPacket) => {
+      child.on('message', (message: DesktopHostPacket) => {
         switch (message.type) {
+          case 'drained':
+            // 同一端口按序投递。最后的回执交给客户端后，业务进程才可以退出。
+            send({ type: 'exit' });
+            break;
           case 'ready':
             resolve(clients);
             for (const listener of this.ready) listener();
