@@ -55,6 +55,7 @@ vi.mock('electron', () => ({
 
 vi.mock('../app-context', () => ({
   createAppContext: vi.fn(() => ({
+    dataDirectory: { close: vi.fn() },
     settingsService: { rootDir: process.cwd(), readSettings: vi.fn(async () => ({ theme: 'dark' })) }
   }))
 }));
@@ -75,7 +76,10 @@ describe('bootstrapDesktopApp', () => {
     electronMock.BrowserWindow.getAllWindows.mockReset();
     electronMock.BrowserWindow.getAllWindows.mockImplementation(() => electronMock.windows);
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    electronMock.appListeners.get('quit')?.();
+    vi.unstubAllEnvs();
+  });
 
   it('每个窗口使用独立缩放，避免按 origin 共享界面尺寸', async () => {
     const { bootstrapDesktopApp } = await import('../bootstrap');

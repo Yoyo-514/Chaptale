@@ -1,9 +1,11 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
+import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { registerApplicationHostIpc } from '../application-host/ipc';
 import { DesktopApplicationProcess } from '../application-host/process';
+import { claimDirectory } from '../infra/filesystem/directory-owner';
 import { configureTrustedRendererUrl } from '../infra/security/trusted-ipc';
 import { createAppContext } from './app-context';
 import { registerApplicationIpc } from './ipc-registry';
@@ -19,7 +21,7 @@ const appUserModelId = 'com.chaptale.desktop';
  * 启动入口只负责确定依赖创建顺序；具体业务由 AppContext 中的服务承担，避免生命周期回调持有分散状态。
  */
 export function bootstrapDesktopApp(): void {
-  app.whenReady().then(async () => {
+  const startup = app.whenReady().then(async () => {
     if (process.platform === 'win32') {
       app.setAppUserModelId(appUserModelId);
     }
@@ -30,7 +32,19 @@ export function bootstrapDesktopApp(): void {
     configureTrustedRendererUrl(rendererEntryUrl);
 
     const context = createAppContext();
-    const hostRoot = path.join(context.settingsService.rootDir, 'pi');
+    const { rootDir } = context.settingsService;
+    await mkdir(rootDir, { recursive: true });
+    const instance = await claimDirectory('config', await stat(rootDir, { bigint: true }));
+    if (!instance) {
+      app.quit();
+      return;
+    }
+    // will-quit 会等待最后一次备份和宿主退出，期间两个目录仍归本实例使用。
+    app.on('quit', () => {
+      context.dataDirectory.close();
+      instance.close();
+    });
+    const hostRoot = path.join(rootDir, 'pi');
     // 作品与会话历史在作者选择的数据目录；模型配置、凭据与应用设置留在应用配置目录。
     const host = new DesktopApplicationProcess(path.join(currentDir, 'application-host.js'), async () => {
       const dataDir = await context.dataDirectory.resolve();
@@ -75,13 +89,25 @@ export function bootstrapDesktopApp(): void {
     // 主题要在建窗口之前读到：backgroundColor 决定首帧之前那一瞬露出的底色，
     // 建完再改就已经闪过去了。
     const { theme } = await context.settingsService.readSettings();
-    createMainWindow(rendererEntryUrl, theme);
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+    function activate() {
+      if (stopping) return;
+      const [window] = BrowserWindow.getAllWindows();
+      if (!window) {
         createMainWindow(rendererEntryUrl, theme);
+        return;
       }
-    });
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+    }
+    activate();
+    instance.on('connection', activate);
+    app.on('activate', activate);
+  });
+
+  void startup.catch(error => {
+    dialog.showErrorBox('无法启动 Chaptale', error.message);
+    app.quit();
   });
 
   app.on('window-all-closed', () => {

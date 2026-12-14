@@ -64,8 +64,8 @@ function close() {
         </div>
       </form>
 
-      <section v-else-if="status?.kind === 'unavailable'" class="startup-panel">
-        <h1>找不到数据文件夹</h1>
+      <section v-else-if="status?.kind === 'unavailable' || status?.kind === 'busy'" class="startup-panel">
+        <h1>{{ status.kind === 'busy' ? '数据文件夹正在使用中' : '找不到数据文件夹' }}</h1>
         <p>{{ status.reason }}</p>
         <code class="startup-code">{{ status.path }}</code>
         <AppNotice v-if="directory.error" tone="error">{{ directory.error }}</AppNotice>
