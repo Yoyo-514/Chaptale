@@ -22,7 +22,8 @@ function value<T>(result: CreationResult<T>): T {
 
 async function work() {
   const rootDir = await mkdtemp(join(tmpdir(), 'chaptale-vectors-'));
-  const app = new CreationApplication(await openCreationStorage({ rootDir }));
+  const storage = await openCreationStorage({ rootDir });
+  const app = new CreationApplication(storage);
   cleanup.push(async () => {
     app.close();
     await rm(rootDir, { recursive: true, force: true });
@@ -46,7 +47,7 @@ async function work() {
         }
       })
     );
-  return { rootDir, app, workId: id, document };
+  return { rootDir, app, storage, workId: id, document };
 }
 
 const qwen = { model: 'Qwen/Qwen3-Embedding-8B', dimensions: 4 };
@@ -105,6 +106,28 @@ it('作者启动前没有索引；启动后按段保存向量，改过的段落�
   );
   expect(index.pending(workId).map(text => text.text)).toEqual(['第一回\n沈霁在城门外等候。\n顾长风终于到了。']);
   expect(index.status(workId, qwen)).toMatchObject({ state: 'ready', total: 2, indexed: 1 });
+});
+
+it('向量评分只返回本次指定且已建索引的文字，其他向量留给后续检索', async () => {
+  const { storage, workId } = await work();
+  const repository = storage.work(workId);
+  const question = Float32Array.of(1, 0, 0, 0);
+  repository.startVectorIndex(qwen);
+  repository.saveVectors([
+    { hash: 'previous', vector: question },
+    { hash: 'current', vector: Float32Array.of(3, 4, 0, 0) },
+    { hash: 'zero', vector: new Float32Array(4) }
+  ]);
+
+  expect(repository.vectorScores(question, ['current', 'missing', 'zero', 'current'])).toEqual(
+    new Map([
+      ['current', 0.6],
+      ['zero', 0]
+    ])
+  );
+  expect(repository.vectorScores(question, [])).toEqual(new Map());
+  expect(repository.vectorScores(question, ['previous'])).toEqual(new Map([['previous', 1]]));
+  expect(() => repository.vectorScores(Float32Array.of(1, 0), [])).toThrow('问题的向量长度与索引里已有的不一致');
 });
 
 it('超过一千字的单行在句末切成几块，各算一个向量', async () => {

@@ -78,21 +78,27 @@ export function saveVectors(rootDir: string, workId: string, vectors: readonly S
 }
 
 /** 逐行读出向量算余弦相似度，不把整个索引留在内存里。 */
-export function scoreVectors(rootDir: string, workId: string, question: Float32Array): Map<string, number> {
+export function scoreVectors(
+  rootDir: string,
+  workId: string,
+  question: Float32Array,
+  hashes: readonly string[]
+): Map<string, number> {
   const scores = new Map<string, number>();
   use(rootDir, workId, database => {
     const width = database.prepare('SELECT width FROM target').pluck().get() as number | null;
     if (width === null) return;
     if (question.length !== width) throw new Error('问题的向量长度与索引里已有的不一致');
+    if (hashes.length === 0) return;
     let questionSquare = 0;
     for (const value of question) questionSquare += value * value;
     // BLOB 在内存里的起始位置不一定按 4 字节对齐，逐行拷进同一块缓冲后再按浮点数读。
     const vector = new Float32Array(width);
     const bytes = new Uint8Array(vector.buffer);
-    const rows = database.prepare('SELECT hash, vector FROM vectors').iterate() as IterableIterator<{
-      hash: string;
-      vector: Buffer;
-    }>;
+    // +hash 让 SQLite 顺序扫描并先筛哈希，只取命中的 BLOB。逐个按主键查找在全书检索时更慢。
+    const rows = database
+      .prepare('SELECT hash, vector FROM vectors WHERE +hash IN (SELECT value FROM json_each(?))')
+      .iterate(JSON.stringify(hashes)) as IterableIterator<{ hash: string; vector: Buffer }>;
     for (const row of rows) {
       bytes.set(row.vector);
       let dot = 0;

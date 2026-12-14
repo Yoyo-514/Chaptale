@@ -176,8 +176,10 @@ interface SemanticMatch extends MatchTarget {
 
 /** 按与问题的相似度排列的命中；一个条目有多段入选时排在它最接近的那段的位置。还没有向量的文字不参与。 */
 function semanticMatches(scope: SearchScope, section: Entry['section'] | undefined, question: Float32Array) {
-  const scores = scope.work.vectorScores(question);
-  const nearest = vectorSources(scope, section)
+  const sources = vectorSources(scope, section);
+  const hashes = uniqueTexts(sources).map(text => text.hash);
+  const scores = scope.work.vectorScores(question, hashes);
+  const nearest = sources
     .flatMap(({ target, texts }) => {
       const found = texts.flatMap(text => scores.get(text.hash) ?? []);
       return found.length ? [{ target, similarity: Math.max(...found) }] : [];
