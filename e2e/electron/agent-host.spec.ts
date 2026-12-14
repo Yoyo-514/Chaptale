@@ -69,7 +69,8 @@ async function openSessions() {
 
 test.afterEach(async () => {
   await application?.close();
-  await rm(home, { recursive: true, force: true });
+  // Windows 上 Electron 退出后拼写词典可能仍被短暂占用。
+  await rm(home, { recursive: true, force: true, maxRetries: 3 });
 });
 
 async function createChapter() {
