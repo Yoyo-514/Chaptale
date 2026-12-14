@@ -71,7 +71,7 @@ Windows 安装包目前未签名，macOS 版没有 Developer ID 签名，也没�
 
 模型服务支持 **OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Generative AI** 四种接口，配置保存为 pi 原生的 `models.json`。能不能用取决于服务地址、凭据和接口的兼容程度。
 
-想让 Agent 按意思查找作品内容，在“设置 → 检索”填一个 OpenAI 兼容的 embedding 服务，再为作品建立索引，步骤见[使用手册](https://chaptale.yoyo514.top/)。不设置时 Agent 按关键词查找。
+按关键词查找不需要设置检索服务。想让 Agent 按意思查找作品内容，在“设置 → 检索”填一个 OpenAI 兼容的 embedding 服务，再为作品建立索引，步骤见[使用手册](https://chaptale.yoyo514.top/)。
 
 ## 数据存放
 
