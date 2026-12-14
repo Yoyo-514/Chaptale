@@ -2,7 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, expect, it } from 'vitest';
 
-import type { LibraryWork } from '@chaptale/creation/contracts';
+import type { LibraryWork, TrashedWork } from '@chaptale/creation/contracts';
 
 import { registerWorkspaceTransitionGuard } from '@/utils/workspace-transition';
 
@@ -30,7 +30,7 @@ afterEach(() => {
   delete window.chaptaleDesktop;
 });
 
-async function start(activeWorkId: string) {
+async function start(activeWorkId: string | null, trashed: TrashedWork[] = []) {
   const initialized: string[] = [];
   const works = [good, missing, broken];
   window.chaptaleDesktop = {
@@ -40,8 +40,8 @@ async function start(activeWorkId: string) {
       request: async (method: string, input: { workId: string | null }) => {
         if (method === 'readWorkbench') return { ok: true, value: { activeWorkId, works: [] } };
         if (method === 'writeWorkbench') return { ok: true, value: input };
-        if (['listPendingChanges', 'listTrashedWorks', 'listWorkSnapshots'].includes(method))
-          return { ok: true, value: [] };
+        if (method === 'listTrashedWorks') return { ok: true, value: trashed };
+        if (['listPendingChanges', 'listWorkSnapshots'].includes(method)) return { ok: true, value: [] };
         const work = works.find(item => item.id === input.workId);
         if (method === 'initializeWork' && work?.issue?.kind === 'missing') {
           initialized.push(work.id);
@@ -91,6 +91,27 @@ async function choose(label: string) {
   [...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === label)!.click();
   await flushPromises();
 }
+
+it('永久删除前说明会话历史、附件和导入前快照也会移入系统回收站', async () => {
+  await start(null, [{ ...good, id: 'trashed', title: '旧港', deletedAt: time }]);
+  await wrapper
+    .findAll('button')
+    .find(button => button.text().startsWith('回收站'))!
+    .trigger('click');
+  await wrapper
+    .findAll('tbody button')
+    .find(button => button.text() === '永久删除')!
+    .trigger('click');
+  await flushPromises();
+  const message = document.body.querySelector('[role="alertdialog"]')!.textContent;
+  expect(message).toContain('《旧港》');
+  expect(message).toContain('导入前快照');
+  expect(message).toContain('会话历史和附件');
+  expect(message).toContain('系统回收站');
+  expect(message).not.toContain('未归属');
+  await choose('取消');
+  expect(wrapper.get('tbody').text()).toContain('旧港');
+});
 
 it('上次作品打不开时返回作品库，逐行列出原因，仍能打开正常作品', async () => {
   const { creation, initialized } = await start(broken.id);

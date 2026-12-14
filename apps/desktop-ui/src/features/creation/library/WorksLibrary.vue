@@ -274,13 +274,10 @@ function purge() {
     <AppAlertDialog
       v-model:open="purgeOpen"
       :title="`永久删除《${purging?.title}》？`"
+      description="这部作品将从作品库移除。正文、资料、文件，以及该作品的会话历史和附件都会移入系统回收站。如有导入前快照，也会一并移走。"
       confirm-label="永久删除"
       @confirm="purge"
-    >
-      <template #description
-        >作品目录（含正文、资料与添加的文件）会移入系统回收站，并从作品库移除。属于它的会话保留，转为未归属作品的会话。</template
-      >
-    </AppAlertDialog>
+    />
   </main>
 </template>
 
