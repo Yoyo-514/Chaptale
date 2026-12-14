@@ -15,21 +15,39 @@ test('只改文档时不跑测试和打包', () => {
     code: false,
     packaging: false
   });
-  assert.deepEqual(classifyChanges(['packages/storage/README.md', 'apps/desktop/README.md']), {
-    code: false,
-    packaging: false
-  });
+  const readmes = ['packages/storage/README.md', 'apps/desktop/README.md', 'apps/desktop-ui/build/README.md'];
+  assert.deepEqual(classifyChanges(readmes), { code: false, packaging: false });
 });
 
-test('界面代码改动跑测试，不打包', () => {
-  assert.deepEqual(classifyChanges(['apps/desktop-ui/src/features/shell/TitleBar.vue', 'README.md']), {
-    code: true,
-    packaging: false
-  });
-  assert.deepEqual(classifyChanges(['e2e/electron/editor.spec.ts', 'scripts/release-targets.mjs']), {
-    code: true,
-    packaging: false
-  });
+test('桌面界面的构建插件、公共资源和启动入口改动要打包', () => {
+  for (const file of [
+    'apps/desktop-ui/build/renderer-security.ts',
+    'apps/desktop-ui/public/favicon.ico',
+    'apps/desktop-ui/public/icons/app.svg',
+    'apps/desktop-ui/index.html',
+    'apps/desktop-ui/uno.config.ts',
+    'apps/desktop-ui/package.json',
+    'apps/desktop-ui/src/app/main.ts',
+    'apps/desktop-ui/src/app/App.vue'
+  ]) {
+    assert.deepEqual(classifyChanges([file]), { code: true, packaging: true }, file);
+  }
+});
+
+test('普通界面组件、测试和独立 UI 配置改动跑测试，不打包', () => {
+  for (const file of [
+    'apps/desktop-ui/src/features/shell/TitleBar.vue',
+    'apps/desktop-ui/src/app/__tests__/App.test.ts',
+    'apps/desktop-ui/src/styles/index.scss',
+    'apps/desktop-ui/vite.config.ts',
+    'apps/desktop-ui/golar.config.ts',
+    'apps/desktop-ui/tsconfig.json',
+    'apps/mobile-ui/index.html',
+    'e2e/electron/editor.spec.ts',
+    'scripts/release-targets.mjs'
+  ]) {
+    assert.deepEqual(classifyChanges([file, 'README.md']), { code: true, packaging: false }, file);
+  }
 });
 
 test('桌面主进程、公共包、锁文件、工作流和冒烟脚本的改动要打包', () => {

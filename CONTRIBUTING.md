@@ -42,8 +42,12 @@ pnpm exec playwright test --config playwright.electron.config.ts
 CI 在 PR、main 分支推送和手动触发时运行，分成三个并行的作业：Linux 上跑格式、文档构建、lint、类型检查和发布脚本测试，Windows 上一个作业跑单元测试，另一个构建后跑 Electron 测试。`scripts/ci-changes.mjs` 按改动的文件决定跑哪些：
 
 - 只改了 Markdown、`docs/` 或 `LICENCE` 时，只跑 `format:check` 和 `docs:build`。
-- 推送到 main 且改动涉及 `apps/desktop/`、`packages/`、`pnpm-lock.yaml`、`.github/` 或 `scripts/smoke-packaged.mjs` 时，三个作业通过后再在 Windows x64、Linux x64、macOS Intel 与 Apple Silicon 上分别打出解包目录，并用 `scripts/smoke-packaged.mjs` 启动应用，确认它能在临时用户目录里建好作品库。PR 不打包。
-- 手动触发和发版不按改动筛选，全部检查都跑。
+- 推送到 main 时，以下范围内的非文档改动会触发打包检查：
+  - `apps/desktop/`、`packages/`、`pnpm-lock.yaml`、`.github/` 和 `scripts/smoke-packaged.mjs`。
+  - `apps/desktop-ui/` 下的 `build/`、`public/`、`index.html`、`uno.config.ts`、`package.json`、`src/app/main.ts` 和 `src/app/App.vue`。只改普通组件、样式或独立 UI 的 `vite.config.ts` 时，仍会构建并运行测试，但不打包。
+- PR 不打包。手动触发和发版不按改动筛选，全部检查都跑。
+
+推送到 main 触发打包检查时，CI 会等三个作业都通过，再在 Windows x64、Linux x64、macOS Intel 和 Apple Silicon 上分别打出解包目录。`scripts/smoke-packaged.mjs` 会启动各平台的应用，确认它能在临时用户目录里建好作品库。
 
 安装包只在推送版本标签时生成。失败截图和 trace 保留 7 天。Electron 测试运行的是开发分发版 Electron，所以安装、升级和打开已有作品还要在安装包上人工验收。
 
