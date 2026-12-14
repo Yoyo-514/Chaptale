@@ -1,6 +1,7 @@
 import { ILLUSTRATION_LINE_PATTERN } from './word-count.ts';
 
 export {
+  countDocumentBlock,
   countDocumentCharacters,
   countDocumentStats,
   countDocumentWords,

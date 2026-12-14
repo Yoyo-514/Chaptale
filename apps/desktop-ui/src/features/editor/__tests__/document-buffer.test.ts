@@ -2,12 +2,96 @@ import { redo, undo } from '@codemirror/commands';
 import { Transaction } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
 
+import { countDocumentStats } from '@chaptale/creation/text';
+
 import { DocumentBuffer } from '../codemirror/document-buffer';
 import { createDocumentView } from '../codemirror/view';
 
 function historyTarget(buffer: DocumentBuffer) {
   return { state: buffer.state, dispatch: (transaction: Transaction) => buffer.update(transaction.state) };
 }
+
+describe('文稿增量统计', () => {
+  it('中间改字、切换格式和撤销时保持四项口径', () => {
+    const buffer = new DocumentBuffer('# 春风\n'.repeat(100));
+    const original = { words: 200, characters: 200, wordsWithoutPunctuation: 200, paragraphs: 100 };
+    expect(buffer.countStats('markdown')).toEqual(original);
+
+    const line = buffer.state.doc.line(50);
+    buffer.update(buffer.state.update({ changes: { from: line.from, to: line.to, insert: '雨落Alice。' } }).state);
+    expect(buffer.countStats('markdown')).toEqual({
+      words: 202,
+      characters: 206,
+      wordsWithoutPunctuation: 201,
+      paragraphs: 100
+    });
+    expect(buffer.countStats('txt')).toEqual({
+      words: 301,
+      characters: 305,
+      wordsWithoutPunctuation: 201,
+      paragraphs: 100
+    });
+    expect(buffer.undoFromView()).toBe(true);
+    expect(buffer.countStats('markdown')).toEqual(original);
+  });
+
+  it('在文首粘贴跨块代码围栏，正文未修改的后续段落也按新语境计数', () => {
+    const buffer = new DocumentBuffer('# 甲\n'.repeat(96) + '~~~~\n# 乙');
+    const before = { words: 98, characters: 98, wordsWithoutPunctuation: 97, paragraphs: 97 };
+    const after = { words: 193, characters: 193, wordsWithoutPunctuation: 97, paragraphs: 97 };
+    expect(buffer.countStats('markdown')).toEqual(before);
+    buffer.update(buffer.state.update({ changes: { from: 0, insert: '~~~js\n' }, userEvent: 'input.paste' }).state);
+    expect(buffer.countStats('markdown')).toEqual(after);
+    expect(buffer.undoFromView()).toBe(true);
+    expect(buffer.countStats('markdown')).toEqual(before);
+    expect(buffer.redoFromView()).toBe(true);
+    expect(buffer.countStats('markdown')).toEqual(after);
+  });
+
+  it('仅调整 BOM 和原始换行时，按保存的原文重新统计，撤销后还原', () => {
+    const buffer = new DocumentBuffer('# 春风\r\n正文');
+    const before = { words: 4, characters: 4, wordsWithoutPunctuation: 4, paragraphs: 2 };
+    expect(buffer.countStats('markdown')).toEqual(before);
+    buffer.replaceContent('\uFEFF# 春风\r正文', true);
+    expect(buffer.countStats('markdown')).toEqual({
+      words: 5,
+      characters: 5,
+      wordsWithoutPunctuation: 4,
+      paragraphs: 1
+    });
+    expect(buffer.undoFromView()).toBe(true);
+    expect(buffer.countStats('markdown')).toEqual(before);
+  });
+
+  it('原文中的单独回车不分段，跨块混合换行只按 LF 和 CRLF 分段', () => {
+    const buffer = new DocumentBuffer('甲\r'.repeat(96) + '乙\r\n丙\n丁');
+    expect(buffer.countStats('txt')).toEqual({ words: 99, characters: 99, wordsWithoutPunctuation: 99, paragraphs: 3 });
+    buffer.replaceContent('甲\r'.repeat(96) + '乙\n丙\r丁');
+    expect(buffer.countStats('txt')).toEqual({ words: 99, characters: 99, wordsWithoutPunctuation: 99, paragraphs: 2 });
+  });
+
+  it('跨段粘贴后同时删改两处，增量结果与原文全文统计一致', () => {
+    const buffer = new DocumentBuffer('甲\r'.repeat(90) + '\n' + '# 访客\r\n'.repeat(100));
+    const check = () => expect(buffer.countStats('markdown')).toEqual(countDocumentStats(buffer.content, 'markdown'));
+    check();
+    const { doc } = buffer.state;
+    buffer.update(buffer.state.update({ changes: { from: doc.line(70).from, insert: 'Alice。' } }).state);
+    check();
+    const paste = '![插图](entry:img)\n**归来** 3D𠮷\n'.repeat(50);
+    buffer.update(buffer.state.update({ changes: { from: buffer.state.doc.line(100).from, insert: paste } }).state);
+    check();
+    const pasted = buffer.state.doc;
+    buffer.update(
+      buffer.state.update({
+        changes: [
+          { from: pasted.line(3).from, to: pasted.line(81).to },
+          { from: pasted.line(105).from, to: pasted.line(187).to, insert: '尾声' }
+        ]
+      }).state
+    );
+    check();
+  });
+});
 
 describe('无损编辑缓冲', () => {
   it('接受候选期间拦截编辑，确认后独立撤销一次回到原文', () => {
@@ -150,6 +234,8 @@ describe('无损编辑缓冲', () => {
     try {
       expect(left.selection().text).toBe('第一行');
       expect(right.selection().text).toBe('第三行');
+      const original = buffer.countStats('txt');
+      expect(original.words).toBe(9);
 
       // 左侧在开头插入文字：右侧全文实时更新，且右侧选区随字符偏移自动映射，不被左侧光标覆盖。
       left.dispatch({ changes: { from: 0, insert: '卷首\n' }, userEvent: 'input.type' });
@@ -157,15 +243,19 @@ describe('无损编辑缓冲', () => {
       expect(buffer.content).toBe('\uFEFF卷首\r\n第一行\r\n第二行\n第三行');
       expect(right.selection().text).toBe('第三行');
       expect(buffer.dirty).toBe(true);
+      const edited = buffer.countStats('txt');
+      expect(edited).toMatchObject({ words: 11, paragraphs: 4 });
 
       // 在右侧执行撤销，可撤销左侧刚才的操作，两侧同时回到干净状态并恢复原始混合换行。
       expect(right.undo()).toBe(true);
       expect(buffer.content).toBe(raw);
       expect(left.getState().doc.toString()).toBe(right.getState().doc.toString());
       expect(buffer.dirty).toBe(false);
+      expect(buffer.countStats('txt')).toEqual(original);
 
       // 在左侧重做，两侧再次同步。
       expect(left.redo()).toBe(true);
+      expect(buffer.countStats('txt')).toEqual(edited);
       expect(buffer.dirty).toBe(true);
       expect(right.getState().doc.toString()).toBe('卷首\n第一行\n第二行\n第三行');
       expect(buffer.content).toBe('\uFEFF卷首\r\n第一行\r\n第二行\n第三行');

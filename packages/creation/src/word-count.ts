@@ -91,34 +91,27 @@ function stripInlineMarkdown(line: string): string {
   return text;
 }
 
-/** 剥离 Markdown 常见排版语法，只保留正文可见文字与标点；TXT 原文不走这里。 */
-export function stripMarkdownForCount(content: string): string {
-  const withoutIllustrations = content.replace(ILLUSTRATION_LINE_PATTERN, '');
-  const lines = withoutIllustrations.split(/\r?\n/);
+function stripMarkdownBlock(content: string, fence: string | null) {
+  const lines = content.replace(ILLUSTRATION_LINE_PATTERN, '').split(/\r?\n/);
   const result: string[] = [];
-  let fenceChar: '`' | '~' | null = null;
-  let fenceLength = 0;
 
   for (const rawLine of lines) {
     const fenceMatch = FENCE_LINE_RE.exec(rawLine);
     if (fenceMatch) {
       const marker = fenceMatch[0].trim();
-      const char = marker[0] as '`' | '~';
-      if (fenceChar === null) {
-        fenceChar = char;
-        fenceLength = marker.length;
+      if (fence === null) {
+        fence = marker;
         result.push('');
         continue;
       }
-      if (char === fenceChar && marker.length >= fenceLength && rawLine.trim().replaceAll(char, '') === '') {
-        fenceChar = null;
-        fenceLength = 0;
+      if (marker.startsWith(fence) && rawLine.trim() === marker) {
+        fence = null;
         result.push('');
         continue;
       }
     }
 
-    if (fenceChar !== null) {
+    if (fence !== null) {
       result.push(rawLine);
       continue;
     }
@@ -141,28 +134,37 @@ export function stripMarkdownForCount(content: string): string {
     result.push(stripInlineMarkdown(line));
   }
 
-  return result.join('\n');
+  return { text: result.join('\n'), fence };
 }
 
-function normalizeForCount(content: string, format?: DocumentTextFormat): string {
-  if (!content) return '';
-  return format === 'markdown' ? stripMarkdownForCount(content) : content.replace(ILLUSTRATION_LINE_PATTERN, '');
+/** 剥离 Markdown 常见排版语法，只保留正文可见文字与标点；TXT 原文不走这里。 */
+export function stripMarkdownForCount(content: string): string {
+  return stripMarkdownBlock(content, null).text;
 }
 
-/** 一次计算文档正文的完整统计明细；Markdown 会先剥离排版语法，TXT 仅过滤插图独占行。 */
-export function countDocumentStats(content: string, format?: DocumentTextFormat): DocumentTextStats {
-  const normalized = normalizeForCount(content, format);
-  if (!normalized) {
-    return { words: 0, characters: 0, wordsWithoutPunctuation: 0, paragraphs: 0 };
-  }
-  const words = normalized.match(WORD_WITH_PUNCT_RE)?.length ?? 0;
-  const characters = normalized.match(NON_WHITESPACE_CHAR_RE)?.length ?? 0;
-  const wordsWithoutPunctuation = normalized.match(WORD_WITHOUT_PUNCT_RE)?.length ?? 0;
+/** 块间以完整换行分隔。首块从 null 开始，后续块沿用上块尚未闭合的 Markdown 围栏。 */
+export function countDocumentBlock(
+  content: string,
+  format: DocumentTextFormat,
+  incomingFence: string | null
+): { stats: DocumentTextStats; fence: string | null } {
+  const { text, fence } =
+    format === 'markdown'
+      ? stripMarkdownBlock(content, incomingFence)
+      : { text: content.replace(ILLUSTRATION_LINE_PATTERN, ''), fence: null };
+  const words = text.match(WORD_WITH_PUNCT_RE)?.length ?? 0;
+  const characters = text.match(NON_WHITESPACE_CHAR_RE)?.length ?? 0;
+  const wordsWithoutPunctuation = text.match(WORD_WITHOUT_PUNCT_RE)?.length ?? 0;
   let paragraphs = 0;
-  for (const line of normalized.split(/\r?\n/)) {
+  for (const line of text.split(/\r?\n/)) {
     if (line.trim().length > 0) paragraphs += 1;
   }
-  return { words, characters, wordsWithoutPunctuation, paragraphs };
+  return { stats: { words, characters, wordsWithoutPunctuation, paragraphs }, fence };
+}
+
+/** 一次计算文档正文的完整统计明细；全文视为一个独立块。 */
+export function countDocumentStats(content: string, format?: DocumentTextFormat): DocumentTextStats {
+  return countDocumentBlock(content, format, null).stats;
 }
 
 /** 默认口径（含标点按词）：汉字/假名/韩文逐字、标点逐个、英文与数字按词。 */

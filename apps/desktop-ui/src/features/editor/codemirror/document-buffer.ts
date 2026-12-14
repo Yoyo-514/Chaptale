@@ -8,8 +8,14 @@ import {
   StateField,
   Transaction,
   type Extension,
+  type Text,
   type TransactionSpec
 } from '@codemirror/state';
+
+import type { Document } from '@chaptale/creation/contracts';
+import { countDocumentBlock } from '@chaptale/creation/text';
+
+import { emptyDocumentStats } from '../word-count';
 
 type LineFormat = { bom: boolean; preferred: string; separators: readonly string[] };
 const restoreLineFormat = StateEffect.define<LineFormat>();
@@ -75,15 +81,61 @@ function parseLineFormat(content: string): LineFormat {
   return { bom: content.startsWith('\uFEFF'), preferred, separators };
 }
 
-function serializeDocument(state: EditorState): string {
+function serializeDocument(state: EditorState, first = 1, last = state.doc.lines): string {
   const format = state.field(lineFormat);
-  const parts: string[] = [format.bom ? '\uFEFF' : ''];
-  for (let line = 1; line <= state.doc.lines; line += 1) {
-    parts.push(state.doc.line(line).text);
+  const parts: string[] = [];
+  if (first === 1 && format.bom) parts.push('\uFEFF');
+  let line = first;
+  for (const text of state.doc.iterLines(first, last + 1)) {
+    parts.push(text);
     if (line < state.doc.lines) parts.push(format.separators[line - 1] ?? format.preferred);
+    line += 1;
   }
   return parts.join('');
 }
+
+function* textLeaves(text: Text): Generator<Text> {
+  if (text.children) {
+    for (const child of text.children) yield* textLeaves(child);
+  } else yield text;
+}
+
+type SourceBlock = { leaves: Text[]; first: number; last: number; layout: LineFormat };
+
+/** CodeMirror 将单独的 CR 也视为换行，全文统计只按 LF / CRLF 分段。跨过 CR 的叶块要一起计数。 */
+function* sourceBlocks(state: EditorState): Generator<SourceBlock> {
+  const layout = state.field(lineFormat);
+  let leaves: Text[] | undefined;
+  let first = 1;
+  let last = 0;
+  for (const leaf of textLeaves(state.doc)) {
+    if (leaves) leaves.push(leaf);
+    else leaves = [leaf];
+    last += leaf.lines;
+    if (layout.separators[last - 1] === '\r') continue;
+    yield { leaves, first, last, layout };
+    leaves = undefined;
+    first = last + 1;
+  }
+}
+
+/** 编辑器里的文本块不含 BOM 和原始换行。块移动或换行记录更换时，只比较该块对应的格式。 */
+function sameSource(a: SourceBlock, b: SourceBlock) {
+  if (a.leaves.length !== b.leaves.length || a.leaves.some((leaf, i) => leaf !== b.leaves[i])) return false;
+  if (a.layout === b.layout && a.first === b.first) return true;
+  if ((a.first === 1 && a.layout.bom) !== (b.first === 1 && b.layout.bom)) return false;
+  for (let i = 0; i <= a.last - a.first; i += 1) {
+    if (a.layout.separators[a.first - 1 + i] !== b.layout.separators[b.first - 1 + i]) return false;
+  }
+  return true;
+}
+
+type CountedBlock = {
+  source: SourceBlock;
+  format: Document['format'];
+  incomingFence: string | null;
+  result: ReturnType<typeof countDocumentBlock>;
+};
 
 /** 每份文档共享唯一正文状态、原始换行与撤销历史；双编辑组挂载多个视图时实时同步正文并保留各自光标。 */
 export class DocumentBuffer {
@@ -93,6 +145,7 @@ export class DocumentBuffer {
   private readonly viewConfig = new Compartment();
   private readonly lockConfig = new Compartment();
   private readonly peers = new Set<BufferPeer>();
+  private counts = new Map<Text, CountedBlock>();
 
   constructor(content: string, extensions: Extension = []) {
     const format = parseLineFormat(content);
@@ -242,6 +295,30 @@ export class DocumentBuffer {
       current.separators.length !== saved.separators.length ||
       current.separators.some((separator, index) => separator !== saved.separators[index])
     );
+  }
+
+  /** 分栏共用最近一次统计。沿文稿顺序传递围栏，只有原文和进入块时的语境都相同才复用。 */
+  countStats(format: Document['format']) {
+    const next = new Map<Text, CountedBlock>();
+    const total = emptyDocumentStats();
+    let fence: string | null = null;
+    for (const source of sourceBlocks(this.state)) {
+      const key = source.leaves[0];
+      const block = this.counts.get(key);
+      const result: CountedBlock['result'] =
+        block?.format === format && block.incomingFence === fence && sameSource(block.source, source)
+          ? block.result
+          : countDocumentBlock(serializeDocument(this.state, source.first, source.last), format, fence);
+      next.set(key, { source, format, incomingFence: fence, result });
+      const { stats } = result;
+      total.words += stats.words;
+      total.characters += stats.characters;
+      total.wordsWithoutPunctuation += stats.wordsWithoutPunctuation;
+      total.paragraphs += stats.paragraphs;
+      fence = result.fence;
+    }
+    this.counts = next;
+    return total;
   }
 
   get content() {

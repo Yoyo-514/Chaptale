@@ -1,7 +1,6 @@
 import { onScopeDispose, ref, shallowRef } from 'vue';
 
 import type { Document, DraftState } from '@chaptale/creation/contracts';
-import { countDocumentStats } from '@chaptale/creation/text';
 
 import { DocumentBuffer } from './codemirror/document-buffer';
 import { writingTiming } from './timing';
@@ -28,7 +27,8 @@ export function createOpenDocuments() {
   /** 打开或重新载入正式稿时，旧缓冲尚未到期的统计一并失效。 */
   function replaceDocument(id: string, document: Document, draft?: DraftState) {
     cancelStats(id);
-    buffers.set(id, new DocumentBuffer(document.content));
+    const buffer = new DocumentBuffer(document.content);
+    buffers.set(id, buffer);
     patch(id, {
       document,
       title: document.title,
@@ -40,7 +40,7 @@ export function createOpenDocuments() {
       conflict: null,
       saveError: '',
       ...(draft && { draftVersion: draft.version, recovery: draft.draft }),
-      stats: countDocumentStats(document.content, document.format),
+      stats: buffer.countStats(document.format),
       generation: find(id)!.generation + 1
     });
     bumpBufferVersion(id);
@@ -65,7 +65,7 @@ export function createOpenDocuments() {
   }
   function refreshStats(id: string) {
     cancelStats(id);
-    patch(id, { stats: countDocumentStats(buffers.get(id)!.content, find(id)!.format) });
+    patch(id, { stats: buffers.get(id)!.countStats(find(id)!.format) });
   }
   function scheduleStats(id: string) {
     // 只推迟停笔计时，连续输入的上限从本轮第一笔算起。到期才取正文，保存不等统计。

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Entry } from '@chaptale/creation/contracts';
 import {
+  countDocumentBlock,
   countDocumentCharacters,
   countDocumentStats,
   countDocumentWords,
@@ -134,6 +135,17 @@ describe('正文双口径字数统计', () => {
       wordsWithoutPunctuation: 4,
       paragraphs: 1
     });
+  });
+
+  it('跨块代码围栏保留原字符和长度，短标记和另一种标记不能提前关闭', () => {
+    const first = countDocumentBlock('标题\n~~~~js', 'markdown', null);
+    const middle = countDocumentBlock('~~~\n```\n# Alice\n![图](entry:img)', 'markdown', first.fence);
+    const last = countDocumentBlock('~~~~~\n# 结尾', 'markdown', middle.fence);
+
+    expect(first.stats).toEqual({ words: 2, characters: 2, wordsWithoutPunctuation: 2, paragraphs: 1 });
+    expect(middle.stats).toEqual({ words: 8, characters: 12, wordsWithoutPunctuation: 1, paragraphs: 3 });
+    expect(last.stats).toEqual({ words: 2, characters: 2, wordsWithoutPunctuation: 2, paragraphs: 1 });
+    expect(last.fence).toBeNull();
   });
 
   it('TXT 格式不剥离 Markdown 符号，仅排除 Chaptale 插图独占行', () => {

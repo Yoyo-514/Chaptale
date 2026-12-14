@@ -185,6 +185,39 @@ it('保存后立即关页，未到期的统计不会再访问已关闭的文稿'
   expect(editor.activeTab?.stats.words).toBe(6);
 });
 
+it('恢复跨段 Markdown 草稿时立即更新统计，正式保存与重开后口径一致', async () => {
+  const content = '# 春风\r\n' + '**雨**\r\n'.repeat(96) + 'Alice。';
+  const original = formal();
+  value(
+    author.executeAuthor({
+      method: 'writeDraft',
+      input: {
+        workId,
+        documentId,
+        title: original.title,
+        expectedRevisionId: original.revisionId,
+        draftId: crypto.randomUUID(),
+        expectedDraftVersion: null,
+        format: 'markdown',
+        content
+      }
+    })
+  );
+  await editor.reloadDocument(documentId);
+  expect(editor.activeTab?.recovery?.content).toBe(content);
+  expect(editor.activeTab?.stats.words).toBe(2);
+
+  vi.useFakeTimers();
+  editor.restoreRecovery(documentId);
+  const expected = { words: 100, characters: 104, wordsWithoutPunctuation: 99, paragraphs: 98 };
+  expect(editor.activeTab?.stats).toEqual(expected);
+  expect(await editor.saveDocument(documentId)).toBe(true);
+  expect(formal()).toMatchObject({ content, wordCount: 100, charCount: 104 });
+  await editor.closeTab(documentId);
+  await editor.openDocument(documentId);
+  expect(editor.activeTab?.stats).toEqual(expected);
+});
+
 it('恢复草稿写入挂起期间按保存再输入时，只正式提交保存时刻的快照并保留撤销边界', async () => {
   const firstDraftGate = createDeferred();
   let blockedFirstDraft = false;
