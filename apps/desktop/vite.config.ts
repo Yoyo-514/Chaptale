@@ -18,10 +18,14 @@ const workspaceAliases = [
   { find: '@chaptale/desktop/bridge', replacement: path.resolve(desktopRoot, 'src/bridge/index.ts') }
 ];
 
-export default defineConfig(async () => ({
+export default defineConfig(async ({ command }) => ({
   root: rendererRoot,
   plugins: [
-    UnoCSS({ configFile: path.resolve(rendererRoot, 'uno.config.ts') }),
+    UnoCSS({
+      configFile: path.resolve(rendererRoot, 'uno.config.ts'),
+      // 开发时首个 CSS 请求可能早于组件转换，预先提取图标和工具类，不依赖热更新补齐首屏。
+      content: command === 'serve' ? { filesystem: ['src/**/*.vue'] } : undefined
+    }),
     vue(),
     rendererSecurity(),
     ...(await electron({
