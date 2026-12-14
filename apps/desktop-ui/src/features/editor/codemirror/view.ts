@@ -1,5 +1,4 @@
 import { defaultKeymap, historyKeymap, redo, undo } from '@codemirror/commands';
-import { markdown } from '@codemirror/lang-markdown';
 import {
   foldEffect,
   foldGutter,
@@ -33,6 +32,7 @@ import { illustrations, insertIllustration, reloadIllustrations, type Illustrati
 import { documentHeadings, documentHeadRange } from './markdown-navigation';
 import { createSearchPanel, openReplacePanel } from './search-panel';
 import { theme, writingHighlight } from './theme';
+import { writingMarkdown } from './writing-markdown';
 
 function position(view: EditorView): DocumentViewState {
   return {
@@ -136,7 +136,7 @@ export function createDocumentView(
     options.large ? [] : EditorView.lineWrapping,
     options.markdown && !options.large
       ? [
-          markdown(),
+          writingMarkdown,
           syntaxHighlighting(writingHighlight),
           foldGutter(),
           foldService.of((state, from) => (from === 0 ? documentHeadRange(state) : null))
