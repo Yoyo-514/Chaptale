@@ -19,6 +19,10 @@ import type {
 import { readCommandReceipt } from '../commands.ts';
 import * as reviews from './reviews.ts';
 
+export function byRecentEdit(a: Work, b: Work): number {
+  return b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
+}
+
 /** 本机库只保存登记信息，读取列表时逐部派生最近编辑时间与故障信息。 */
 export class SqliteLibraryRepository implements LibraryRepository {
   private readonly database: Database.Database;
@@ -84,9 +88,7 @@ export class SqliteLibraryRepository implements LibraryRepository {
   }
 
   listWorks(): LibraryWork[] {
-    return this.listRegisteredWorks()
-      .map(this.inspect)
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    return this.listRegisteredWorks().map(this.inspect).sort(byRecentEdit);
   }
 
   listTrashedWorks(): TrashedWork[] {

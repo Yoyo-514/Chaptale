@@ -102,6 +102,33 @@ it('定时备份的改动时间跟踪作品资源目录里的删除，排除检�
   });
 });
 
+it('备份来源按最近编辑排序，文件时间和单部作品的目录故障不改变顺序', async () => {
+  const { rootDir, app, work, author } = await source();
+  const other = author<Work>('createWork', { title: '渡口', kind: 'novel' });
+  author('writeWritingGuidelines', { workId: other.id, writingGuidelines: '用第一人称。' });
+  const editedAt = Date.parse('2098-01-02T00:00:00Z');
+  const touched = new Date('2099-01-01T00:00:00Z');
+  // 两部作品的编辑时间都晚于本机登记时间；后编辑的《长夜行》应在前面。
+  for (const [id, time] of [
+    [work.id, editedAt],
+    [other.id, editedAt - 1000]
+  ] as const) {
+    const db = new Database(join(rootDir, 'works', id, 'work.sqlite'));
+    db.prepare('UPDATE work_settings SET updatedAt = ?').run(time);
+    db.close();
+  }
+  await utimes(join(rootDir, 'works', other.id, 'work.sqlite'), touched, touched);
+  const sources = async () => ok(await app.execute({ method: 'listWorkBackupSources', input: {} }));
+  const before = await sources();
+  expect(before).toMatchObject([
+    { workId: work.id, modifiedAt: editedAt },
+    { workId: other.id, modifiedAt: touched.getTime() }
+  ]);
+
+  await writeFile(join(rootDir, 'works', work.id, 'history'), '同名文件占用了历史目录');
+  expect(await sources()).toEqual([{ workId: work.id, error: expect.stringContaining('《长夜行》') }, before[1]]);
+});
+
 async function exportPackage(app: CreationApplication, workId: string) {
   const path = join(await temp(), '长夜行.chaptale');
   ok(await app.execute({ method: 'exportWorkPackage', input: { workId, path } }));
